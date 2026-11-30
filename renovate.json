@@ -6,13 +6,12 @@
 		{
 			"description": "One weekly pull request for all minor and patch updates (EmDash keeps its own group)",
 			"matchUpdateTypes": ["minor", "patch"],
-			"excludePackageNames": ["emdash"],
-			"excludePackagePatterns": ["^@emdash-cms/"],
-			"groupName": "non-major dependencies"
+			"groupName": "non-major dependencies",
+			"matchPackageNames": ["*", "!emdash", "!@emdash-cms/**"]
 		},
 		{
 			"description": "Track EmDash releases together so CI tests each new minor",
-			"matchPackageNames": ["emdash", "@emdash-cms/{/,}**"],
+			"matchPackageNames": ["emdash", "@emdash-cms/**"],
 			"groupName": "emdash"
 		},
 		{
