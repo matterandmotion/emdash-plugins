@@ -1,0 +1,67 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-series/...).
+	"slug": "mm-series",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Series",
+	"description": "Series and chapters for any collection: automatic numbering, previous/next navigation and structured data.",
+	"keywords": ["series", "chapters", "navigation", "numbering", "serial"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// beforeSave sets the number (content:write); navigation, structured data and
+	// the series index read entries (content:read); auto-detection and setup checks
+	// read the schema (schema:read); publish and schedule hooks refuse reserved
+	// series slugs (hooks.content-policy:register).
+	"capabilities": ["content:read", "content:write", "schema:read", "hooks.content-policy:register"],
+	"allowedHosts": [],
+	"storage": {
+		"counters": { "indexes": [] }
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"collections": {
+				"type": "string",
+				"label": "Installment collections",
+				"description": "Comma-separated collection slugs. Leave empty to use every collection with an indexed string series field and an indexed integer number field.",
+				"default": ""
+			},
+			"seriesField": { "type": "string", "label": "Series field", "default": "series" },
+			"numberField": { "type": "string", "label": "Number field", "default": "number" },
+			"seriesCollection": {
+				"type": "string",
+				"label": "Series collection",
+				"description": "Collection holding one entry per series (its slug matches the series field).",
+				"default": "series"
+			},
+			"schemaProfile": {
+				"type": "select",
+				"label": "Structured data type",
+				"default": "creative-work",
+				"options": [
+					{ "value": "creative-work", "label": "Generic series (CreativeWorkSeries)" },
+					{ "value": "book", "label": "Serialised book (Book and Chapter)" },
+					{ "value": "podcast", "label": "Podcast series and episodes" },
+					{ "value": "periodical-art", "label": "Illustrated serial (ComicSeries and ComicIssue)" }
+				]
+			},
+			"reservedSlugs": {
+				"type": "string",
+				"label": "Reserved series slugs",
+				"description": "Comma-separated top-level paths a series slug may not use (the site's own routes).",
+				"default": ""
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

@@ -4,6 +4,7 @@
 // Cloudflare Workers (D1, R2, Worker Loader); anything else builds for Node with
 // SQLite and local media.
 import react from "@astrojs/react";
+import series from "@matterandmotion/emdash-series";
 import { defineConfig } from "astro/config";
 import emdash, { local } from "emdash/astro";
 import { Features } from "lightningcss";
@@ -44,6 +45,8 @@ export default defineConfig({
 			lightningcss: { exclude: Features.LightDark },
 		},
 	},
-	integrations: [react(), emdash({ database, storage })],
+	// Plugins run in-process (`plugins`) on both targets; CI also runs each
+	// package's tests through the Cloudflare sandbox.
+	integrations: [react(), emdash({ database, storage, plugins: [series] })],
 	devToolbar: { enabled: false },
 });

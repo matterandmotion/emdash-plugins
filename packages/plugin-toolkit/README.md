@@ -64,6 +64,7 @@ if (!timingSafeEqualStrings(expected, signature)) throw new Error("bad signature
 
 - `guardAfterHook(name, handler)` logs failures instead of throwing them. That keeps a failure from stopping other plugins' after-hooks.
 - `TimeBudget` lets batch loops stop well before the 5 s hook timeout.
+- `rejectSave(reason)` is what a `content:beforeSave` hook returns to refuse a save with a message the editor sees. It works sandboxed and in-process, but only while the hook's `errorPolicy` is `"abort"` (the default): with `"continue"` EmDash drops the rejection. The hook's event holds only field data, with no slug, so rules about slugs belong in `content:beforePublish`.
 
 ### Schema migration planning
 

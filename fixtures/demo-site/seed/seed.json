@@ -1103,6 +1103,31 @@
 					],
 					"series_status": "ongoing"
 				}
+			},
+			{
+				"id": "series-side-stories",
+				"slug": "side-stories",
+				"status": "published",
+				"data": {
+					"title": "Side Stories",
+					"sort_order": 2,
+					"series_status": "ongoing",
+					"members_only": false,
+					"synopsis": [
+						{
+							"_type": "block",
+							"style": "normal",
+							"_key": "syn1",
+							"children": [
+								{
+									"_type": "span",
+									"text": "Numbered from 9, so tests catch numbers sorted as text.",
+									"_key": "syn1s"
+								}
+							]
+						}
+					]
+				}
 			}
 		],
 		"chapters": [
@@ -1224,6 +1249,78 @@
 									"_type": "span",
 									"text": "Episode 4 of the demo serial.",
 									"_key": "ep4s"
+								}
+							]
+						}
+					]
+				}
+			},
+			{
+				"id": "side-9",
+				"slug": "side-9",
+				"status": "published",
+				"data": {
+					"title": "Side 9",
+					"series": "side-stories",
+					"number": 9,
+					"content": [
+						{
+							"_type": "block",
+							"style": "normal",
+							"_key": "side9",
+							"children": [
+								{
+									"_type": "span",
+									"text": "Side story 9.",
+									"_key": "side9s"
+								}
+							]
+						}
+					]
+				}
+			},
+			{
+				"id": "side-10",
+				"slug": "side-10",
+				"status": "published",
+				"data": {
+					"title": "Side 10",
+					"series": "side-stories",
+					"number": 10,
+					"content": [
+						{
+							"_type": "block",
+							"style": "normal",
+							"_key": "side10",
+							"children": [
+								{
+									"_type": "span",
+									"text": "Side story 10.",
+									"_key": "side10s"
+								}
+							]
+						}
+					]
+				}
+			},
+			{
+				"id": "side-11",
+				"slug": "side-11",
+				"status": "published",
+				"data": {
+					"title": "Side 11",
+					"series": "side-stories",
+					"number": 11,
+					"content": [
+						{
+							"_type": "block",
+							"style": "normal",
+							"_key": "side11",
+							"children": [
+								{
+									"_type": "span",
+									"text": "Side story 11.",
+									"_key": "side11s"
 								}
 							]
 						}

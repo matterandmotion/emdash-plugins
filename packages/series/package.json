@@ -1,0 +1,70 @@
+{
+	"name": "@matterandmotion/emdash-series",
+	"version": "0.0.0",
+	"description": "Series and chapters for any EmDash collection: automatic numbering, previous/next navigation and structured data.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		},
+		"./sandbox": "./dist/plugin.mjs",
+		"./astro": "./astro/index.ts",
+		"./profile": {
+			"types": "./profile/index.d.mts",
+			"default": "./profile/index.mjs"
+		}
+	},
+	"files": [
+		"dist/*.mjs",
+		"dist/*.d.mts",
+		"dist/manifest.json",
+		"astro",
+		"profile",
+		"emdash-plugin.jsonc",
+		"README.md"
+	],
+	"scripts": {
+		"validate": "emdash-plugin validate",
+		"build": "emdash-plugin build",
+		"bundle": "emdash-plugin bundle",
+		"typecheck": "tsc --noEmit",
+		"test": "emdash-plugin validate && vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"series",
+		"chapters",
+		"navigation"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/series"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/series#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"astro": ">=6.0.0",
+		"emdash": "^1.6.0"
+	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@emdash-cms/plugin-cli": "0.13.7",
+		"@emdash-cms/plugin-test": "0.2.13",
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
+		"emdash": "1.6.0"
+	}
+}

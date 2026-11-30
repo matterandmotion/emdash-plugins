@@ -1,9 +1,19 @@
 ---
-// A published episode with previous/next links, found with queries on the
-// indexed `series` and `number` fields (the same pattern the series helpers use).
-import { decodeSlug, getEmDashCollection, getEmDashEntry } from "emdash";
+// A published episode with series navigation from the emdash-series helpers.
+// Passing `content` to Base lets plugins add page metadata (the series plugin
+// adds structured data naming the episode's number and series).
+import { getSeriesNav } from "@matterandmotion/emdash-series/astro";
+import { decodeSlug, getEmDashEntry } from "emdash";
 import { PortableText } from "emdash/ui";
 import Base from "../../layouts/Base.astro";
+
+interface Episode {
+	id: string;
+	slug: string;
+	title: string;
+	series: string;
+	number: number;
+}
 
 const slug = decodeSlug(Astro.params.slug);
 if (!slug) return Astro.rewrite("/404");
@@ -12,31 +22,26 @@ const { entry, cacheHint } = await getEmDashEntry("episodes", slug);
 if (Astro.cache?.enabled) Astro.cache.set(cacheHint);
 if (!entry) return Astro.rewrite("/404");
 
-const { series, number } = entry.data as { series: string; number: number };
-const [{ entries: before }, { entries: after }] = await Promise.all([
-	getEmDashCollection("episodes", {
-		where: { series, number: { lt: number } },
-		orderBy: { number: "desc" },
-		limit: 1,
-	}),
-	getEmDashCollection("episodes", {
-		where: { series, number: { gt: number } },
-		orderBy: { number: "asc" },
-		limit: 1,
-	}),
-]);
-const previous = before[0];
-const next = after[0];
+const { id, series, number } = entry.data as Episode;
+const nav = await getSeriesNav<Episode>({ collection: "episodes", series, number });
+if (Astro.cache?.enabled) Astro.cache.set(nav.cacheHint);
+const previous = nav.previous?.data;
+const next = nav.next?.data;
 ---
 
-<Base title={entry.data.title} description={`Episode ${number}`}>
+<Base
+	title={entry.data.title}
+	description={`Episode ${number}`}
+	type="article"
+	content={{ collection: "episodes", id, slug }}
+>
 	<main class="frame">
 		<p data-testid="episode-number">Episode {number}</p>
 		<h1>{entry.data.title}</h1>
 		<PortableText value={entry.data.content} />
 		<nav aria-label="Episode navigation">
-			{previous && <a rel="prev" href={`/episodes/${previous.data.slug}`}>Previous: {previous.data.title}</a>}
-			{next && <a rel="next" href={`/episodes/${next.data.slug}`}>Next: {next.data.title}</a>}
+			{previous && <a rel="prev" href={`/episodes/${previous.slug}`}>Previous: {previous.title}</a>}
+			{next && <a rel="next" href={`/episodes/${next.slug}`}>Next: {next.title}</a>}
 		</nav>
 	</main>
 </Base>

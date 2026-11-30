@@ -27,8 +27,9 @@ jobs:
         run: pnpm lint
       - name: Neutrality check (no package may assume a kind of site)
         run: pnpm check:neutral
-      - run: pnpm typecheck
+      # Build first: packages typecheck and bundle against each other's dist/.
       - run: pnpm build
+      - run: pnpm typecheck
       - run: pnpm test
 
   # Builds the neutral demo site for Node, runs its setup seed and checks the

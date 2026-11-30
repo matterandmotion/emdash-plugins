@@ -63,7 +63,9 @@ export interface SaveRejection {
 
 /**
  * Rejects a save from a `content:beforeSave` hook with a reason the editor sees.
- * Works sandboxed and in-process. EmDash accepts reasons of 1–500 characters.
+ * Works sandboxed and in-process, as long as the hook's `errorPolicy` stays
+ * `"abort"` (the default); with `"continue"` EmDash drops the rejection.
+ * EmDash accepts reasons of 1–500 characters.
  */
 export function rejectSave(reason: string): SaveRejection {
 	const trimmed = reason.trim().slice(0, 500);

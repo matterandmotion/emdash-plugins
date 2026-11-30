@@ -24,11 +24,28 @@ let output = "";
 server.stdout.on("data", (chunk) => (output += chunk));
 server.stderr.on("data", (chunk) => (output += chunk));
 
+const navRoute = "/_emdash/api/plugins/mm-series/nav";
 const checks = [
 	["/", 200, /<html/i],
 	["/episodes", 200, /Episode 1/],
+	// Series navigation (emdash-series /astro helpers).
 	["/episodes/episode-2", 200, /Previous: Episode 1[\s\S]*Next: Episode 3/],
 	["/episodes/episode-4", 200, /Previous: Episode 3/],
+	// Numbers 9-11: catches numbers compared as text ("10" < "9").
+	["/episodes/side-10", 200, /Previous: Side 9[\s\S]*Next: Side 11/],
+	// Structured data (emdash-series page:metadata), including the series name.
+	[
+		"/episodes/episode-2",
+		200,
+		/application\/ld\+json[^>]*>[^<]*"@type":"CreativeWork"[^<]*"position":2[^<]*"name":"The Long Road"/,
+	],
+	// Public navigation route (emdash-series plugin route).
+	[
+		`${navRoute}?collection=episodes&series=side-stories&number=9`,
+		200,
+		/"next":\{[^}]*"number":10/,
+	],
+	[`${navRoute}?series=side-stories`, 400, null],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];

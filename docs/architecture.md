@@ -52,6 +52,10 @@ Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-web
 | P11 | Sandboxed webhooks get exact raw body bytes and declared headers. WebCrypto HMAC-SHA256 works everywhere. MD5 and `subtle.timingSafeEqual` exist in workerd but **not** in Node's WebCrypto. plugin-cli bundles can't import `node:*`. Encrypted `secret` settings are available. | Payments can be a standard plugin. The toolkit ships **pure-JS MD5 and a constant-time compare** as the main implementations. |
 | P12 | EmDash skips transforms when a *requested* width or height exceeds 4000 px (`MAX_TRANSFORM_DIMENSION`), so every srcset entry of a taller image returns the original. On Cloudflare the `IMAGES` binding flattens animated GIFs to a single-frame WebP (V3). Builds without `siteUrl`/`EMDASH_SITE_URL` emit plain `<img>` tags with no transforms at all. Media keys are ULIDs (80 random bits). | Packages that handle media store tall images as segments of at most 4000 px, and serve animated images untransformed. Sites must set their site URL. Unpublished media is "unlisted": it's reachable only through no-store renders, and the reader guard closes the media API. |
 | P13 | EmDash creates one index per indexed field, shaped `((field IS NOT NULL), field, id)`. A filtered, ordered query such as "`series = X` and `number < N`, ordered by `number`" can't use it, so SQLite scans and sorts every row. V8 measured this on D1 at 5,000 entries in one series: about 35K rows read and 14 ms CPU per page. A composite `(series, number, id)` index cut each navigation query to 1 row. | Sites add a composite navigation index with their CLI's `migrate` step (plain SQL, outside the plugin API, so opt-in), and we propose composite indexes upstream. Sitemaps page through entries or use a sitemap index: a 5,000-entry sitemap took 200–379 ms CPU and 5–6 s wall. |
+| P14 | `content:beforeSave` receives only the entry's field data: a create has no slug, status or ID, and an update carries only the fields being saved. A rejection (`rejectSave()`) is swallowed unless the hook's `errorPolicy` is `"abort"`, the default. For a translation, non-translatable fields are copied from the source entry *after* the hook runs. | Slug rules go in `content:beforePublish`/`beforeSchedule` (capability `hooks.content-policy:register`), whose event carries the whole entry. Save hooks treat a missing field as unchanged and leave translations alone. |
+| P15 | A sandboxed route can't choose its HTTP status by throwing: any error becomes a 500. Private routes refuse requests without the `X-EmDash-Request: 1` header (CSRF protection) unless they're called with a token. | A route that answers 400 or 404 declares `response: "raw"` and returns JSON through `pluginResponse()`. Hubs and admin pages send the header. |
+| P16 | plugin-cli bundles `devDependencies` into a plugin's build but leaves `dependencies` as imports, which the sandbox can't resolve. | Plugin packages list shared libraries, such as the toolkit, as **devDependencies**, so every build is self-contained. Workspace packages are built before they're typechecked, because they compile against each other's `dist/`. |
+| P17 | `getEmDashCollection` takes range bounds as strings (`{ lt: "10" }`). SQLite, and so D1, compares them numerically against integer columns. | Template helpers pass `String(number)`. The demo site's smoke test checks ordering past 9. |
 
 ---
 
@@ -147,24 +151,31 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.2 `emdash-series` (standard plugin)
 
-**Purpose.** Gives any collection a serial structure: series → chapter → installment. It has no knowledge of early access.
+**Status:** built, tested and used by the demo site; not yet released. The [package README](../packages/series/README.md) documents its settings, routes and limits.
 
+**Purpose.** Gives any collection a serial structure. An installment collection holds numbered entries of a series; chapters are just another installment collection. It has no knowledge of early access.
+
+- **Which collections.** The configured list, or, when that's empty, every collection with an indexed series field and an indexed number field.
 - **Auto-numbering in `content:beforeSave`.**
   - If an installment has no `number`, the plugin takes the next one from a per-series counter. The counter uses an atomic `updateIf` increment.
   - If a save carries an explicit `number` (an import or a manual edit), the plugin **bumps the counter to at least that value**.
-- **Navigation index.** Navigation queries filter on `series` and range-and-sort on `number`, which EmDash's single-field indexes can't serve (P13). `emdash-series` declares a composite `(series, number, id)` index requirement. A site's CLI `migrate` creates it, and the setup check reports whether it exists.
-- **Structured data via `page:metadata`.** JSON-LD and Open Graph for **published** entries only. The schema.org profile is chosen per collection:
-  - `ComicSeries`/`ComicIssue`
-  - `BookSeries`
+  - Updates that leave the field out, and translations, are left alone (P14). A numbering failure is logged and never blocks the save.
+- **Navigation index.** Navigation queries filter on `series` and range-and-sort on `number`, which EmDash's single-field indexes can't serve (P13). The `/profile` export's `navigationIndexSql()` returns the composite `(series, number, id)` index, which a site's CLI `migrate` creates and its `doctor` checks. (A plugin can't run SQL or see indexes.)
+- **Structured data via `page:metadata`.** JSON-LD for **published** entries only, naming the entry's number and its series. One schema.org profile per site (a per-collection choice can come later):
+  - `CreativeWorkSeries`/`CreativeWork` (default)
+  - `Book`/`Chapter`
   - `PodcastSeries`/`PodcastEpisode`
-  - `CreativeWorkSeries`
+  - `ComicSeries`/`ComicIssue`
+
+  Series titles and paths come from a KV cache that the publish and unpublish hooks keep current. A page whose series isn't cached refills it once, which covers series created by seeds and imports.
 - **Routes.**
-  - Public `nav`: previous, next, first, last and random among **published** entries.
-  - Private `health`: gaps, duplicate numbers, missing alt text.
-- **Admin.** A dashboard widget listing each series with its count, latest entry and health warnings.
-- **`/astro` helpers.** `getSeriesNav()`, `getArchive()`, `getRandomEntry()` and `getChapters()`. These are template-side queries on indexed fields, so they're cacheable and use no bridge calls.
-- **Reserved slugs.** A series slug may not match a top-level route name. The site passes the reserved list in settings.
-- **Settings.** Installment collections, series field, number field, chapter field, schema.org profile, reserved slugs.
+  - Public `nav`: first, previous, next and latest among **published** entries, as raw JSON with 400/404 for bad input (P15).
+  - Admin `health`: setup problems, and per series the count, duplicate and missing numbers, and whether the counter has fallen behind. It also rebuilds the series cache.
+- **`/astro` helpers.** `getSeriesNav()`, `getSeriesEntries()`, `getLatestEntry()` and `getRandomEntry()`. These are template-side queries on indexed fields, so they're cacheable and use no bridge calls.
+- **`/profile`.** `serialProfile()` returns the collection and field definitions for setup tools, in the toolkit's `CollectionDefinition` shape.
+- **Reserved slugs.** A series slug may not match a top-level route name. Publishing or scheduling such a series is refused (save hooks can't see slugs, P14). The site's CLI writes its list to the setting.
+- **Settings.** Installment collections, series field, number field, series collection, schema.org profile, reserved slugs.
+- **Later.** An admin dashboard widget listing each series with its count, latest entry and health warnings. Missing alt text belongs to the media-aware package of each site kit.
 
 ### 5.3 `emdash-releases` (standard plugin)
 
@@ -600,10 +611,11 @@ emdash-plugins/
 
 **Compatibility.** Each package declares `peerDependencies: { emdash: "^1.6.0" }` and manifest `requires: { "env:emdash": ">=1.6.0" }`. The range is widened only after CI passes.
 
-**Settings.** kebab-case keys. Secrets always use `type: "secret"`. Every collection, field or taxonomy reference is a setting whose default matches the content profile.
+**Settings.** camelCase keys. Defaults also live in code, because EmDash returns nothing for a setting until the form is saved. Secrets always use `type: "secret"`. Every collection, field or taxonomy reference is a setting whose default matches the content profile.
 
 **Hooks**
-- Each hook declares an explicit `timeout` and does small, bounded work.
+- Each hook does small, bounded work, and sets `timeout` when it should give up before the 5 s default.
+- A `content:beforeSave` hook that can reject saves keeps `errorPolicy: "abort"` and catches its own other errors (P14).
 - After-hooks use `errorPolicy: "continue"`.
 - Publish reactions are deduplicated by entry ID.
 - Status changes only go through `content:publish`.
@@ -612,10 +624,13 @@ emdash-plugins/
 **Installs.** One install path per plugin per site. EmDash silently accepts the same plugin in both `plugins: []` and `sandboxed: []`.
 
 **Routes**
-- Public routes validate input with zod and rate-limit by hashed IP.
+- Public routes validate their input. Public routes that write rate-limit by hashed IP; read-only ones are made cacheable instead.
+- Routes that answer 400 or 404 use `response: "raw"` (P15).
 - Private routes ask for the least permission they need.
 - Hub-only routes require `plugins:manage`.
 - Webhook routes declare `request: { body: "bytes", headers: [...] }`.
+
+**Packaging.** Plugin packages list the toolkit and other shared libraries as devDependencies, so the plugin build bundles them (P16).
 
 **Crypto.** Always use the toolkit: WebCrypto HMAC-SHA256, pure-JS MD5 and constant-time compare. Never `node:*`, and never `subtle.timingSafeEqual`.
 
@@ -642,7 +657,7 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | Phase | Packages | Done when |
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
-| **1** | `emdash-series`, `emdash-feeds`, `emdash-notify` (Resend), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
+| **1** (in progress) | `emdash-series` (built), `emdash-feeds`, `emdash-notify` (Resend), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
 | **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |
