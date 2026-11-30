@@ -42,7 +42,7 @@ Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-web
 | P1 | No plugin API creates collections, fields or taxonomies. Seeds apply once, at setup. Taxonomy terms only carry a `description`, with no custom data. | **The site's template owns the content model.** Packages ship **seed fragments** (content profiles, [§6](#6-content-profiles)). Plugins are *configured* to point at fields and check them with `schema:read`. Anything that needs metadata is a **collection**, not a taxonomy. |
 | P2 | Plugins have no channel to each other: no custom hooks, no events, no shared storage, no enforced dependencies, and HTTP calls to the site's own origin are blocked. | Plugins cooperate only through **shared content plus core hooks**, or through **trusted site code** that calls plugin routes in-process: `locals.emdash.handlePluginApiRoute` when a user is signed in, `withEmDashRuntime(…)` otherwise. |
 | P3 | Plugin routes live under `/_emdash/api/plugins/<id>/<name>`. They can return JSON, RSS/Atom/JSON Feed, ActivityPub/JRD JSON, text or images. They **can't** return HTML or generic XML, set cookies or custom headers, or use any other path. This applies to native plugins too. | Pages, root paths (`/feed.xml`, `/.well-known/*`), cookies and HTML live in the **site template**, or in a native package's **Astro integration**. |
-| P4 | Standard-format plugins run in-process or sandboxed from the same build. Every hook has a **5 s default timeout** in both modes. Sandboxed plugins also get 50 ms CPU and 30 bridge calls, but only Cloudflare enforces those two limits. | Packages use the **standard format**. Every handler stays small, chunked and idempotent. |
+| P4 | Standard-format plugins run in-process or sandboxed from the same build. Every hook has a **5 s default timeout** in both modes. Sandboxed plugins also get 50 ms CPU and 30 bridge calls, but only Cloudflare enforces those two limits. Measured on Workers Paid (V2): the 30-call limit is exact (call 31 throws). The CPU kill came only at about 2 s. Each bridge call costs about 60 ms of wall time (a D1 round trip). An in-process hub call into a sandboxed plugin gets a fresh 30-call budget. | Packages use the **standard format**. Every handler stays small, chunked and idempotent. Handlers count their bridge calls and still design for 50 ms CPU, since the loose kill point may tighten. Keep a request to about 10 bridge calls, or about 0.6 s of wall time. |
 | P5 | Native plugins add React admin UI, Portable Text blocks with Astro renderers, page fragments, constructor options and env bindings. They ship on npm only, never in the registry. | A package is native **only** when it needs one of those things. |
 | P6 | Plugin storage has indexes, real unique indexes, `compareAndSet` (insert-if-absent) and guarded `updateIf`. It has no transactions, and each plugin's storage is private to it. | Ledgers and counters stay race-safe through CAS and `updateIf`. Each plugin owns its data and exposes it only through its own routes. |
 | P7 | `ctx.content.create` runs save hooks, but `ctx.content.update` runs **none**. On collections with revisions, `update` writes only the **draft revision**. A failing `afterSave` stops the `afterSave` hooks of later plugins. `afterPublish` fires on **every** publish. | Plugins never depend on hooks firing after their own updates. Fields are set before publishing, and re-publishing goes through `content:publish`. After-hooks use `errorPolicy: "continue"`. Publish reactions are deduplicated. |
@@ -50,7 +50,8 @@ Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-web
 | P9 | Subscribers hold `content:read` (published entries over REST), `media:read` (the whole media library) and `taxonomies:read`. Only Contributors and above hold `content:read_drafts`, which covers drafts and **scheduled** entries. | **Supporter-only content is never published** until it becomes public ([§7.1](#71-early-access-and-supporter-only-content)). `emdash-readers` ships a **reader guard** middleware that keeps readers out of the media API and the admin. |
 | P10 | `ctx.email` sends one message per call and can't set headers. Cron runs at most 10 tasks a minute for the whole site, one at a time. There is no private media and no plugin cache purge. Purges after a scheduled publish are unreliable. | Bulk email goes through an email provider's API. Background work is chunked. Listings rely on short cache lifetimes, not purges. |
 | P11 | Sandboxed webhooks get exact raw body bytes and declared headers. WebCrypto HMAC-SHA256 works everywhere. MD5 and `subtle.timingSafeEqual` exist in workerd but **not** in Node's WebCrypto. plugin-cli bundles can't import `node:*`. Encrypted `secret` settings are available. | Payments can be a standard plugin. The toolkit ships **pure-JS MD5 and a constant-time compare** as the main implementations. |
-| P12 | On Cloudflare, images with any side over 4000 px skip transforms. Media keys are ULIDs (80 random bits). | Packages that handle media plan for the transform limit. Unpublished media is "unlisted", reachable only through no-store renders, and the reader guard closes the media API. |
+| P12 | EmDash skips transforms when a *requested* width or height exceeds 4000 px (`MAX_TRANSFORM_DIMENSION`), so every srcset entry of a taller image returns the original. On Cloudflare the `IMAGES` binding flattens animated GIFs to a single-frame WebP (V3). Builds without `siteUrl`/`EMDASH_SITE_URL` emit plain `<img>` tags with no transforms at all. Media keys are ULIDs (80 random bits). | Packages that handle media store tall images as segments of at most 4000 px, and serve animated images untransformed. Sites must set their site URL. Unpublished media is "unlisted": it's reachable only through no-store renders, and the reader guard closes the media API. |
+| P13 | EmDash creates one index per indexed field, shaped `((field IS NOT NULL), field, id)`. A filtered, ordered query such as "`series = X` and `number < N`, ordered by `number`" can't use it, so SQLite scans and sorts every row. V8 measured this on D1 at 5,000 entries in one series: about 35K rows read and 14 ms CPU per page. A composite `(series, number, id)` index cut each navigation query to 1 row. | Sites add a composite navigation index with their CLI's `migrate` step (plain SQL, outside the plugin API, so opt-in), and we propose composite indexes upstream. Sitemaps page through entries or use a sitemap index: a 5,000-entry sitemap took 200–379 ms CPU and 5–6 s wall. |
 
 ---
 
@@ -151,6 +152,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 - **Auto-numbering in `content:beforeSave`.**
   - If an installment has no `number`, the plugin takes the next one from a per-series counter. The counter uses an atomic `updateIf` increment.
   - If a save carries an explicit `number` (an import or a manual edit), the plugin **bumps the counter to at least that value**.
+- **Navigation index.** Navigation queries filter on `series` and range-and-sort on `number`, which EmDash's single-field indexes can't serve (P13). `emdash-series` declares a composite `(series, number, id)` index requirement. A site's CLI `migrate` creates it, and the setup check reports whether it exists.
 - **Structured data via `page:metadata`.** JSON-LD and Open Graph for **published** entries only. The schema.org profile is chosen per collection:
   - `ComicSeries`/`ComicIssue`
   - `BookSeries`
@@ -442,7 +444,7 @@ sequenceDiagram
 
 **Caching**
 - Every response that varies by reader, or must not be shared, sends `Cache-Control: private, no-store`.
-- Public pages are cached. Signed-in readers also get the cached public HTML, which is correct because it's public.
+- Public pages are cached. Signed-in readers also get the cached public HTML, which is correct because it's public. Confirmed on Cloudflare (V5): signed-in renders are never stored, but once an anonymous copy is cached, signed-in requests receive that copy. So any page that personalises on `locals.user` must not have a cache route rule at all, and must send `no-store`.
 - Personal touches load client-side.
 
 ---
@@ -494,7 +496,7 @@ Adding Polar or Paddle means adding one adapter file.
 
 **Failures** return 5xx, so the provider retries.
 
-**Cost.** About 8–9 bridge calls and about 1 ms of CPU per Stripe event.
+**Cost.** Measured on Workers Paid (V2): a sandboxed Stripe-style webhook used 8 bridge calls (9 with a re-fetch), a median of about 1 ms CPU, and a median of about 0.55 s wall time. Each bridge call is a ~60 ms D1 round trip. Stripe allows 20 s, so there's plenty of room, but anything heavier goes to cron.
 
 ### 9.4 Secrets and configuration
 
@@ -533,6 +535,7 @@ Adding Polar or Paddle means adding one adapter file.
 | Email | provider over HTTP for bulk; SMTP or Cloudflare Email for transactional | SMTP or provider |
 | Caching | `cacheCloudflare()` route cache | none, or a CDN in front |
 | Workers Free | best-effort, unsupported (V1); no sandbox | — |
+| Site URL | set `EMDASH_SITE_URL` (or `siteUrl`) as a Worker var; without it there are no image transforms or srcsets (V3) | set `EMDASH_SITE_URL` |
 
 **D6: why in-process by default.** In-process plugins have no 50 ms CPU or 30-call limits and need no `LOADER` binding, and they behave the same on Node and Cloudflare. The 5 s hook timeout still applies.
 
@@ -651,16 +654,16 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | # | Question | How |
 |---|---|---|
 | V1 | ~~Does stock EmDash run on Workers Free?~~ **Done 2026-11-30.** Yes, at low volume. All 95 invocations succeeded. Page views had a median of 12 ms CPU (max 59 ms), setup seed requests took 169–313 ms and cron took 29 ms. All of this is outside the documented 10 ms limit. | Stock template on a Free test account |
-| V2 | How much headroom do sandboxed handlers have on Workers Paid (payments webhook, `notify` drain, Patreon reconcile)? Does a hub call into a sandboxed plugin get a fresh budget? | Preview deploy + wrangler tail |
+| V2 | ~~Sandbox headroom on Workers Paid~~ **Done.** The 30-call limit is exact. The CPU kill came at about 2 s, not 50 ms. A webhook took 8–9 calls, about 1 ms CPU and about 0.55 s wall. A hub call gets a fresh 30-call budget, so 3 × 29 calls in one request worked. A cron tick took 15–40 ms CPU. | Preview deploy + wrangler tail |
 | V4 | ~~Reader auth provider~~ **Done (local).** Open-signup magic links create Subscribers, `Astro.locals.user` is set on public pages, and integration-injected `/sign-in` and `/account` pages work in dev and prod. Notes are in §5.5. | Local spike |
-| V5 | Does `Cache-Control: private, no-store` keep gated routes out of `cacheCloudflare()`? Do listing TTLs behave as expected? Is the purge after a scheduled publish really unreliable? | Preview deploy |
+| V5 | ~~Route cache~~ **Done (workers.dev; custom-domain run not needed).** Public pages go MISS then HIT. `no-store` always bypasses the cache, and signed-in renders are never stored, but signed-in requests receive a cached anonymous copy. Purge after a scheduled publish and `swr` were not tested. | Preview deploy |
 | V6 | ~~Gated read path~~ **Done (local).** `get()` returns the create-time data for scheduled and draft entries, so the latest edits come from `getRevision(draftRevisionId)`. Core publishes the latest draft revision on schedule. Same in-process and sandboxed. | Local spike |
 | V7 | ~~Reader guard~~ **Done (local).** `src/middleware.ts` runs after EmDash auth, with `locals.user` set for sessions and bearer tokens, and its 403 stops the route. Anonymous callers get 401/302 from core first. | Local spike |
-| V8 | Do template queries filtering on an indexed string, ordered by `number`, with `gt`/`lt`, perform well on D1 with 5,000 entries? | Preview deploy with generated data |
+| V8 | ~~D1 query performance~~ **Done.** At 5,005 entries in one series, pages stayed fast (14 ms CPU, about 0.4 s wall), but the field indexes went unused (P13). A composite `(series, number, id)` index reads 1 row per query. The sitemap took 200–379 ms CPU. | Preview deploy with generated data |
 | V9 | ~~`./astro` export~~ **Done (local; registry install not tested).** plugin-cli 0.13.7 ignores the extra export, and a site imports the component from the packed tarball. `bundle` writes its tarball into `dist/`, so `files` must exclude `dist/*.tar.gz`. | Local + registry dry run |
-| V10 | Can the native `emdash-readers` call other plugins' `account/purge` through `withEmDashRuntime` on D1? | Preview deploy |
+| V10 | ~~Native purge calls on D1~~ **Done.** It works from a native route and from a template endpoint, at about 120–240 ms per target. | Preview deploy |
 | V11 | ~~Scheduling hooks~~ **Done (local).** `content:afterSchedule` fires for REST scheduling and for `ctx.content.schedule()`. A flat-input `update()` of `early_access_at` survives publish. | Local spike |
-| V12 | **Leak baseline, local done.** 0 leaks for anonymous visitors. A Subscriber sees unpublished images only through the media API (and MCP via a bearer token), and no text leaks. With `readerGuard()`, 0 leaks for every reader identity. Cloudflare preview pending. | Local + preview |
+| V12 | ~~Leak baseline~~ **Done (local + Cloudflare).** Anonymous visitors got 0 leaks. A Subscriber reached unpublished images only through the media API (plus MCP with a bearer token), and no text leaked. With `readerGuard()`, 0 leaks. MCP with a Subscriber token and behaviour after the scheduled publish fires are still untested on Cloudflare. | Local + preview |
 
 V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash-webcomic-kit`.
 
