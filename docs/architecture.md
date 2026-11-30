@@ -171,9 +171,9 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 - **Cadence.** Rules per series, such as "Mon & Thu 09:00 America/New_York". The private route `slots/reserve?n=` **reserves** the next free slots, using `compareAndSet` on slot keys so concurrent reservations can't collide.
 - **Buffer alerts.** It counts the scheduled entries still waiting. Below a threshold it sends an admin alert (one `ctx.email`) and shows a dashboard warning.
 - **Hiatus mode.** Pauses slot reservations. A public `status` route feeds the template's banner and countdown.
-- **Early-access window.** In `content:afterSchedule`, it sets `early_access_at = scheduledAt − early_access_days`, taking the days from the entry's series entry. It only does this when the field is empty. The write happens while the entry is still scheduled, so the draft-revision behaviour of `update` (P7) is harmless.
+- **Early-access window.** In `content:afterSchedule`, it sets `early_access_at = scheduledAt − early_access_days`, taking the days from the entry's series entry. It only does this when the field is empty, checking the **draft revision**, not `get()`. The write uses the flat input form `ctx.content.update(collection, id, { early_access_at })`; `{ data: {...} }` throws. The write lands in the draft revision, and core publishes that revision on schedule (V11).
 - **Trusted read path.** Hub-only routes with `permission: "plugins:manage"`, which readers can't call directly:
-  - `gated/entry`: returns a scheduled or members-only entry with its latest draft revision data (`content:revisions:read`), but only once `early_access_at <= now`;
+  - `gated/entry`: returns a scheduled or members-only entry with its latest data, but only once `early_access_at <= now`. For unpublished entries `ctx.content.get()` returns the **create-time** data, so the route returns `draftRevisionId ? (await getRevision(draftRevisionId)).data : item.data` (`content:revisions:read`, V6);
   - `gated/list`: lists what is currently in early access.
 
   The site calls these only after `payments` has said yes ([§7.1](#71-early-access-and-supporter-only-content)).
@@ -205,11 +205,14 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 **Purpose.** Public reader accounts that are real EmDash users with the **Subscriber** role.
 
-- **Sign-in.** An `AuthProviderDescriptor` for magic-link sign-in.
+- **Sign-in.** An `AuthProviderDescriptor` for magic-link sign-in (verified locally, V4).
   - The sign-up policy is configurable: open, invite-only or allowed domains.
-  - Includes rate limits and optional Turnstile.
+  - Includes its own rate limits and optional Turnstile, because core's rate limiter is internal.
   - A reader who signs in with a magic link has proven they control that email.
-- **Pages.** `/sign-in`, `/account` and `/sign-out`, injected through the **Astro integration**. Sites can override them.
+  - **Tokens.** Sign-in tokens live in auth-provider storage (`getAuthProviderStorage`), not core's token tables. Core's own sign-up verification route would otherwise accept them.
+  - **Sessions.** A session starts with `session.set("user", { id })`. This is an undocumented convention (core's `startUserSession` is internal), so CI pins it against each EmDash release.
+  - **Email.** It needs an EmDash email provider: the SMTP built-in or an `email:deliver` provider plugin. Without one, production sends fail with `EMAIL_NOT_CONFIGURED`.
+- **Pages.** `/sign-in`, `/account` and `/sign-out`, injected through the **Astro integration**. Sites can override them. Auth-provider `routes` are only for `/_emdash/api/auth/<id>/*` endpoints: routes outside `/_emdash` get no `locals` (no user, no runtime).
 - **`readerGuard()`.** A middleware helper that the site calls from `src/middleware.ts`, which runs after EmDash's auth. It blocks readers (any role below Contributor) from `/_emdash/api/media*`, `/_emdash/api/mcp*` and `/_emdash/admin*` (P9, D16).
 - **Account export and deletion.** The site passes **purge targets** in config:
 
@@ -421,8 +424,10 @@ sequenceDiagram
 - **Readers** are core EmDash **users** with the **Subscriber** role, created by the `emdash-readers` auth provider. Comments, `Astro.locals.user` and private plugin routes all work for them natively.
 
 **Reader guard**
-- Subscribers hold `content:read` and `media:read` by default.
-- The site calls `readerGuard()` from `emdash-readers` in its `src/middleware.ts`. It blocks readers from the media API, MCP and the admin.
+- Subscribers hold `content:read` and `media:read` by default. A Subscriber can also approve an OAuth device-flow code and mint a `content:read media:read` **bearer token**.
+- Without a guard, a Subscriber's session or token can list the whole media library, including images of unpublished entries, and open the admin (V7, V12).
+- The site calls `readerGuard()` from `emdash-readers` in its `src/middleware.ts`. It blocks readers from the media API, MCP and the admin, for both **sessions and bearer tokens**, since bearer auth also sets `locals.user`.
+- With the guard on, the leak probe found **no leaks** for anonymous visitors, Subscriber sessions or Subscriber tokens, across 118 probes each (V12, local).
 - `/_emdash/api/content*` stays open to readers, because it only returns **published** entries and supporter-only entries are never published.
 
 **How a payment is linked to a reader**
@@ -568,7 +573,7 @@ emdash-plugins/
 2. **Neutrality check.** No package depends on, or mentions, a site kit or a vertical.
 3. Unit tests.
 4. Fixture-site e2e with plugins **in-process**, then again with plugins **sandboxed** under workerd.
-5. **Leak suite.** As a Subscriber and as an anonymous visitor, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, feeds, sitemap, OG, `nav` or the media API.
+5. **Leak suite** (`e2e/leak-probe.mjs`). As a Subscriber and as an anonymous visitor, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, feeds, sitemap, OG, `nav` or the media API. The probe exists now; it joins CI once `emdash-readers` can create reader sessions on the demo site.
 6. A compatibility run against the latest EmDash minor, driven by Renovate.
 7. **Cloudflare preview.** Runs on demand and nightly once an account token is configured.
 
@@ -599,6 +604,9 @@ emdash-plugins/
 - After-hooks use `errorPolicy: "continue"`.
 - Publish reactions are deduplicated by entry ID.
 - Status changes only go through `content:publish`.
+- `ctx.content.update(collection, id, { field: value })` takes fields at the top level; `{ data: {...} }` throws. On collections with revisions, `update()` and later reads of unpublished entries go through the draft revision.
+
+**Installs.** One install path per plugin per site. EmDash silently accepts the same plugin in both `plugins: []` and `sandboxed: []`.
 
 **Routes**
 - Public routes validate input with zod and rate-limit by hashed IP.
@@ -644,15 +652,15 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 |---|---|---|
 | V1 | ~~Does stock EmDash run on Workers Free?~~ **Done 2026-11-30.** Yes, at low volume. All 95 invocations succeeded. Page views had a median of 12 ms CPU (max 59 ms), setup seed requests took 169–313 ms and cron took 29 ms. All of this is outside the documented 10 ms limit. | Stock template on a Free test account |
 | V2 | How much headroom do sandboxed handlers have on Workers Paid (payments webhook, `notify` drain, Patreon reconcile)? Does a hub call into a sandboxed plugin get a fresh budget? | Preview deploy + wrangler tail |
-| V4 | Does an `AuthProviderDescriptor` handle open-signup magic links that create Subscribers, with email delivery, on both targets? Do the pages injected by the integration work? | Spike in `packages/readers` |
+| V4 | ~~Reader auth provider~~ **Done (local).** Open-signup magic links create Subscribers, `Astro.locals.user` is set on public pages, and integration-injected `/sign-in` and `/account` pages work in dev and prod. Notes are in §5.5. | Local spike |
 | V5 | Does `Cache-Control: private, no-store` keep gated routes out of `cacheCloudflare()`? Do listing TTLs behave as expected? Is the purge after a scheduled publish really unreliable? | Preview deploy |
-| V6 | **Gated read path.** Can a plugin's `ctx.content.get` plus `getRevision` return the latest data for a *scheduled* entry and a *draft* members-only entry? Does core publish the latest draft revision on schedule? | Local spike |
-| V7 | **Reader guard.** Does the site's `src/middleware.ts` run after EmDash auth for `/_emdash/*` routes, with `locals.user` set, so it can return 403? | Local spike |
+| V6 | ~~Gated read path~~ **Done (local).** `get()` returns the create-time data for scheduled and draft entries, so the latest edits come from `getRevision(draftRevisionId)`. Core publishes the latest draft revision on schedule. Same in-process and sandboxed. | Local spike |
+| V7 | ~~Reader guard~~ **Done (local).** `src/middleware.ts` runs after EmDash auth, with `locals.user` set for sessions and bearer tokens, and its 403 stops the route. Anonymous callers get 401/302 from core first. | Local spike |
 | V8 | Do template queries filtering on an indexed string, ordered by `number`, with `gt`/`lt`, perform well on D1 with 5,000 entries? | Preview deploy with generated data |
-| V9 | Does a package built with plugin-cli that has an extra `./astro` export install cleanly from npm config and from the registry? | Local + registry dry run |
+| V9 | ~~`./astro` export~~ **Done (local; registry install not tested).** plugin-cli 0.13.7 ignores the extra export, and a site imports the component from the packed tarball. `bundle` writes its tarball into `dist/`, so `files` must exclude `dist/*.tar.gz`. | Local + registry dry run |
 | V10 | Can the native `emdash-readers` call other plugins' `account/purge` through `withEmDashRuntime` on D1? | Preview deploy |
-| V11 | Does `content:afterSchedule` fire for entries scheduled over REST? Does a `ctx.content.update` of `early_access_at` on a scheduled entry survive the publish? | Local spike |
-| V12 | **Leak suite baseline.** Can a Subscriber or anonymous visitor reach a scheduled entry's data, images or fields through REST, search, MCP, sitemap, feeds or `nav`? | Local + preview |
+| V11 | ~~Scheduling hooks~~ **Done (local).** `content:afterSchedule` fires for REST scheduling and for `ctx.content.schedule()`. A flat-input `update()` of `early_access_at` survives publish. | Local spike |
+| V12 | **Leak baseline, local done.** 0 leaks for anonymous visitors. A Subscriber sees unpublished images only through the media API (and MCP via a bearer token), and no text leaks. With `readerGuard()`, 0 leaks for every reader identity. Cloudflare preview pending. | Local + preview |
 
 V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash-webcomic-kit`.
 
