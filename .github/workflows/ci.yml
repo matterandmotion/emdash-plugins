@@ -31,6 +31,20 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
+  # Builds the neutral demo site for Node, runs its setup seed and checks the
+  # public pages on a fresh SQLite database.
+  demo-site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm smoke
+
   # Preview builds of every package for each pull request, so site kits can test
   # unreleased changes. Needs the pkg.pr.new GitHub App on the organization;
   # turn it on by setting the repository variable PKG_PR_NEW to "true".

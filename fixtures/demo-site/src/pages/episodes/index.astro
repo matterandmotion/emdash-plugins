@@ -1,0 +1,27 @@
+---
+// Lists published episodes of every series, in series order. Kept deliberately
+// plain: this page exists so tests have a real public listing to check.
+import { getEmDashCollection } from "emdash";
+import Base from "../../layouts/Base.astro";
+
+const { entries, cacheHint } = await getEmDashCollection("episodes", {
+	orderBy: { number: "asc" },
+	limit: 100,
+});
+if (Astro.cache?.enabled) Astro.cache.set(cacheHint);
+---
+
+<Base title="Episodes" description="Every published episode">
+	<main class="frame">
+		<h1>Episodes</h1>
+		<ol data-testid="episode-list">
+			{
+				entries.map((entry) => (
+					<li>
+						<a href={`/episodes/${entry.data.slug}`}>{entry.data.title}</a>
+					</li>
+				))
+			}
+		</ol>
+	</main>
+</Base>

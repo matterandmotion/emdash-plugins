@@ -14,7 +14,8 @@
 		"format": "biome format --write .",
 		"check:neutral": "node scripts/check-neutrality.mjs",
 		"check": "pnpm lint && pnpm check:neutral && pnpm typecheck && pnpm test",
-		"changeset": "changeset"
+		"changeset": "changeset",
+		"smoke": "pnpm --filter @matterandmotion/emdash-demo-site build && pnpm --filter @matterandmotion/emdash-demo-site smoke"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",

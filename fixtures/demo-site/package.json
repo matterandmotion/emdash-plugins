@@ -1,0 +1,32 @@
+{
+	"name": "@matterandmotion/emdash-demo-site",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"emdash": {
+		"seed": "seed/seed.json"
+	},
+	"scripts": {
+		"dev": "astro dev",
+		"build": "astro build",
+		"build:cloudflare": "EMDASH_TARGET=cloudflare astro build",
+		"start": "node ./dist/server/entry.mjs",
+		"smoke": "node ./scripts/smoke.mjs"
+	},
+	"dependencies": {
+		"@astrojs/cloudflare": "14.4.9",
+		"@astrojs/node": "11.1.14",
+		"@astrojs/react": "7.1.9",
+		"@emdash-cms/cloudflare": "1.6.0",
+		"astro": "7.4.13",
+		"emdash": "1.6.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1"
+	},
+	"devDependencies": {
+		"@cloudflare/workers-types": "^5.20261127.1",
+		"lightningcss": "1.33.0",
+		"wrangler": "4.169.1"
+	},
+	"description": "Neutral EmDash site for testing the packages in this repo (not published)."
+}

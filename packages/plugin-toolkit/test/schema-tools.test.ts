@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { checkContract, describeProblem } from "../src/contract.js";
 import { guardAfterHook, TimeBudget } from "../src/hooks.js";
-import { type CollectionDefinition, mergeDefinitions, planMigration } from "../src/migrate.js";
+import {
+	type CollectionDefinition,
+	findReservedSlugs,
+	mergeDefinitions,
+	planMigration,
+} from "../src/migrate.js";
 import type { CollectionInfo, SchemaReader } from "../src/schema.js";
 
 const live: CollectionInfo[] = [
@@ -142,5 +147,23 @@ describe("hooks", () => {
 		expect(budget.exhausted(150)).toBe(true);
 		now = 2000;
 		expect(budget.remaining()).toBe(0);
+	});
+});
+
+describe("reserved slugs", () => {
+	it("finds and rejects names EmDash reserves", () => {
+		const definitions: CollectionDefinition[] = [
+			{
+				slug: "series",
+				label: "Series",
+				fields: [
+					{ slug: "status", label: "Status", type: "select" },
+					{ slug: "series_status", label: "Series status", type: "select" },
+				],
+			},
+			{ slug: "media", label: "Media", fields: [] },
+		];
+		expect(findReservedSlugs(definitions)).toEqual(['field "series.status"', 'collection "media"']);
+		expect(() => planMigration(definitions, [])).toThrow(/reserves field "series.status"/);
 	});
 });

@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+// Starts the built Node server on a fresh database and checks the public pages.
+// Run `pnpm build` first. Exits non-zero on the first failure.
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const port = process.env.PORT ?? "4931";
+const base = `http://127.0.0.1:${port}`;
+const workdir = mkdtempSync(join(tmpdir(), "emdash-demo-"));
+
+const server = spawn(process.execPath, ["./dist/server/entry.mjs"], {
+	env: {
+		...process.env,
+		HOST: "127.0.0.1",
+		PORT: port,
+		EMDASH_DB_FILE: join(workdir, "data.db"),
+		EMDASH_SITE_URL: base,
+	},
+	stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+server.stdout.on("data", (chunk) => (output += chunk));
+server.stderr.on("data", (chunk) => (output += chunk));
+
+const checks = [
+	["/", 200, /<html/i],
+	["/episodes", 200, /Episode 1/],
+	["/episodes/episode-2", 200, /Previous: Episode 1[\s\S]*Next: Episode 3/],
+	["/episodes/episode-4", 200, /Previous: Episode 3/],
+	["/rss.xml", 200, /<rss/],
+	["/_emdash/api/content/episodes", 401, null],
+];
+
+async function waitForServer() {
+	for (let i = 0; i < 120; i++) {
+		try {
+			await fetch(`${base}/`);
+			return;
+		} catch {
+			await new Promise((resolve) => setTimeout(resolve, 500));
+		}
+	}
+	throw new Error(`server did not start:\n${output}`);
+}
+
+async function runSetupSeed() {
+	for (let i = 0; i < 10; i++) {
+		const response = await fetch(`${base}/_emdash/api/setup`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "X-EmDash-Request": "1", Origin: base },
+			body: JSON.stringify({ title: "Demo site", tagline: "Testing", includeContent: true }),
+		});
+		const body = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(`setup failed (${response.status}): ${JSON.stringify(body)}`);
+		if (body?.data?.seedComplete !== false) return;
+	}
+	throw new Error("setup seed did not complete in 10 requests");
+}
+
+let failed = false;
+try {
+	await waitForServer();
+	// The first request runs migrations and applies the schema. Sample content comes
+	// from the setup wizard's seed step, which may take several requests.
+	await fetch(`${base}/`);
+	await runSetupSeed();
+	for (const [path, status, pattern] of checks) {
+		const response = await fetch(`${base}${path}`, { redirect: "manual" });
+		const body = await response.text();
+		const ok = response.status === status && (!pattern || pattern.test(body));
+		console.log(`${ok ? "ok  " : "FAIL"} ${response.status} ${path}`);
+		if (!ok) failed = true;
+	}
+} catch (error) {
+	console.error(error);
+	failed = true;
+} finally {
+	server.kill();
+	rmSync(workdir, { recursive: true, force: true });
+}
+if (failed) {
+	console.error(`\nServer output:\n${output.slice(-4000)}`);
+	process.exit(1);
+}

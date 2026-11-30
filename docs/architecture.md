@@ -288,9 +288,18 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 A **content profile** is a seed fragment that a package ships: the fields it expects on a site's collections. The site template merges profiles into its `seed/seed.json` at build time, alongside its own fields. Plugin settings then point at those fields.
 
+**Reserved names.** Profile field names must avoid the slugs that EmDash reserves:
+- `id`, `slug`, `status`
+- `author_id`, `primary_byline_id`
+- `created_at`, `updated_at`, `published_at`, `scheduled_at`, `deleted_at`
+- `version`, `live_revision_id`, `draft_revision_id`
+- `terms`, `bylines`, `byline`
+
+A seed that uses one is rejected at setup. The toolkit's `findReservedSlugs()` catches them earlier, and `planMigration()` refuses them.
+
 ### 6.1 Serial profile (`emdash-series`)
 
-**`series` collection.** title, slug, synopsis (Portable Text), square and tall covers, hero image, status (ongoing, complete or hiatus), and indexed `sort_order`.
+**`series` collection.** title, slug, synopsis (Portable Text), square and tall covers, hero image, `series_status` (ongoing, complete or hiatus), and indexed `sort_order`.
 
 **`chapters` collection.** title, slug, indexed `series` (string), indexed `number` (integer), cover, summary, and an optional `part` (string, for book → chapter grouping).
 

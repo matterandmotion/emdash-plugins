@@ -53,3 +53,36 @@ export interface CollectionInfo {
 export interface SchemaReader {
 	getCollection(slug: string): Promise<CollectionInfo | null>;
 }
+
+/** Field slugs EmDash reserves (1.6). A seed or schema call using one is rejected. */
+export const RESERVED_FIELD_SLUGS: ReadonlySet<string> = new Set([
+	"id",
+	"slug",
+	"status",
+	"author_id",
+	"primary_byline_id",
+	"created_at",
+	"updated_at",
+	"published_at",
+	"scheduled_at",
+	"deleted_at",
+	"version",
+	"live_revision_id",
+	"draft_revision_id",
+	"terms",
+	"bylines",
+	"byline",
+]);
+
+/** Collection slugs EmDash reserves (1.6). */
+export const RESERVED_COLLECTION_SLUGS: ReadonlySet<string> = new Set([
+	"content",
+	"media",
+	"users",
+	"revisions",
+	"taxonomies",
+	"options",
+	"audit_logs",
+	"reorder",
+	"relations",
+]);

@@ -1,4 +1,9 @@
-import type { CollectionInfo, FieldType } from "./schema.js";
+import {
+	type CollectionInfo,
+	type FieldType,
+	RESERVED_COLLECTION_SLUGS,
+	RESERVED_FIELD_SLUGS,
+} from "./schema.js";
 
 /**
  * Schema migration planning. Packages declare the collections and fields they
@@ -91,6 +96,10 @@ export function planMigration(
 export function mergeDefinitions(
 	definitions: readonly CollectionDefinition[],
 ): CollectionDefinition[] {
+	const reserved = findReservedSlugs(definitions);
+	if (reserved.length > 0) {
+		throw new Error(`mergeDefinitions: EmDash reserves ${reserved.join(", ")}`);
+	}
 	const merged = new Map<string, CollectionDefinition>();
 	for (const definition of definitions) {
 		const current = merged.get(definition.slug);
@@ -113,4 +122,18 @@ export function mergeDefinitions(
 		}
 	}
 	return [...merged.values()];
+}
+
+/** Lists every collection or field slug in `definitions` that EmDash reserves. */
+export function findReservedSlugs(definitions: readonly CollectionDefinition[]): string[] {
+	const found: string[] = [];
+	for (const definition of definitions) {
+		if (RESERVED_COLLECTION_SLUGS.has(definition.slug))
+			found.push(`collection "${definition.slug}"`);
+		for (const field of definition.fields) {
+			if (RESERVED_FIELD_SLUGS.has(field.slug))
+				found.push(`field "${definition.slug}.${field.slug}"`);
+		}
+	}
+	return found;
 }

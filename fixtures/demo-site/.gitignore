@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+.emdash/
+uploads/
+*.db
+*.db-*
+.env*

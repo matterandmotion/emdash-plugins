@@ -1,0 +1,49 @@
+// Neutral demo site used to test the packages in this repo with no site kit.
+//
+// One codebase builds for both targets. Set EMDASH_TARGET=cloudflare to build for
+// Cloudflare Workers (D1, R2, Worker Loader); anything else builds for Node with
+// SQLite and local media.
+import react from "@astrojs/react";
+import { defineConfig } from "astro/config";
+import emdash, { local } from "emdash/astro";
+import { Features } from "lightningcss";
+
+const target = process.env.EMDASH_TARGET === "cloudflare" ? "cloudflare" : "node";
+
+async function platform() {
+	if (target === "cloudflare") {
+		const { default: cloudflare } = await import("@astrojs/cloudflare");
+		const { d1, r2 } = await import("@emdash-cms/cloudflare");
+		return {
+			adapter: cloudflare(),
+			database: d1({ binding: "DB", session: "auto", coalesce: true }),
+			storage: r2({ binding: "MEDIA" }),
+		};
+	}
+	const { default: node } = await import("@astrojs/node");
+	const { sqlite } = await import("emdash/db");
+	return {
+		adapter: node({ mode: "standalone" }),
+		database: sqlite({ url: `file:${process.env.EMDASH_DB_FILE ?? "./data.db"}` }),
+		storage: local({ directory: "./uploads", baseUrl: "/_emdash/api/media/file" }),
+	};
+}
+
+const { adapter, database, storage } = await platform();
+
+export default defineConfig({
+	output: "server",
+	adapter,
+	image: {
+		layout: "constrained",
+		responsiveStyles: true,
+	},
+	vite: {
+		css: {
+			// Keep light-dark() native so the theme switcher works in production.
+			lightningcss: { exclude: Features.LightDark },
+		},
+	},
+	integrations: [react(), emdash({ database, storage })],
+	devToolbar: { enabled: false },
+});

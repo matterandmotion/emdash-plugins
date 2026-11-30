@@ -38,6 +38,7 @@ export {
 export {
 	type CollectionDefinition,
 	type FieldDefinition,
+	findReservedSlugs,
 	type MigrationStep,
 	mergeDefinitions,
 	planMigration,
@@ -47,5 +48,7 @@ export {
 	type FieldInfo,
 	type FieldType,
 	INDEXABLE_FIELD_TYPES,
+	RESERVED_COLLECTION_SLUGS,
+	RESERVED_FIELD_SLUGS,
 	type SchemaReader,
 } from "./schema.js";

@@ -1,0 +1,17 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	// Cloudflare build of the demo site (EMDASH_TARGET=cloudflare). Create the D1
+	// database and R2 bucket in your account and fill in database_id before deploying.
+	"name": "emdash-plugins-demo",
+	"main": "./src/worker.ts",
+	"compatibility_date": "2026-02-24",
+	"compatibility_flags": ["nodejs_compat"],
+	"d1_databases": [{ "binding": "DB", "database_name": "emdash-plugins-demo", "database_id": "" }],
+	"r2_buckets": [{ "binding": "MEDIA", "bucket_name": "emdash-plugins-demo-media" }],
+	"durable_objects": { "bindings": [{ "name": "EMDASH_ROOMS", "class_name": "EmDashRoom" }] },
+	"exports": { "EmDashRoom": { "type": "durable-object", "storage": "sqlite" } },
+	// Sandboxed plugins need Worker Loader (Workers Paid).
+	"worker_loaders": [{ "binding": "LOADER" }],
+	"triggers": { "crons": ["* * * * *"] },
+	"observability": { "enabled": true }
+}

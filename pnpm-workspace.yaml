@@ -8,3 +8,8 @@ allowBuilds:
   workerd: true
   esbuild: true
   sharp: true
+
+# Sites built from this workspace run EmDash's server bundle, which imports its
+# dependencies by bare name at runtime. A flat, npm-style layout makes those
+# resolvable from the site folder, exactly as on a user's npm-installed site.
+nodeLinker: hoisted

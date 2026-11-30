@@ -6,7 +6,16 @@
 		"useIgnoreFile": true
 	},
 	"files": {
-		"includes": ["**", "!**/dist", "!**/node_modules", "!**/.astro", "!**/.wrangler", "!**/*.md"]
+		"includes": [
+			"**",
+			"!**/dist",
+			"!**/node_modules",
+			"!**/.astro",
+			"!**/.wrangler",
+			"!**/*.md",
+			"!**/*.astro",
+			"!**/*.css"
+		]
 	},
 	"formatter": {
 		"enabled": true,
@@ -16,7 +25,7 @@
 	"linter": {
 		"enabled": true,
 		"rules": {
-			"recommended": true
+			"preset": "recommended"
 		}
 	},
 	"javascript": {
