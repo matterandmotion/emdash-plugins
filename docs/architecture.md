@@ -1,0 +1,678 @@
+# Architecture plan
+
+**Status:** draft v0.2 · **Date:** 2026-12-01 · **Targets:** EmDash ≥ 1.6.0
+
+`emdash-plugins` is a set of general-purpose plugins and libraries for [EmDash CMS](https://github.com/emdash-cms/emdash). They cover:
+- series and releases, including early access;
+- payments and supporter access through Stripe, Patreon and Ko-fi;
+- reader accounts and bookmarks;
+- email notifications;
+- likes and views;
+- feeds.
+
+None of these packages knows what kind of site it runs on. Each one is configured to work with a site's own content model.
+
+This document covers which packages exist, what each one owns, how they work together within EmDash's plugin rules, and how money and reader access work. The first site kit built on these packages is [`emdash-webcomic-kit`](https://github.com/matterandmotion/emdash-webcomic-kit), which has its own architecture document.
+
+Every platform claim here was checked against the EmDash 1.6.0 source, and many were also tested on a local site with native and sandboxed test plugins. An independent review of the plan against that evidence is reflected here. Items still to verify, mostly on Cloudflare, are in [§14](#14-verification-backlog).
+
+Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-webcomic-kit` architecture document.
+
+---
+
+## 1. Scope, goals and non-goals
+
+**Goals**
+- **Useful on any EmDash site.** A blog, web serial, webcomic, podcast or membership site can install any one package by itself.
+- **Fully open source (MIT).** No paid tiers, no licence checks, no feature gating.
+- **Cloudflare first, Node too.** Cloudflare Workers Paid (D1 + R2) is the primary target, and self-hosted Node (SQLite) is also supported.
+- **Portable data.** Every package can export its data as JSON and purge a reader's data on request.
+
+**Non-goals**
+- **Vertical-specific features.** Comic page editors, podcast players and the like belong in site kits such as `emdash-webcomic-kit`.
+- **Workers Free as a supported target.** V1 (2026-11-30) found that a stock EmDash 1.6.0 site regularly exceeds Free's documented 10 ms CPU limit. Even so, Cloudflare didn't reject any of 95 low-volume requests, so Free is best-effort only. Free also has no plugin sandbox.
+- **Replacing Patreon or Ko-fi.** We integrate with them and add a direct Stripe option with no platform fee.
+
+---
+
+## 2. Platform facts that drive this design
+
+| # | Fact (EmDash 1.6.0) | Consequence |
+|---|---|---|
+| P1 | No plugin API creates collections, fields or taxonomies. Seeds apply once, at setup. Taxonomy terms only carry a `description`, with no custom data. | **The site's template owns the content model.** Packages ship **seed fragments** (content profiles, [§6](#6-content-profiles)). Plugins are *configured* to point at fields and check them with `schema:read`. Anything that needs metadata is a **collection**, not a taxonomy. |
+| P2 | Plugins have no channel to each other: no custom hooks, no events, no shared storage, no enforced dependencies, and HTTP calls to the site's own origin are blocked. | Plugins cooperate only through **shared content plus core hooks**, or through **trusted site code** that calls plugin routes in-process: `locals.emdash.handlePluginApiRoute` when a user is signed in, `withEmDashRuntime(…)` otherwise. |
+| P3 | Plugin routes live under `/_emdash/api/plugins/<id>/<name>`. They can return JSON, RSS/Atom/JSON Feed, ActivityPub/JRD JSON, text or images. They **can't** return HTML or generic XML, set cookies or custom headers, or use any other path. This applies to native plugins too. | Pages, root paths (`/feed.xml`, `/.well-known/*`), cookies and HTML live in the **site template**, or in a native package's **Astro integration**. |
+| P4 | Standard-format plugins run in-process or sandboxed from the same build. Every hook has a **5 s default timeout** in both modes. Sandboxed plugins also get 50 ms CPU and 30 bridge calls, but only Cloudflare enforces those two limits. | Packages use the **standard format**. Every handler stays small, chunked and idempotent. |
+| P5 | Native plugins add React admin UI, Portable Text blocks with Astro renderers, page fragments, constructor options and env bindings. They ship on npm only, never in the registry. | A package is native **only** when it needs one of those things. |
+| P6 | Plugin storage has indexes, real unique indexes, `compareAndSet` (insert-if-absent) and guarded `updateIf`. It has no transactions, and each plugin's storage is private to it. | Ledgers and counters stay race-safe through CAS and `updateIf`. Each plugin owns its data and exposes it only through its own routes. |
+| P7 | `ctx.content.create` runs save hooks, but `ctx.content.update` runs **none**. On collections with revisions, `update` writes only the **draft revision**. A failing `afterSave` stops the `afterSave` hooks of later plugins. `afterPublish` fires on **every** publish. | Plugins never depend on hooks firing after their own updates. Fields are set before publishing, and re-publishing goes through `content:publish`. After-hooks use `errorPolicy: "continue"`. Publish reactions are deduplicated. |
+| P8 | `Astro.locals.user` is set on public pages for any signed-in role. Public plugin routes never see the user, but private routes with `permission: "content:read"` do. The route cache **ignores cookies**, and a response is kept out of it **only when `locals.user` is set or the response says `private`/`no-store`**. | Readers are **EmDash Subscriber users**. Any response that varies by reader, or must never be shared, sends `Cache-Control: private, no-store`. |
+| P9 | Subscribers hold `content:read` (published entries over REST), `media:read` (the whole media library) and `taxonomies:read`. Only Contributors and above hold `content:read_drafts`, which covers drafts and **scheduled** entries. | **Supporter-only content is never published** until it becomes public ([§7.1](#71-early-access-and-supporter-only-content)). `emdash-readers` ships a **reader guard** middleware that keeps readers out of the media API and the admin. |
+| P10 | `ctx.email` sends one message per call and can't set headers. Cron runs at most 10 tasks a minute for the whole site, one at a time. There is no private media and no plugin cache purge. Purges after a scheduled publish are unreliable. | Bulk email goes through an email provider's API. Background work is chunked. Listings rely on short cache lifetimes, not purges. |
+| P11 | Sandboxed webhooks get exact raw body bytes and declared headers. WebCrypto HMAC-SHA256 works everywhere. MD5 and `subtle.timingSafeEqual` exist in workerd but **not** in Node's WebCrypto. plugin-cli bundles can't import `node:*`. Encrypted `secret` settings are available. | Payments can be a standard plugin. The toolkit ships **pure-JS MD5 and a constant-time compare** as the main implementations. |
+| P12 | On Cloudflare, images with any side over 4000 px skip transforms. Media keys are ULIDs (80 random bits). | Packages that handle media plan for the transform limit. Unpublished media is "unlisted", reachable only through no-store renders, and the reader guard closes the media API. |
+
+---
+
+## 3. Design principles
+
+1. **The site template is the composition root.** It owns the schema, wires the plugins, renders pages and decides any flow that involves more than one plugin.
+2. **Plugins never decide to call each other.** Each works alone, given the content fields it's configured for. The rare cross-plugin call (account deletion) runs from a list of targets that the **site** passes to a native package. A plugin never discovers peers on its own.
+3. **Configured, not hard-coded.** Collection, field and taxonomy names come from settings. Each plugin checks them on activation and has a Block Kit **setup check** page.
+4. **Standard format by default.** A package is native only for React admin, Portable Text renderers, auth providers, Astro integrations or private bindings.
+5. **A plugin only when needed.** Ship a plugin when there are hooks, storage, routes, cron or admin UI. Otherwise ship a library or Astro components.
+6. **Supporter-only content stays unpublished.** Early-access and members-only entries are scheduled or draft entries. Only a trusted, no-store path serves them to entitled readers.
+7. **Idempotent everywhere.** Assume at-least-once delivery, 5 s timeouts, retries, repeated `afterPublish` events and after-hook chains that break partway. Provider event IDs and entry IDs serve as CAS keys.
+8. **Atomic counters and ledgers.** Use `updateIf` and `compareAndSet`, never read-modify-write.
+9. **Feature checks, not version checks.** Plugins look for the fields they need rather than comparing a contract version number.
+10. **Small bundles.** No vendor SDKs: `fetch`-based adapters and pure-JS crypto. Stay under the sandbox limits (128 KiB per file, 256 KiB total).
+11. **No vertical knowledge.** No package names, settings, docs, fixtures or tests assume a kind of site. This is proven by the neutral fixture site in [§11](#11-repository-layout-tooling-and-releases).
+12. **Test where it runs.** CI runs plugins in-process and sandboxed (workerd). Limits and caching are checked on a Cloudflare preview before release, because Node enforces neither the CPU nor the bridge-call limit.
+
+---
+
+## 4. How the packages fit into a site
+
+```mermaid
+flowchart TB
+  subgraph SITE["Site template (e.g. emdash-webcomic-kit) — composition root"]
+    seed["seed.json<br/>(site model + content profiles)"]
+    mw["src/middleware.ts<br/>readerGuard() from emdash-readers"]
+    pages["Astro pages & endpoints"]
+  end
+
+  subgraph P["emdash-plugins (this repo)"]
+    series["emdash-series"]
+    releases["emdash-releases"]
+    payments["emdash-payments"]
+    readers["emdash-readers<br/>(native)"]
+    bookmarks["emdash-bookmarks"]
+    notify["emdash-notify"]
+    engagement["emdash-engagement"]
+    feeds["emdash-feeds<br/>(library)"]
+    toolkit["emdash-plugin-toolkit<br/>(library)"]
+  end
+
+  core[("EmDash core")]
+  SITE --> P
+  P --> core
+  series & releases & payments & bookmarks & notify & engagement -. bundle .-> toolkit
+```
+
+**How the parts reach each other:**
+- **Site → plugins:** in-process route calls, plus each package's `/astro` helpers and components.
+- **Plugins → plugins:** nothing direct. Plugins only see each other's effects through **shared content**. For example, `releases` writes `early_access_at` and the site reads it.
+- **Browser → plugins:**
+  - public routes (subscribe, like);
+  - private routes that use the reader's session (bookmarks, checkout, "my access").
+- **Admin UI → plugins:** a site kit's React admin pages run in the editor's browser, so they can call any plugin's private routes with the admin session.
+
+---
+
+## 5. Package catalog
+
+**Naming.** All packages are published under npm scope `@matterandmotion` as `emdash-<name>`. Repo folders are `packages/<name>`, and plugin IDs are `mm-<name>` ([§12](#12-conventions)).
+
+| Package | Kind | Owns | Phase |
+|---|---|---|---|
+| `emdash-plugin-toolkit` | library | — (helpers, migration engine) | 0 |
+| `emdash-series` | standard plugin + `/astro` + content profile | per-series number counters | 1 |
+| `emdash-feeds` | library | — | 1 |
+| `emdash-notify` | standard plugin + `/astro` | subscribers, send queue, send log | 1 |
+| `emdash-engagement` | standard plugin + `/astro` | like/view counters, top lists | 1 |
+| `emdash-readers` | native: auth provider + Astro integration + middleware | — (readers are core users) | 2 |
+| `emdash-bookmarks` | standard plugin + `/astro` | bookmarks, reading progress, follows | 2 |
+| `emdash-releases` | standard plugin + `/astro` + content profile | cadence rules, slot reservations, hiatus state | 2 |
+| `emdash-payments` | standard plugin + `/astro` | customers, orders, subscriptions, grants, tiers, feed tokens, webhook log | 2 |
+| `emdash-syndicate` | standard plugin | post log | 3 |
+| `emdash-transcripts` | standard plugin | transcript submissions, moderation queue | 3 |
+| `emdash-protected-media` | native package | private bucket, signed URLs | 3 (if needed) |
+| `emdash-storefront` | standard plugin | product catalog, delivery | 3+ |
+| `emdash-activitypub` | native package + Astro integration | followers, outbox | 4 |
+
+The phases line up with the product roadmap of the first consumer ([§13](#13-roadmap)).
+
+### 5.1 `emdash-plugin-toolkit` (library)
+
+A small, tree-shakeable library that's bundled into every plugin. It is also published for anyone writing EmDash plugins. It provides:
+
+- **Contract checks.** `requireCollection`, `requireField(type, indexed)` and `requireTaxonomy`, all using `schema:read`. Includes a ready-made Block Kit **setup check** page.
+- **Idempotency helpers.** `once(storage, key)` built on `compareAndSet`, and `updateIf` counters that support *increment* and *bump-to-max*.
+- **Crypto.** WebCrypto HMAC-SHA256, **pure-JS MD5/HMAC-MD5** and a **constant-time compare**. They behave the same in workerd, Miniflare and Node, with no `node:*` imports.
+- **Hook wrappers.** try/catch, structured logs, and a time-budget guard that stops well before the 5 s timeout.
+- **Plugin ID resolution** for `/astro` helpers. Handles both the config slug and registry `r_…` IDs (computed from the publisher DID and slug).
+- **Test helpers** built on `@emdash-cms/plugin-test`.
+- **Schema-migration engine.** Compares the fields a package declares it needs with a live site's schema, and adds whatever is missing through the REST API. Site kits wrap it in their own CLI ([§6.3](#63-versioning-and-migrations)).
+
+### 5.2 `emdash-series` (standard plugin)
+
+**Purpose.** Gives any collection a serial structure: series → chapter → installment. It has no knowledge of early access.
+
+- **Auto-numbering in `content:beforeSave`.**
+  - If an installment has no `number`, the plugin takes the next one from a per-series counter. The counter uses an atomic `updateIf` increment.
+  - If a save carries an explicit `number` (an import or a manual edit), the plugin **bumps the counter to at least that value**.
+- **Structured data via `page:metadata`.** JSON-LD and Open Graph for **published** entries only. The schema.org profile is chosen per collection:
+  - `ComicSeries`/`ComicIssue`
+  - `BookSeries`
+  - `PodcastSeries`/`PodcastEpisode`
+  - `CreativeWorkSeries`
+- **Routes.**
+  - Public `nav`: previous, next, first, last and random among **published** entries.
+  - Private `health`: gaps, duplicate numbers, missing alt text.
+- **Admin.** A dashboard widget listing each series with its count, latest entry and health warnings.
+- **`/astro` helpers.** `getSeriesNav()`, `getArchive()`, `getRandomEntry()` and `getChapters()`. These are template-side queries on indexed fields, so they're cacheable and use no bridge calls.
+- **Reserved slugs.** A series slug may not match a top-level route name. The site passes the reserved list in settings.
+- **Settings.** Installment collections, series field, number field, chapter field, schema.org profile, reserved slugs.
+
+### 5.3 `emdash-releases` (standard plugin)
+
+**Purpose.** Decides when installments come out and who sees them first: release schedules, early access and members-only content.
+
+- **Cadence.** Rules per series, such as "Mon & Thu 09:00 America/New_York". The private route `slots/reserve?n=` **reserves** the next free slots, using `compareAndSet` on slot keys so concurrent reservations can't collide.
+- **Buffer alerts.** It counts the scheduled entries still waiting. Below a threshold it sends an admin alert (one `ctx.email`) and shows a dashboard warning.
+- **Hiatus mode.** Pauses slot reservations. A public `status` route feeds the template's banner and countdown.
+- **Early-access window.** In `content:afterSchedule`, it sets `early_access_at = scheduledAt − early_access_days`, taking the days from the entry's series entry. It only does this when the field is empty. The write happens while the entry is still scheduled, so the draft-revision behaviour of `update` (P7) is harmless.
+- **Trusted read path.** Hub-only routes with `permission: "plugins:manage"`, which readers can't call directly:
+  - `gated/entry`: returns a scheduled or members-only entry with its latest draft revision data (`content:revisions:read`), but only once `early_access_at <= now`;
+  - `gated/list`: lists what is currently in early access.
+
+  The site calls these only after `payments` has said yes ([§7.1](#71-early-access-and-supporter-only-content)).
+- **Scheduling.** It only schedules through `ctx.content.schedule()` and never changes status through `update()`.
+
+### 5.4 `emdash-payments` (standard plugin)
+
+**Purpose.** Brings money in and decides access, for any site. The full design is in [§9](#9-payments-design).
+
+**Providers.** v1 supports Stripe, Patreon and Ko-fi. Polar, Paddle, Memberful and Buy Me a Coffee come later. Lemon Squeezy is skipped because it shuts down on 2027-03-31.
+
+**Routes:**
+
+| Route | Access | Notes |
+|---|---|---|
+| `webhooks/stripe`, `webhooks/patreon`, `webhooks/kofi` | public | raw-body routes |
+| `checkout/create` | private (`content:read`) | binds the checkout to the signed-in reader via `client_reference_id` |
+| `checkout/guest` | public | for guests; they're matched later by email |
+| `access/me`, `portal` | private | use `ctx.user` only |
+| `access/check`, `account/purge`, `feeds/verify` | hub-only (`plugins:manage`) | called by the site |
+
+**Other pieces:**
+- **Hook.** An optional `comment:beforeCreate` rule limits commenting on chosen collections to tier holders. It needs `users:read`.
+- **Cron.** Sweeps expired grants and reconciles Patreon in chunks.
+- **Admin.** Block Kit pages for Providers, Tiers, Supporters, Grants, Linked emails and the Webhook log, plus a dashboard widget for supporters and recurring revenue.
+- **`/astro` helpers.** `getAccess(Astro, { tier })`, plus `<SupportButton>`, `<TipJar>` and `<Locked>`.
+
+### 5.5 `emdash-readers` (native: auth provider + Astro integration + middleware)
+
+**Purpose.** Public reader accounts that are real EmDash users with the **Subscriber** role.
+
+- **Sign-in.** An `AuthProviderDescriptor` for magic-link sign-in.
+  - The sign-up policy is configurable: open, invite-only or allowed domains.
+  - Includes rate limits and optional Turnstile.
+  - A reader who signs in with a magic link has proven they control that email.
+- **Pages.** `/sign-in`, `/account` and `/sign-out`, injected through the **Astro integration**. Sites can override them.
+- **`readerGuard()`.** A middleware helper that the site calls from `src/middleware.ts`, which runs after EmDash's auth. It blocks readers (any role below Contributor) from `/_emdash/api/media*`, `/_emdash/api/mcp*` and `/_emdash/admin*` (P9, D16).
+- **Account export and deletion.** The site passes **purge targets** in config:
+
+  ```js
+  readers({ purgeTargets: ["mm-payments", "mm-bookmarks", "mm-notify"] })
+  ```
+
+  `readers` then calls each target's hub-only `account/purge` route through `withEmDashRuntime` and deletes the user afterwards. Two caveats:
+  - `payments` cancels any active Stripe subscriptions before it purges.
+  - Comments can't be deleted through the plugin API, and the account page says so.
+- **Later.** "Sign in with Patreon" (OAuth), which links a reader's Patreon membership.
+
+### 5.6 `emdash-bookmarks` (standard plugin)
+
+**Purpose.** Per-reader bookmarks, reading progress ("continue reading") and follows, stored in plugin storage and keyed by user ID.
+
+- **Signed-in readers.** Private routes (`permission: "content:read"`) receive `ctx.user`. Components call them with `X-EmDash-Request: 1`.
+- **Guests.** Guest data lives in `localStorage` and is merged into the account on sign-in.
+- **Purge.** Provides an `account/purge` route (hub-only).
+
+### 5.7 `emdash-notify` (standard plugin)
+
+**Purpose.** "Email me when there's a new entry," per series or per collection.
+
+**Routes**
+- **Subscription routes (public, token-based):** `subscribe`, `confirm` (double opt-in), `manage`, `unsubscribe`, and a one-click `unsubscribe/post`.
+- **Email-provider webhooks:** bounce and complaint routes.
+- **Hub-only:** `account/purge`.
+
+**Sending a notification**
+1. **`content:afterPublish`** runs at a low `priority` number, so it runs early. Before queuing a send, it checks:
+   - `compareAndSet("notified:<entryId>")`, so republishing an edit doesn't send twice;
+   - that `publishedAt` is within the last N hours, so importing or republishing a back catalogue doesn't send a mass email;
+   - that the collection and series are configured to notify.
+2. **A cron job drains the queue** in batches through an email-provider adapter over `ctx.http`.
+   - **Resend** is the default and first adapter (D19). Postmark, Brevo, Amazon SES and Mailgun can follow later behind the same interface.
+   - The provider's API carries `List-Unsubscribe` and `List-Unsubscribe-Post`, which `ctx.email` can't set.
+   - Each send re-checks that the entry is still published.
+3. **A reconciliation cron** catches published entries that were never notified.
+4. **Optional:** Discord webhook posts.
+
+### 5.8 `emdash-engagement` (standard plugin)
+
+**Purpose.** Likes, views and top lists, with a read-through funnel in phase 3.
+
+- **Visitor ID.** `HMAC(ip + user agent, daily salt)`, with bot filtering.
+- **Counters.** Updated with `updateIf`.
+- **Public routes** are called from client JS, so pages stay cacheable.
+
+### 5.9 `emdash-feeds` (library)
+
+**Purpose.** RSS 2.0, Atom and JSON Feed builders for template endpoints.
+
+- **Feeds.** Site-wide, per series and per chapter.
+- **Images.** Includes image enclosures and `media:content` thumbnails.
+- **Published entries only.**
+- **Private supporter feeds** (optional) use a token-bearing URL per reader:
+  1. The site endpoint uses `withEmDashRuntime`, because feed readers are anonymous.
+  2. It calls `payments` `feeds/verify`.
+  3. If access is granted, it fetches early-access entries from `releases` `gated/list`.
+  4. It responds with `Cache-Control: private, no-store`.
+
+### 5.10 Later packages
+
+| Package | Kind | Purpose |
+|---|---|---|
+| `emdash-syndicate` | standard plugin | Posts to Bluesky and Mastodon on release (deduplicated per entry) and resurfaces archive entries. Evaluate the first-party AT Protocol plugin first. |
+| `emdash-transcripts` | standard plugin | Community transcripts for any media field. A public submission route uses Turnstile, a moderation queue (Block Kit) reviews them, and approval writes the transcript into the entry and re-publishes it through `content:publish`. |
+| `emdash-protected-media` | native package | Private R2/S3 bucket with signed, expiring URLs served through an Astro route. |
+| `emdash-storefront` | standard plugin | Product catalog and delivery. Purchases and product grants stay in `payments`, and the site decides access. |
+| `emdash-activitypub` | native package + Astro integration | WebFinger, NodeInfo, actor and outbox. These need root paths, so the site wires them. |
+
+---
+
+## 6. Content profiles
+
+A **content profile** is a seed fragment that a package ships: the fields it expects on a site's collections. The site template merges profiles into its `seed/seed.json` at build time, alongside its own fields. Plugin settings then point at those fields.
+
+### 6.1 Serial profile (`emdash-series`)
+
+**`series` collection.** title, slug, synopsis (Portable Text), square and tall covers, hero image, status (ongoing, complete or hiatus), and indexed `sort_order`.
+
+**`chapters` collection.** title, slug, indexed `series` (string), indexed `number` (integer), cover, summary, and an optional `part` (string, for book → chapter grouping).
+
+**Installment fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `series` | string, **indexed**, required | Series slug. It's indexed because plugins can't see references or filter on taxonomies. |
+| `chapter` | string, **indexed** | Chapter slug. Unique within a series. |
+| `number` | integer, **indexed** | Filled in automatically. Navigation and ordering use it. |
+
+### 6.2 Release profile (`emdash-releases`)
+
+**Series fields:** `early_access_days` (integer), `early_access_tier` (string), `members_only` (boolean, default false).
+
+**Installment fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `early_access_at` | datetime, **indexed** | When supporters can read a still-unpublished entry. |
+| `access_tier` | string | Overrides the series tier. For a members-only entry, it's the tier needed permanently. |
+| `members_only` | boolean | The entry never publishes and is always served through the gated path. |
+
+### 6.3 Versioning and migrations
+
+- **Seeds only apply once.** The default `onConflict: "skip"` won't add fields to an existing collection.
+- **Declared requirements.** Each package declares the fields it requires. The toolkit's migration engine adds whatever is missing through the schema REST API (`schema:manage` token). It never deletes or renames anything automatically.
+- **Site kits run the engine** through their own CLI, for example `emdash-webcomic-cli migrate`.
+- **Plugins re-check on activation** and list anything missing on their setup page.
+- **Breaking profile changes** require a major version and a migration note.
+
+---
+
+## 7. Cooperation flows
+
+### 7.1 Early access and supporter-only content
+
+**The model.** Early-access entries stay **scheduled** for their public release time, and members-only entries stay **drafts**. Because neither is published, they don't appear in:
+- the REST API for Subscribers;
+- core search;
+- sitemaps, feeds, listings or `nav`;
+- Open Graph and JSON-LD.
+
+Supporters reach these entries only through a site route that is always `no-store`, by convention `/early/...`:
+
+```mermaid
+sequenceDiagram
+  actor Reader
+  participant Page as Site route /early/...
+  participant Pay as emdash-payments (hub)
+  participant Rel as emdash-releases (hub)
+
+  Reader->>Page: GET /early/<series>/<slug>
+  Page->>Page: response is Cache-Control: private, no-store (always)
+  alt no signed-in user
+    Page-->>Reader: "Supporters read this early" + sign-in / support CTA
+  else signed in
+    Page->>Pay: handlePluginApiRoute(access/check, user, tier)
+    alt not entitled
+      Page-->>Reader: locked page + support CTA
+    else entitled
+      Page->>Rel: handlePluginApiRoute(gated/entry, series, slug)
+      Rel-->>Page: entry + latest draft revision (only if early_access_at <= now)
+      Page-->>Reader: full page
+    end
+  end
+```
+
+**Release.** At the scheduled time, core publishes the entry. From then on:
+- it appears at its public URL, and the early route redirects there;
+- `notify` reacts to the publish;
+- public listings show nothing until release.
+
+### 7.2 Becoming a supporter with Stripe
+
+```mermaid
+sequenceDiagram
+  actor Reader
+  participant Comp as SupportButton (browser)
+  participant Pay as emdash-payments
+  participant Stripe
+
+  Reader->>Comp: choose tier "Supporter"
+  Comp->>Pay: POST checkout/create {tier} (private, session)
+  Pay->>Stripe: Checkout Session (client_reference_id = userId, customer_email)
+  Pay-->>Comp: { url }
+  Comp->>Stripe: browser redirect to Checkout
+  Stripe->>Pay: webhook (raw bytes) → verify → event "received"
+  Pay->>Stripe: re-fetch subscription (authoritative state)
+  Pay->>Pay: customer (CAS on email hash, userId) → subscription → grant → event "applied"
+  Reader->>Pay: GET access/me (private) → grants by userId, then verified email
+```
+
+### 7.3 Patreon and Ko-fi
+
+**Patreon**
+- **Webhooks.** Handles `members:pledge:*` webhooks, verified with HMAC-MD5 through the toolkit's pure-JS MD5.
+- **Nightly reconcile.** Uses API v2 (`currently_entitled_tiers`).
+  - Each cron one-shot handles about 4–6 pages when sandboxed. Each page costs a secret read, a fetch and some writes, all within the 30-call budget. In-process, each one-shot handles more.
+  - A cursor in storage keeps track of progress.
+- **Matching.** Members are matched by email. Linking by "Sign in with Patreon" comes later.
+
+**Ko-fi**
+- **Webhooks.** Form-encoded, verified by `verification_token`. They cover donations, subscriptions and shop orders.
+- **Subscription grants** expire after the billing month plus a grace period, unless they're renewed.
+
+### 7.4 Reader sign-in and library
+
+1. A reader enters their email on `/sign-in`.
+2. The `emdash-readers` provider sends a magic link. On first use it creates a **Subscriber**, if the sign-up policy allows.
+3. `Astro.locals.user` is then set on every page.
+4. `emdash-bookmarks` components call private routes that receive `ctx.user`.
+5. `payments` `access/me` resolves grants by **user ID first** ([§8](#8-identity-and-access-model)).
+
+---
+
+## 8. Identity and access model
+
+- **Readers** are core EmDash **users** with the **Subscriber** role, created by the `emdash-readers` auth provider. Comments, `Astro.locals.user` and private plugin routes all work for them natively.
+
+**Reader guard**
+- Subscribers hold `content:read` and `media:read` by default.
+- The site calls `readerGuard()` from `emdash-readers` in its `src/middleware.ts`. It blocks readers from the media API, MCP and the admin.
+- `/_emdash/api/content*` stays open to readers, because it only returns **published** entries and supporter-only entries are never published.
+
+**How a payment is linked to a reader**
+1. **By user ID.** A checkout started while signed in carries `client_reference_id = userId`.
+2. **By proven email.** Plugins can't see `emailVerified`, so the site passes it in hub calls. It's true by construction for magic-link readers.
+3. **By linked email.** A reader who paid from another address (Patreon, Ko-fi, guest checkout) links it from `/account`. `payments` emails a confirmation link to that address and records it in `linked_emails` once it's confirmed.
+
+**Gating**
+- **Content** is gated in site routes (`getAccess()`) or hub-only plugin routes. A **public** plugin route never decides access.
+- **Comments** are gated by the `payments` rule.
+- **Feeds** are gated by per-reader tokens, which can be rotated.
+
+**Caching**
+- Every response that varies by reader, or must not be shared, sends `Cache-Control: private, no-store`.
+- Public pages are cached. Signed-in readers also get the cached public HTML, which is correct because it's public.
+- Personal touches load client-side.
+
+---
+
+## 9. Payments design
+
+### 9.1 Why one plugin owns money and access
+
+Plugin storage is private, and cross-plugin calls only happen from trusted site code. If payments and access were separate plugins, the site would have to broker data between them on every access check. So `emdash-payments` owns the whole path from payment to grant.
+
+It stays modular **inside**, at the library level. Each part sits behind an interface:
+- provider adapters: `src/providers/{stripe,patreon,kofi}.ts`;
+- the ledger: `src/ledger/*`;
+- access rules: `src/access/*`.
+
+Adding Polar or Paddle means adding one adapter file.
+
+### 9.2 Ledger (plugin storage)
+
+| Collection | Key | Indexes | Contents |
+|---|---|---|---|
+| `events` | `<provider>_<eventId>` | provider, state, receivedAt | `state`: `received` → `applied`, plus a payload summary |
+| `customers` | `sha256(normalized email)` | **unique** userId, **unique** stripeCustomerId, **unique** patreonUserId | email, userId?, provider IDs |
+| `linked_emails` | `sha256(email)` | userId | the user an extra email belongs to, and when it was confirmed |
+| `subscriptions` | `<provider>_<id>` | customer, status, currentPeriodEnd | provider, tierId, status, period, `sourceUpdatedAt` |
+| `orders` | `<provider>_<id>` | customer, createdAt | one-off payments (tips, product purchases) |
+| `grants` | `<source>_<sourceId>_<tierOrProduct>` | customer, status, validUntil | kind (`tier` / `product`), validFrom, validUntil, `sourceUpdatedAt` |
+| `tiers` | slug | rank | name, rank, provider mappings (Stripe price IDs, Patreon tier IDs, Ko-fi tier names) |
+| `feed_tokens` | random token | userId | rotated on demand |
+
+**Write rules**
+- **Customers are keyed by an email hash** and written with `compareAndSet`, so two simultaneous webhooks for a new customer can't collide.
+- **Grant and subscription writes check `sourceUpdatedAt`** with `updateIf`, so events that arrive out of order never overwrite newer state.
+- **Stripe events trigger a re-fetch** of the authoritative object.
+
+**Access decision**
+1. Gather the reader's customers: by user ID, then by proven and linked emails.
+2. Take their active grants (status active, `validUntil > now`).
+3. Compare the highest tier rank against the required rank.
+
+### 9.3 Webhook processing
+
+1. **Verify the signature** over the raw bytes.
+2. **Record the event** with `compareAndSet(eventKey, null, {state: "received"})`. If the event already exists:
+   - with state **applied**, return 200;
+   - with state **received**, it's a retry after a failure, so continue.
+3. **Apply the event.** Re-fetch from the provider if needed, then write the customer, the subscription or order, and the grants.
+4. **Mark it applied** with `updateIf(state == "received")`, then return 200.
+
+**Failures** return 5xx, so the provider retries.
+
+**Cost.** About 8–9 bridge calls and about 1 ms of CPU per Stripe event.
+
+### 9.4 Secrets and configuration
+
+- **Secrets.** These are all `type: "secret"` settings, AES-GCM encrypted and shown only as "set" or "not set":
+  - the Stripe **restricted** key;
+  - webhook signing secrets;
+  - Patreon tokens and webhook secret;
+  - the Ko-fi verification token.
+- **`allowedHosts`.** `api.stripe.com`, `www.patreon.com` and `ko-fi.com`.
+- **Tiers.** Set up in the admin, mapping each provider's price, tier or product IDs.
+
+### 9.5 Lifecycle
+
+| Event | Handling |
+|---|---|
+| **Stripe**: subscription created, renewed or updated | Re-fetch, then extend or update the grant |
+| **Stripe**: cancellation | Valid until the end of the paid period |
+| **Stripe**: refund or chargeback | Revoke |
+| **Stripe**: failed payment | Grace period, then revoke |
+| **Patreon**: pledge create, update or delete | Update the grant; confirmed by the nightly reconcile |
+| **Ko-fi**: donation | Order, plus an optional "supporter wall" entry |
+| **Ko-fi**: subscription payment | Grant for 1 month plus grace |
+| **Ko-fi**: shop order | Product grant |
+| `account/purge` | Cancel active Stripe subscriptions, then delete customers, linked emails, grants and feed tokens. Keep anonymised order totals. |
+
+---
+
+## 10. Deployment targets
+
+| | **Cloudflare Workers Paid** (primary) | **Node, self-hosted** |
+|---|---|---|
+| Database | D1 | SQLite / libSQL (Postgres untested) |
+| Standard plugins | in-process by default (D6); sandbox supported | in-process by default; workerd sandbox supported |
+| Native packages | in-process | in-process |
+| Cron | `* * * * *` Cron Trigger | in-process timer |
+| Email | provider over HTTP for bulk; SMTP or Cloudflare Email for transactional | SMTP or provider |
+| Caching | `cacheCloudflare()` route cache | none, or a CDN in front |
+| Workers Free | best-effort, unsupported (V1); no sandbox | — |
+
+**D6: why in-process by default.** In-process plugins have no 50 ms CPU or 30-call limits and need no `LOADER` binding, and they behave the same on Node and Cloudflare. The 5 s hook timeout still applies.
+
+**Sandboxed mode is still covered.** Every standard plugin is also **tested sandboxed** in CI and **published to the registry**, so it behaves the same when someone installs a single plugin from the admin.
+
+---
+
+## 11. Repository layout, tooling and releases
+
+```
+emdash-plugins/
+├─ packages/
+│  ├─ plugin-toolkit/     @matterandmotion/emdash-plugin-toolkit
+│  ├─ series/             @matterandmotion/emdash-series
+│  ├─ releases/           @matterandmotion/emdash-releases
+│  ├─ payments/           @matterandmotion/emdash-payments
+│  ├─ readers/            @matterandmotion/emdash-readers
+│  ├─ bookmarks/          @matterandmotion/emdash-bookmarks
+│  ├─ notify/             @matterandmotion/emdash-notify
+│  ├─ engagement/         @matterandmotion/emdash-engagement
+│  └─ feeds/              @matterandmotion/emdash-feeds
+├─ fixtures/
+│  └─ demo-site/          neutral EmDash site (blog + serial) that installs the packages with no site kit
+├─ e2e/                   Playwright tests against the fixture site
+├─ docs/                  architecture.md, package guides
+├─ .changeset/            independent versioning
+└─ .github/workflows/     CI
+```
+
+**Tooling**
+- pnpm workspaces, TypeScript (strict), Node ≥ 22.16.
+- Builds use `@emdash-cms/plugin-cli` for standard plugins and tsdown for libraries and native packages.
+- Tests use vitest with `@emdash-cms/plugin-test`, plus Playwright.
+
+**CI**
+1. Lint and typecheck.
+2. **Neutrality check.** No package depends on, or mentions, a site kit or a vertical.
+3. Unit tests.
+4. Fixture-site e2e with plugins **in-process**, then again with plugins **sandboxed** under workerd.
+5. **Leak suite.** As a Subscriber and as an anonymous visitor, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, feeds, sitemap, OG, `nav` or the media API.
+6. A compatibility run against the latest EmDash minor, driven by Renovate.
+7. **Cloudflare preview.** Runs on demand and nightly once an account token is configured.
+
+**Releases**
+- changesets publish each package independently to npm. Standard plugins also go to the EmDash registry.
+- Every PR publishes **preview builds** through pkg.pr.new, so site kits can test unreleased changes before they ship.
+
+**Working with site kits**
+- `emdash-webcomic-kit` depends on **published** versions and moves forward with Renovate.
+- **Local development.** Check out both repos side by side (`~/…/emdash-plugins`, `~/…/emdash-webcomic-kit`). The kit's opt-in `dev:link` script links local builds.
+- **Breaking changes** ship with a changeset and a migration note, and the kit picks them up in a dedicated PR.
+
+---
+
+## 12. Conventions
+
+**Naming**
+- Packages: `@matterandmotion/emdash-<name>`.
+- Plugin IDs for config installs: `mm-<name>`, for example `/_emdash/api/plugins/mm-payments/webhooks/stripe`.
+- Registry installs get an `r_…` ID, which the `/astro` helpers resolve. Use **one install path per site**.
+
+**Compatibility.** Each package declares `peerDependencies: { emdash: "^1.6.0" }` and manifest `requires: { "env:emdash": ">=1.6.0" }`. The range is widened only after CI passes.
+
+**Settings.** kebab-case keys. Secrets always use `type: "secret"`. Every collection, field or taxonomy reference is a setting whose default matches the content profile.
+
+**Hooks**
+- Each hook declares an explicit `timeout` and does small, bounded work.
+- After-hooks use `errorPolicy: "continue"`.
+- Publish reactions are deduplicated by entry ID.
+- Status changes only go through `content:publish`.
+
+**Routes**
+- Public routes validate input with zod and rate-limit by hashed IP.
+- Private routes ask for the least permission they need.
+- Hub-only routes require `plugins:manage`.
+- Webhook routes declare `request: { body: "bytes", headers: [...] }`.
+
+**Crypto.** Always use the toolkit: WebCrypto HMAC-SHA256, pure-JS MD5 and constant-time compare. Never `node:*`, and never `subtle.timingSafeEqual`.
+
+**Data**
+- Every plugin has an admin JSON export route.
+- Plugins that store per-reader data have a hub-only `account/purge` route.
+- Every plugin offers an optional uninstall cleanup.
+
+**Accessibility and i18n.** Components meet WCAG 2.2 AA. Strings are translatable.
+
+**Docs.** Each package README covers:
+- what it does and how to install it;
+- settings, routes (with access level) and hooks;
+- data stored, purge behaviour and limits.
+
+READMEs stay neutral and don't mention any particular kind of site.
+
+---
+
+## 13. Roadmap
+
+The phases follow the product roadmap of the first site kit, [`emdash-webcomic-kit`](https://github.com/matterandmotion/emdash-webcomic-kit/blob/main/docs/architecture.md#8-roadmap).
+
+| Phase | Packages | Done when |
+|---|---|---|
+| **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
+| **1** | `emdash-series`, `emdash-feeds`, `emdash-notify` (Resend), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
+| **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
+| **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
+| **4** | `emdash-activitypub` | — |
+
+---
+
+## 14. Verification backlog
+
+| # | Question | How |
+|---|---|---|
+| V1 | ~~Does stock EmDash run on Workers Free?~~ **Done 2026-11-30.** Yes, at low volume. All 95 invocations succeeded. Page views had a median of 12 ms CPU (max 59 ms), setup seed requests took 169–313 ms and cron took 29 ms. All of this is outside the documented 10 ms limit. | Stock template on a Free test account |
+| V2 | How much headroom do sandboxed handlers have on Workers Paid (payments webhook, `notify` drain, Patreon reconcile)? Does a hub call into a sandboxed plugin get a fresh budget? | Preview deploy + wrangler tail |
+| V4 | Does an `AuthProviderDescriptor` handle open-signup magic links that create Subscribers, with email delivery, on both targets? Do the pages injected by the integration work? | Spike in `packages/readers` |
+| V5 | Does `Cache-Control: private, no-store` keep gated routes out of `cacheCloudflare()`? Do listing TTLs behave as expected? Is the purge after a scheduled publish really unreliable? | Preview deploy |
+| V6 | **Gated read path.** Can a plugin's `ctx.content.get` plus `getRevision` return the latest data for a *scheduled* entry and a *draft* members-only entry? Does core publish the latest draft revision on schedule? | Local spike |
+| V7 | **Reader guard.** Does the site's `src/middleware.ts` run after EmDash auth for `/_emdash/*` routes, with `locals.user` set, so it can return 403? | Local spike |
+| V8 | Do template queries filtering on an indexed string, ordered by `number`, with `gt`/`lt`, perform well on D1 with 5,000 entries? | Preview deploy with generated data |
+| V9 | Does a package built with plugin-cli that has an extra `./astro` export install cleanly from npm config and from the registry? | Local + registry dry run |
+| V10 | Can the native `emdash-readers` call other plugins' `account/purge` through `withEmDashRuntime` on D1? | Preview deploy |
+| V11 | Does `content:afterSchedule` fire for entries scheduled over REST? Does a `ctx.content.update` of `early_access_at` on a scheduled entry survive the publish? | Local spike |
+| V12 | **Leak suite baseline.** Can a Subscriber or anonymous visitor reach a scheduled entry's data, images or fields through REST, search, MCP, sitemap, feeds or `nav`? | Local + preview |
+
+V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash-webcomic-kit`.
+
+---
+
+## 15. Open questions
+
+1. **Patron-only early-access emails.** These would join `notify` subscribers with `payments` grants. One option is a site-side cron; another is a later signed hub. This gets designed in phase 2.
+
+---
+
+## 16. Decision log
+
+| ID | Decision | Rationale | Alternatives considered |
+|---|---|---|---|
+| D1 | MIT licence, fully FOSS, no paid tiers | Built for the community; matches EmDash | AGPL/GPL, open-core |
+| D2 | Two repos: `emdash-plugins` (general-purpose packages) and `emdash-webcomic-kit` (webcomic template, comics package, CLI) | Clear separation of concerns between the general-purpose layer and site kits | One monorepo holding both |
+| D3 | Cloudflare Workers Paid first, Node supported, Workers Free best-effort only | V1: stock EmDash regularly exceeds Free's 10 ms CPU limit and is only tolerated at low volume. Free has no sandbox. | Designing for Free |
+| D4 | The site template is the composition root, and plugins never call each other on their own | P2: there is no inter-plugin channel | A site-side signed bus from day one (kept for later) |
+| D5 | Standard format by default; native only for React admin, PT renderers, auth providers and Astro integrations | One build runs everywhere and can be listed in the registry | All-native |
+| D6 | Sites run standard plugins in-process; CI also tests them sandboxed | No 50 ms/30-call limits and no LOADER binding; same behaviour on Node and Cloudflare | Sandboxed by default |
+| D7 | Readers are EmDash Subscriber users created by our auth provider | Comments, sessions and private routes work natively | A separate identity system |
+| D8 | Payments link to readers by **user ID first**, then by proven or linked emails | Plugins can't see `emailVerified`, and checkout emails often differ from account emails | Matching by email only |
+| D9 | `emdash-payments` owns both money **and** access | Grants live in private storage, so splitting would mean the site brokering every check | Separate payments and access plugins |
+| D10 | Supporter-only content is **never published early**. It stays scheduled or draft and is served by a hub-only gated read path behind a `no-store` site route | Subscribers can read all published content over REST, so "published plus a gate" leaks | A published entry plus a `public_at` gate |
+| D11 | Series and chapters are collections plus indexed string fields on installments; `number` is an indexed integer | Taxonomy terms can't carry metadata; plugins can't filter on taxonomies or see references | Taxonomies with term data; reference fields |
+| D12 | Feeds are a library used by template endpoints | Root paths and autodiscovery need the template | A feed plugin route |
+| D14 | Payment providers for v1 are Stripe, Patreon and Ko-fi | The common providers for creators; Lemon Squeezy shuts down 2027-03-31 | Polar, Paddle, Memberful, BMaC later |
+| D16 | `emdash-readers` ships `readerGuard()`, which blocks the media API, MCP and admin for readers | Subscribers hold `media:read`, and readers don't belong in the admin | Leaving core defaults |
+| D17 | Pure-JS MD5 and constant-time compare in the toolkit are the main crypto | Node's WebCrypto lacks MD5 and `timingSafeEqual`; plugin-cli rejects `node:*` | Feature detection with a `node:crypto` fallback |
+| D19 | Resend is the default and first email provider for `emdash-notify` | Easiest to set up; others can follow behind the same adapter | Brevo, Amazon SES |
+
+Site-kit decisions (D13, D15, D18, D20) are in the `emdash-webcomic-kit` architecture document.
