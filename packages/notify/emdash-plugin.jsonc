@@ -1,0 +1,90 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-notify/...).
+	"slug": "mm-notify",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Notify",
+	"description": "Email subscribers when new entries are published, per series or collection, with double opt-in and one-click unsubscribe.",
+	"keywords": ["email", "newsletter", "notifications", "subscribe", "resend"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// content:read: the publish hook reads entries and their public URLs.
+	// network:request: sends email through the Resend API.
+	"capabilities": ["content:read", "network:request"],
+	"allowedHosts": ["api.resend.com"],
+	"storage": {
+		// One document per (email, scope). Ordered by email so a reader
+		// subscribed to several matching scopes gets one email.
+		"subscriptions": {
+			"indexes": ["email", "status", ["status", "email"], ["scope", "status", "email"]]
+		},
+		// One document per published entry: the notification and its send progress.
+		"notices": { "indexes": ["status", "createdAt", ["status", "createdAt"]] },
+		// Short-lived rate-limit counters for the public subscribe route.
+		"limits": { "indexes": ["expiresAt"] }
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"collections": {
+				"type": "string",
+				"label": "Collections to announce",
+				"description": "Comma-separated collection slugs. New published entries in these collections are emailed to subscribers. Nothing is sent until this is set.",
+				"default": ""
+			},
+			"seriesField": {
+				"type": "string",
+				"label": "Series field",
+				"description": "Field holding an entry's series slug, so readers can follow one series.",
+				"default": "series"
+			},
+			"recencyHours": {
+				"type": "number",
+				"label": "Only announce entries published in the last (hours)",
+				"description": "Stops imports and republished old entries from emailing everyone.",
+				"default": 48
+			},
+			"fromAddress": {
+				"type": "string",
+				"label": "From address",
+				"description": "For example: My Site <news@example.com>. The domain must be verified in Resend."
+			},
+			"replyTo": { "type": "email", "label": "Reply-to address" },
+			"resendApiKey": { "type": "secret", "label": "Resend API key" },
+			"resendWebhookSecret": {
+				"type": "secret",
+				"label": "Resend webhook signing secret",
+				"description": "Lets bounces and spam complaints stop further emails. Point a Resend webhook for email.bounced and email.complained at /_emdash/api/plugins/mm-notify/webhooks/resend."
+			},
+			"confirmPath": {
+				"type": "string",
+				"label": "Confirmation page",
+				"description": "Site page that confirms a subscription (receives ?token=).",
+				"default": "/subscribe/confirm"
+			},
+			"managePath": {
+				"type": "string",
+				"label": "Manage page",
+				"description": "Site page where readers manage or cancel subscriptions (receives ?token=).",
+				"default": "/subscribe/manage"
+			},
+			"subjectTemplate": {
+				"type": "string",
+				"label": "Subject",
+				"description": "Placeholders: {title}, {site}, {series}.",
+				"default": "{title} — {site}"
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

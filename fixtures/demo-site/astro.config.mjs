@@ -4,6 +4,7 @@
 // Cloudflare Workers (D1, R2, Worker Loader); anything else builds for Node with
 // SQLite and local media.
 import react from "@astrojs/react";
+import notify from "@matterandmotion/emdash-notify";
 import series from "@matterandmotion/emdash-series";
 import { defineConfig } from "astro/config";
 import emdash, { local } from "emdash/astro";
@@ -47,6 +48,6 @@ export default defineConfig({
 	},
 	// Plugins run in-process (`plugins`) on both targets; CI also runs each
 	// package's tests through the Cloudflare sandbox.
-	integrations: [react(), emdash({ database, storage, plugins: [series] })],
+	integrations: [react(), emdash({ database, storage, plugins: [series, notify] })],
 	devToolbar: { enabled: false },
 });

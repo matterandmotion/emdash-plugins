@@ -1,0 +1,58 @@
+---
+// Manage page (emdash-notify): the link in every email leads here.
+import {
+	type ManageResult,
+	manageSubscriptions,
+	NOTIFY_ERROR_MESSAGES,
+} from "@matterandmotion/emdash-notify/astro";
+import Base from "../../layouts/Base.astro";
+
+Astro.response.headers.set("Cache-Control", "private, no-store");
+const token = Astro.url.searchParams.get("token") ?? "";
+let result: ManageResult;
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const action = form.get("action");
+	const scope = form.get("scope");
+	result = await manageSubscriptions(
+		Astro,
+		token,
+		action === "unsubscribe-all"
+			? { action }
+			: { action: "unsubscribe", ...(typeof scope === "string" ? { scope } : {}) },
+	);
+} else {
+	result = await manageSubscriptions(Astro, token);
+}
+---
+
+<Base title="Your subscriptions">
+	<main class="frame">
+		<h1>Your subscriptions</h1>
+		{
+			result.ok ? (
+				<>
+					<p>Email for {result.email}:</p>
+					<ul data-testid="subscriptions">
+						{result.subscriptions.map((subscription) => (
+							<li>
+								{subscription.label}: {subscription.status}
+								{subscription.status === "active" && (
+									<form method="post">
+										<input type="hidden" name="scope" value={subscription.scope} />
+										<button type="submit" name="action" value="unsubscribe">Unsubscribe</button>
+									</form>
+								)}
+							</li>
+						))}
+					</ul>
+					<form method="post">
+						<button type="submit" name="action" value="unsubscribe-all">Unsubscribe from everything</button>
+					</form>
+				</>
+			) : (
+				<p role="status" data-testid="manage-result">{NOTIFY_ERROR_MESSAGES[result.error]}</p>
+			)
+		}
+	</main>
+</Base>

@@ -49,6 +49,18 @@ const checks = [
 	// Feeds (emdash-feeds).
 	["/episodes/feed.xml", 200, /<rss[\s\S]*<title>Side 11<\/title>/],
 	["/episodes/feed.json", 200, /"version":"https:\/\/jsonfeed\.org\/version\/1\.1"/],
+	// Subscriptions (emdash-notify). Sending isn't set up in the smoke test, so
+	// a posted form must reach the plugin in-process and come back "not set up".
+	["/subscribe", 200, /<form method="post"/],
+	[
+		"/subscribe",
+		200,
+		/set up on this site yet/,
+		{ method: "POST", form: { email: "reader@example.com", scope: "all" } },
+	],
+	["/subscribe/confirm?token=x", 200, /Confirm my subscription/],
+	["/subscribe/manage?token=bad", 200, /Use the link from your most recent email/],
+	["/_emdash/api/plugins/mm-notify/unsubscribe?token=bad", 400, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];
@@ -86,11 +98,20 @@ try {
 	// from the setup wizard's seed step, which may take several requests.
 	await fetch(`${base}/`);
 	await runSetupSeed();
-	for (const [path, status, pattern] of checks) {
-		const response = await fetch(`${base}${path}`, { redirect: "manual" });
+	for (const [path, status, pattern, init = {}] of checks) {
+		const method = init.method ?? "GET";
+		const response = await fetch(`${base}${path}`, {
+			method,
+			redirect: "manual",
+			// Same-origin form posts, as a browser sends them.
+			headers: init.form
+				? { "Content-Type": "application/x-www-form-urlencoded", Origin: base }
+				: {},
+			body: init.form ? new URLSearchParams(init.form) : undefined,
+		});
 		const body = await response.text();
 		const ok = response.status === status && (!pattern || pattern.test(body));
-		console.log(`${ok ? "ok  " : "FAIL"} ${response.status} ${path}`);
+		console.log(`${ok ? "ok  " : "FAIL"} ${response.status} ${method} ${path}`);
 		if (!ok) failed = true;
 	}
 } catch (error) {

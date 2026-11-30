@@ -1,0 +1,60 @@
+---
+// Subscribe form (emdash-notify). A plain HTML form: the page posts to itself
+// and calls the plugin in-process, so it works without client-side JavaScript.
+import {
+	NOTIFY_ERROR_MESSAGES,
+	readSubscribeForm,
+	scopeFor,
+	subscribe,
+} from "@matterandmotion/emdash-notify/astro";
+import Base from "../../layouts/Base.astro";
+
+// Responses depend on the visitor's input; never cache them.
+Astro.response.headers.set("Cache-Control", "private, no-store");
+
+let message: string | null = null;
+let ok = false;
+if (Astro.request.method === "POST") {
+	const result = await subscribe(Astro, await readSubscribeForm(Astro));
+	ok = result.ok;
+	message = result.ok
+		? "Check your inbox: we sent a link to confirm your subscription."
+		: NOTIFY_ERROR_MESSAGES[result.error];
+}
+const options = [
+	{ value: scopeFor(), label: "Everything new" },
+	{ value: scopeFor({ collection: "episodes" }), label: "Every new episode" },
+	{ value: scopeFor({ collection: "episodes", series: "the-long-road" }), label: "The Long Road only" },
+];
+---
+
+<Base title="Subscribe" description="Get an email when something new is published">
+	<main class="frame">
+		<h1>Subscribe</h1>
+		{message && <p role="status" data-testid="subscribe-result" data-ok={String(ok)}>{message}</p>}
+		{
+			!ok && (
+				<form method="post">
+					<label>
+						Email address
+						<input type="email" name="email" required autocomplete="email" />
+					</label>
+					<fieldset>
+						<legend>Send me</legend>
+						{options.map((option, index) => (
+							<label>
+								<input type="radio" name="scope" value={option.value} checked={index === 0} />
+								{option.label}
+							</label>
+						))}
+					</fieldset>
+					<label hidden aria-hidden="true">
+						Leave this empty
+						<input type="text" name="website" tabindex="-1" autocomplete="off" />
+					</label>
+					<button type="submit">Subscribe</button>
+				</form>
+			)
+		}
+	</main>
+</Base>

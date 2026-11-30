@@ -1,0 +1,31 @@
+---
+// Confirmation page (emdash-notify). Opening the link shows a button; only the
+// button's POST confirms, so email link scanners can't subscribe anyone.
+import { confirmSubscription, NOTIFY_ERROR_MESSAGES } from "@matterandmotion/emdash-notify/astro";
+import Base from "../../layouts/Base.astro";
+
+Astro.response.headers.set("Cache-Control", "private, no-store");
+const token = Astro.url.searchParams.get("token") ?? "";
+let message: string | null = null;
+if (Astro.request.method === "POST") {
+	const result = await confirmSubscription(Astro, token);
+	message = result.ok
+		? `Thanks! ${result.email} is subscribed to ${result.label}.`
+		: NOTIFY_ERROR_MESSAGES[result.error];
+}
+---
+
+<Base title="Confirm your subscription">
+	<main class="frame">
+		<h1>Confirm your subscription</h1>
+		{
+			message ? (
+				<p role="status" data-testid="confirm-result">{message}</p>
+			) : (
+				<form method="post">
+					<button type="submit">Confirm my subscription</button>
+				</form>
+			)
+		}
+	</main>
+</Base>

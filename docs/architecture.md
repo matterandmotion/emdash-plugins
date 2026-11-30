@@ -56,6 +56,7 @@ Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-web
 | P15 | A sandboxed route can't choose its HTTP status by throwing: any error becomes a 500. Private routes refuse requests without the `X-EmDash-Request: 1` header (CSRF protection) unless they're called with a token. | A route that answers 400 or 404 declares `response: "raw"` and returns JSON through `pluginResponse()`. Hubs and admin pages send the header. |
 | P16 | plugin-cli bundles `devDependencies` into a plugin's build but leaves `dependencies` as imports, which the sandbox can't resolve. | Plugin packages list shared libraries, such as the toolkit, as **devDependencies**, so every build is self-contained. Workspace packages are built before they're typechecked, because they compile against each other's `dist/`. |
 | P17 | `getEmDashCollection` takes range bounds as strings (`{ lt: "10" }`). SQLite, and so D1, compares them numerically against integer columns. | Template helpers pass `String(number)`. The demo site's smoke test checks ordering past 9. |
+| P18 | Saving a `secret` setting fails with `PLUGIN_SETTING_ENCRYPTION_KEY_MISSING` unless the site sets `EMDASH_ENCRYPTION_KEY`. `ctx.settings.list()` and `get()` return secrets decrypted. Plugin-test hosts can't set the key, so tests store secrets as raw fixtures. | Every site that uses payments or email sets `EMDASH_ENCRYPTION_KEY` (a Worker secret on Cloudflare) and backs it up; losing it loses every stored secret. |
 
 ---
 
@@ -248,24 +249,28 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.7 `emdash-notify` (standard plugin)
 
-**Purpose.** "Email me when there's a new entry," per series or per collection.
+**Status:** built, tested and used by the demo site (`/subscribe`); not yet released. See the [package README](../packages/notify/README.md).
+
+**Purpose.** "Email me when there's a new entry," for everything, one collection, or one series.
 
 **Routes**
-- **Subscription routes (public, token-based):** `subscribe`, `confirm` (double opt-in), `manage`, `unsubscribe`, and a one-click `unsubscribe/post`.
-- **Email-provider webhooks:** bounce and complaint routes.
-- **Hub-only:** `account/purge`.
+- **Subscription routes (public, token-based):** `subscribe`, `confirm` (double opt-in), `manage`, and `unsubscribe` (RFC 8058 one-click on POST; GET redirects to the site's manage page so link scanners can't unsubscribe anyone). Site pages call them in-process through the `/astro` helpers (`locals.emdash.handlePublicPluginApiRoute`), so they work as plain HTML forms.
+- **Email-provider webhooks:** Resend's `email.bounced` (permanent) and `email.complained`, verified with Svix signatures.
+- **Admin:** `stats`, `export`, `account/purge`.
+
+**Tokens.** A link token is `<subscription id>.<HMAC>` under a key the plugin creates once in KV. Nothing secret is stored per subscription, and unsubscribe links never expire.
 
 **Sending a notification**
-1. **`content:afterPublish`** runs at a low `priority` number, so it runs early. Before queuing a send, it checks:
-   - `compareAndSet("notified:<entryId>")`, so republishing an edit doesn't send twice;
-   - that `publishedAt` is within the last N hours, so importing or republishing a back catalogue doesn't send a mass email;
-   - that the collection and series are configured to notify.
-2. **A cron job drains the queue** in batches through an email-provider adapter over `ctx.http`.
+1. **`content:afterPublish`** runs at a low `priority` number, so it runs early. It queues a notice with `compareAndSet("<collection>:<entryId>")`, so republishing never sends twice, and only when:
+   - `publishedAt` is within the last N hours, so importing or republishing a back catalogue doesn't send a mass email;
+   - the collection is configured to notify.
+2. **A cron job (`drain`, every minute) sends the queue** in batches of 100 through Resend's batch API over `ctx.http`.
    - **Resend** is the default and first adapter (D19). Postmark, Brevo, Amazon SES and Mailgun can follow later behind the same interface.
    - The provider's API carries `List-Unsubscribe` and `List-Unsubscribe-Post`, which `ctx.email` can't set.
-   - Each send re-checks that the entry is still published.
-3. **A reconciliation cron** catches published entries that were never notified.
-4. **Optional:** Discord webhook posts.
+   - Each batch has an idempotency key (`notice/<id>/<batch>`), and progress is saved after every batch, so a retry never double-sends.
+   - Subscriptions are read ordered by email, so a reader with several matching subscriptions gets one email.
+   - Before sending, the drain checks that the entry is still published, and drops a notice older than the recency window.
+3. **Later:** a reconciliation cron for entries that were never notified, and optional Discord webhook posts.
 
 ### 5.8 `emdash-engagement` (standard plugin)
 
@@ -549,6 +554,7 @@ Adding Polar or Paddle means adding one adapter file.
 | Caching | `cacheCloudflare()` route cache | none, or a CDN in front |
 | Workers Free | best-effort, unsupported (V1); no sandbox | — |
 | Site URL | set `EMDASH_SITE_URL` (or `siteUrl`) as a Worker var; without it there are no image transforms or srcsets (V3) | set `EMDASH_SITE_URL` |
+| Secrets | set `EMDASH_ENCRYPTION_KEY` as a Worker secret before saving any secret setting (P18) | set `EMDASH_ENCRYPTION_KEY` |
 
 **D6: why in-process by default.** In-process plugins have no 50 ms CPU or 30-call limits and need no `LOADER` binding, and they behave the same on Node and Cloudflare. The 5 s hook timeout still applies.
 
@@ -659,7 +665,7 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | Phase | Packages | Done when |
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
-| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
+| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend, built), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
 | **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |
