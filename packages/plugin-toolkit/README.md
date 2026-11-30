@@ -41,6 +41,19 @@ const next = await incrementCounter(ctx.storage.counters, `series_${slug}`); // 
 await bumpCounterTo(ctx.storage.counters, `series_${slug}`, importedNumber); // never lowers
 ```
 
+### Typed storage and rate limits
+
+```ts
+import { pruneExpired, typedStore, withinLimit } from "@matterandmotion/emdash-plugin-toolkit";
+
+const subscribers = typedStore<Subscriber>(ctx.storage.subscribers); // typed get/put/query/updateIf
+const limits = typedStore<LimitDoc>(ctx.storage.limits); // declare with "indexes": ["expiresAt"]
+if (!(await withinLimit(limits, `ip:${hashedIp}`, 10))) return { ok: false, error: "rate-limited" };
+await pruneExpired(limits); // from a cron task: deletes expired windows, 100 at a time
+```
+
+`withinLimit` counts fixed windows (an hour by default, `windowMs` to change it) with an atomic `updateIf`. Hash identifying keys such as IP addresses before passing them in.
+
 ### Crypto
 
 The helpers live at `@matterandmotion/emdash-plugin-toolkit/crypto`:

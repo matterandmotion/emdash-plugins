@@ -1,0 +1,167 @@
+---
+/**
+ * A like button and view count for one entry. Counting happens in the browser
+ * after the page loads, so the page itself stays cacheable.
+ *
+ * - Sends one view per entry per day from each browser (unless `countView` is false).
+ * - Remembers a like in localStorage, so the button stays pressed.
+ * - Without JavaScript the counts and button stay hidden.
+ *
+ * Style it through the `mm-engagement` classes or the CSS custom properties below.
+ */
+import { engagementEndpoint } from "./index";
+
+interface Props {
+	collection: string;
+	/** The entry's ID (`entry.data.id`), not its slug. */
+	id: string;
+	/** Set for registry installs (`r_…`). */
+	pluginId?: string;
+	/** Count this page as a view. Default true. */
+	countView?: boolean;
+	/** Show the view count. Default true. */
+	showViews?: boolean;
+	likeLabel?: string;
+	viewsLabel?: string;
+}
+
+const {
+	collection,
+	id,
+	pluginId,
+	countView = true,
+	showViews = true,
+	likeLabel = "Like",
+	viewsLabel = "views",
+} = Astro.props;
+const endpoint = engagementEndpoint(pluginId ? { pluginId } : {});
+---
+
+<div
+	class="mm-engagement"
+	data-mm-engagement
+	data-endpoint={endpoint}
+	data-collection={collection}
+	data-id={id}
+	data-count-view={countView ? "1" : "0"}
+	hidden
+>
+	<button type="button" class="mm-engagement__like" aria-pressed="false" data-like>
+		<span aria-hidden="true" class="mm-engagement__icon">♥</span>
+		<span>{likeLabel}</span>
+		<span class="mm-engagement__count" data-likes></span>
+	</button>
+	{
+		showViews && (
+			<span class="mm-engagement__views">
+				<span data-views>0</span> {viewsLabel}
+			</span>
+		)
+	}
+</div>
+
+<style>
+	.mm-engagement {
+		display: flex;
+		align-items: center;
+		gap: 0.75em;
+		font-size: var(--mm-engagement-font-size, 0.9rem);
+	}
+	.mm-engagement[hidden] {
+		display: none;
+	}
+	.mm-engagement__like {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+		padding: 0.3em 0.8em;
+		border: 1px solid currentColor;
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+	.mm-engagement__like[aria-pressed="true"] .mm-engagement__icon {
+		color: var(--mm-engagement-liked, #d6336c);
+	}
+	.mm-engagement__like:disabled {
+		cursor: default;
+	}
+</style>
+
+<script>
+	type Counts = { likes: number; views: number };
+
+	function memory() {
+		try {
+			return window.localStorage;
+		} catch {
+			return null;
+		}
+	}
+
+	async function call(url: string, init?: RequestInit) {
+		const response = await fetch(url, init);
+		if (!response.ok) return null;
+		const json = (await response.json()) as { data?: unknown };
+		return (json.data ?? json) as Record<string, unknown>;
+	}
+
+	function post(url: string, body: unknown) {
+		return call(url, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+			keepalive: true,
+		});
+	}
+
+	function setup(root: HTMLElement) {
+		const { endpoint, collection, id, countView } = root.dataset;
+		if (!endpoint || !collection || !id || root.dataset.ready) return;
+		root.dataset.ready = "1";
+		const store = memory();
+		const key = `mm-engagement:${collection}:${id}`;
+		const today = new Date().toISOString().slice(0, 10);
+		const button = root.querySelector<HTMLButtonElement>("[data-like]");
+		const likes = root.querySelector<HTMLElement>("[data-likes]");
+		const views = root.querySelector<HTMLElement>("[data-views]");
+		const target = { collection, id };
+
+		const show = (counts: Partial<Counts>) => {
+			if (likes && typeof counts.likes === "number") likes.textContent = String(counts.likes);
+			if (views && typeof counts.views === "number") views.textContent = String(counts.views);
+		};
+		const pressed = () => {
+			button?.setAttribute("aria-pressed", "true");
+			if (button) button.disabled = true;
+		};
+
+		if (store?.getItem(`${key}:liked`) === "1") pressed();
+		root.hidden = false;
+
+		const query = new URLSearchParams({ collection, ids: id });
+		call(`${endpoint}/counts?${query}`).then((data) => {
+			const counts = (data?.counts as Record<string, Counts> | undefined)?.[id];
+			if (counts) show(counts);
+		});
+
+		if (countView === "1" && store?.getItem(`${key}:viewed`) !== today) {
+			post(`${endpoint}/view`, target).then((data) => {
+				store?.setItem(`${key}:viewed`, today);
+				if (data && typeof data.views === "number") show({ views: data.views });
+			});
+		}
+
+		button?.addEventListener("click", () => {
+			pressed();
+			store?.setItem(`${key}:liked`, "1");
+			post(`${endpoint}/like`, target).then((data) => {
+				if (data && typeof data.likes === "number") show({ likes: data.likes });
+			});
+		});
+	}
+
+	for (const root of document.querySelectorAll<HTMLElement>("[data-mm-engagement]")) setup(root);
+</script>

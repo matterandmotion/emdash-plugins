@@ -1,4 +1,4 @@
-import type { TimeBudget } from "@matterandmotion/emdash-plugin-toolkit";
+import type { TypedStore as Store, TimeBudget } from "@matterandmotion/emdash-plugin-toolkit";
 import { fillTemplate, notificationMessage } from "./messages.js";
 import {
 	BATCH_LIMIT,
@@ -9,7 +9,6 @@ import {
 } from "./resend.js";
 import { describeScope } from "./scopes.js";
 import type { NotifySettings } from "./settings.js";
-import type { Store } from "./store.js";
 import type { Subscription } from "./subscriptions.js";
 import { signToken } from "./tokens.js";
 

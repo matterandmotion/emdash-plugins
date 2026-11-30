@@ -61,9 +61,37 @@ const checks = [
 	["/subscribe/confirm?token=x", 200, /Confirm my subscription/],
 	["/subscribe/manage?token=bad", 200, /Use the link from your most recent email/],
 	["/_emdash/api/plugins/mm-notify/unsubscribe?token=bad", 400, null, { method: "POST" }],
+	// The like button and view count (emdash-engagement) render; counting is checked below.
+	["/episodes/episode-3", 200, /data-mm-engagement/],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];
+
+/**
+ * Counts a view the way the browser component does: read the entry ID from the
+ * rendered page, post a view, then read the count back.
+ */
+async function checkEngagement() {
+	const page = await (await fetch(`${base}/episodes/episode-3`)).text();
+	const id =
+		/data-mm-engagement[^>]*data-id="([^"]+)"|data-id="([^"]+)"[^>]*data-mm-engagement/.exec(page);
+	const entryId = id?.[1] ?? id?.[2];
+	const route = `${base}/_emdash/api/plugins/mm-engagement`;
+	const view = await fetch(`${route}/view`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			"User-Agent": "Mozilla/5.0 (smoke test) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+		},
+		body: JSON.stringify({ collection: "episodes", id: entryId }),
+	});
+	const viewed = await view.text();
+	const counts = await (await fetch(`${route}/counts?collection=episodes&ids=${entryId}`)).text();
+	const ok = Boolean(entryId) && /"counted":true/.test(viewed) && /"views":1/.test(counts);
+	console.log(`${ok ? "ok  " : "FAIL"} ${view.status} POST engagement view, then counts`);
+	if (!ok) console.error({ entryId, viewed, counts });
+	return ok;
+}
 
 async function waitForServer() {
 	for (let i = 0; i < 120; i++) {
@@ -114,6 +142,7 @@ try {
 		console.log(`${ok ? "ok  " : "FAIL"} ${response.status} ${method} ${path}`);
 		if (!ok) failed = true;
 	}
+	if (!(await checkEngagement())) failed = true;
 } catch (error) {
 	console.error(error);
 	failed = true;

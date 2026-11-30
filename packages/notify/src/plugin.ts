@@ -1,4 +1,11 @@
-import { guardAfterHook, TimeBudget } from "@matterandmotion/emdash-plugin-toolkit";
+import {
+	guardAfterHook,
+	type LimitDoc,
+	pruneExpired,
+	TimeBudget,
+	typedStore,
+	withinLimit,
+} from "@matterandmotion/emdash-plugin-toolkit";
 import type {
 	ContentPublishStateChangeEvent,
 	CronEvent,
@@ -6,7 +13,6 @@ import type {
 	SandboxedPlugin,
 } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
-import { type LimitDoc, pruneLimits, withinLimit } from "./limits.js";
 import { confirmationMessage } from "./messages.js";
 import {
 	type DrainDeps,
@@ -19,7 +25,6 @@ import {
 import { sendOne } from "./resend.js";
 import { describeScope, isAllowedScope, scopesForEntry } from "./scopes.js";
 import { loadSettings, type NotifySettings, sendingProblems } from "./settings.js";
-import { typed } from "./store.js";
 import {
 	activate,
 	listForEmail,
@@ -41,14 +46,15 @@ import {
 import { readDeliveryEvent, verifySvixSignature } from "./webhook.js";
 
 const DRAIN_TASK = "drain";
+const SUBSCRIBE_LIMIT_PER_HOUR = 10;
 /** Batches of 100 per cron run; each costs three bridge calls (sandbox limit: 30). */
 const MAX_BATCHES = 6;
 
 function stores(ctx: PluginContext) {
 	return {
-		subscriptions: typed<Subscription>(ctx.storage.subscriptions),
-		notices: typed<Notice>(ctx.storage.notices),
-		limits: typed<LimitDoc>(ctx.storage.limits),
+		subscriptions: typedStore<Subscription>(ctx.storage.subscriptions),
+		notices: typedStore<Notice>(ctx.storage.notices),
+		limits: typedStore<LimitDoc>(ctx.storage.limits),
 	};
 }
 
@@ -155,7 +161,7 @@ async function runDrain(event: CronEvent, ctx: PluginContext) {
 	if (event.name !== DRAIN_TASK) return;
 	const settings = await loadSettings(ctx.settings);
 	const now = Date.now();
-	if (new Date(now).getUTCMinutes() % 15 === 0) await pruneLimits(stores(ctx).limits, now);
+	if (new Date(now).getUTCMinutes() % 15 === 0) await pruneExpired(stores(ctx).limits, now);
 	if (sendingProblems(settings).length > 0) return;
 	const result = await drainOnce(drainDeps(ctx, settings), new TimeBudget(15_000), MAX_BATCHES);
 	if (result.state === "failed") {
@@ -188,7 +194,12 @@ async function subscribeRoute(
 	const now = new Date();
 	if (
 		ip &&
-		!(await withinLimit(stores(ctx).limits, `ip:${await hashIp(key, ip)}`, now.getTime()))
+		!(await withinLimit(
+			stores(ctx).limits,
+			`ip:${await hashIp(key, ip)}`,
+			SUBSCRIBE_LIMIT_PER_HOUR,
+			{ now: now.getTime() },
+		))
 	) {
 		return { ok: false, error: "rate-limited" };
 	}

@@ -38,6 +38,9 @@ importers:
       '@emdash-cms/cloudflare':
         specifier: 1.6.0
         version: 1.6.0(ede7e37ea689be4b326ce4535c366f08)
+      '@matterandmotion/emdash-engagement':
+        specifier: workspace:*
+        version: link:../../packages/engagement
       '@matterandmotion/emdash-feeds':
         specifier: workspace:*
         version: link:../../packages/feeds
@@ -70,13 +73,7 @@ importers:
         specifier: 4.169.1
         version: 4.169.1(@cloudflare/workers-types@5.20261129.1)(@types/node@24.19.4)(vitest@5.1.2(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)))
 
-  packages/feeds:
-    devDependencies:
-      fast-xml-parser:
-        specifier: 5.12.1
-        version: 5.12.1
-
-  packages/notify:
+  packages/engagement:
     dependencies:
       astro:
         specifier: '>=6.0.0'
@@ -94,6 +91,31 @@ importers:
       emdash:
         specifier: 1.6.0
         version: 1.6.0(@astrojs/react@7.1.9(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)))(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@atcute/cid@2.5.0)(@atcute/identity@2.0.2(@atcute/lexicons@2.1.1)(typescript@6.0.3))(@date-fns/tz@1.5.0)(@floating-ui/dom@1.8.0)(@tiptap/extensions@3.32.0(@tiptap/core@3.32.0(@tiptap/pm@3.32.0))(@tiptap/pm@3.32.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(astro@7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))(date-fns@4.4.0)(echarts@6.1.0)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
+
+  packages/feeds:
+    devDependencies:
+      fast-xml-parser:
+        specifier: 5.12.1
+        version: 5.12.1
+
+  packages/notify:
+    dependencies:
+      astro:
+        specifier: '>=6.0.0'
+        version: 7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)
+    devDependencies:
+      '@emdash-cms/plugin-cli':
+        specifier: 0.13.7
+        version: 0.13.7(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@atcute/cid@2.5.0)(@atcute/identity@2.0.2(@atcute/lexicons@2.1.1)(typescript@7.0.2))(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)
+      '@emdash-cms/plugin-test':
+        specifier: 0.2.13
+        version: 0.2.13(aaf02088fee6b1ceb64a901c3ad81bab)
+      '@matterandmotion/emdash-plugin-toolkit':
+        specifier: workspace:*
+        version: link:../plugin-toolkit
+      emdash:
+        specifier: 1.6.0
+        version: 1.6.0(@astrojs/react@7.1.9(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)))(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@atcute/cid@2.5.0)(@atcute/identity@2.0.2(@atcute/lexicons@2.1.1)(typescript@7.0.2))(@date-fns/tz@1.5.0)(@floating-ui/dom@1.8.0)(@tiptap/extensions@3.32.0(@tiptap/core@3.32.0(@tiptap/pm@3.32.0))(@tiptap/pm@3.32.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(astro@7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))(date-fns@4.4.0)(echarts@6.1.0)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2)
 
   packages/plugin-toolkit: {}
 

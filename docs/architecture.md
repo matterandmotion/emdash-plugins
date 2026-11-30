@@ -274,11 +274,15 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.8 `emdash-engagement` (standard plugin)
 
+**Status:** built, tested and used by the demo site (episode pages); not yet released. See the [package README](../packages/engagement/README.md).
+
 **Purpose.** Likes, views and top lists, with a read-through funnel in phase 3.
 
-- **Visitor ID.** `HMAC(ip + user agent, daily salt)`, with bot filtering.
-- **Counters.** Updated with `updateIf`.
-- **Public routes** are called from client JS, so pages stay cacheable.
+- **Visitor ID.** `HMAC(ip + user agent, daily salt)`, with the salt replaced each UTC day and the old one discarded. Bots are filtered by user agent.
+- **Counters.** Updated with `updateIf`, per entry for all time and for the current ISO week, so "popular this week" is one indexed query. Weekly counters older than eight weeks are deleted.
+- **Likes** are deduplicated per visitor, entry and day on the server, and remembered in the browser.
+- **Public routes** (`view`, `like`, cacheable `counts` and `top`) are called from client JS by the `Engagement.astro` component, so pages stay cacheable. Server code reads top lists in-process through the `/astro` helpers.
+- **"Of the day" picks** (a random entry per day) don't need counters: templates use the series helpers.
 
 ### 5.9 `emdash-feeds` (library)
 
@@ -665,7 +669,7 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | Phase | Packages | Done when |
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
-| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend, built), `emdash-engagement` | Published and used by the webcomic kit's phase 1 |
+| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
 | **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |

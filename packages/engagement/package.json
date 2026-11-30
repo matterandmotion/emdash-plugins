@@ -1,0 +1,67 @@
+{
+	"name": "@matterandmotion/emdash-engagement",
+	"version": "0.0.0",
+	"description": "Likes, view counts and top lists for EmDash CMS entries, counted from the browser so pages stay cacheable, with no cookies.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		},
+		"./sandbox": "./dist/plugin.mjs",
+		"./astro": "./astro/index.ts",
+		"./astro/Engagement.astro": "./astro/Engagement.astro"
+	},
+	"files": [
+		"dist/*.mjs",
+		"dist/*.d.mts",
+		"dist/manifest.json",
+		"astro",
+		"emdash-plugin.jsonc",
+		"README.md"
+	],
+	"scripts": {
+		"validate": "emdash-plugin validate",
+		"build": "emdash-plugin build",
+		"bundle": "emdash-plugin bundle",
+		"typecheck": "tsc --noEmit",
+		"test": "emdash-plugin validate && vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"likes",
+		"views",
+		"analytics",
+		"popular"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/engagement"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/engagement#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"astro": ">=6.0.0",
+		"emdash": "^1.6.0"
+	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@emdash-cms/plugin-cli": "0.13.7",
+		"@emdash-cms/plugin-test": "0.2.13",
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
+		"emdash": "1.6.0"
+	}
+}

@@ -1,12 +1,10 @@
 import { utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { describe, expect, it } from "vitest";
-import { type LimitDoc, withinLimit } from "../src/limits.js";
 import { confirmationMessage, fillTemplate, notificationMessage } from "../src/messages.js";
 import { isRecent } from "../src/notices.js";
 import { isRetryable, wasAlreadySent } from "../src/resend.js";
 import { describeScope, isAllowedScope, parseScope, scopesForEntry } from "../src/scopes.js";
 import { DEFAULT_SETTINGS, parseSettings, sendingProblems } from "../src/settings.js";
-import type { Store } from "../src/store.js";
 import {
 	hashIp,
 	maskEmail,
@@ -207,31 +205,5 @@ describe("sending rules", () => {
 				error: "",
 			}),
 		).toBe(true);
-	});
-
-	it("rate-limits per hour", async () => {
-		const docs = new Map<string, LimitDoc>();
-		const store = {
-			async updateIf(
-				id: string,
-				args: { delta?: Record<string, { inc: number } | { dec: number }> },
-			) {
-				const doc = docs.get(id);
-				if (!doc) return { applied: false as const };
-				const delta = args.delta?.count;
-				doc.count += delta && "inc" in delta ? delta.inc : 0;
-				return { applied: true as const, data: doc };
-			},
-			async compareAndSet(id: string, _rev: string | null, data: LimitDoc) {
-				if (docs.has(id)) return { applied: false };
-				docs.set(id, { ...data });
-				return { applied: true };
-			},
-		} as unknown as Store<LimitDoc>;
-		const now = Date.parse("2026-12-01T12:00:00Z");
-		const results = [];
-		for (let i = 0; i < 4; i++) results.push(await withinLimit(store, "ip:x", now, 3));
-		expect(results).toEqual([true, true, true, false]);
-		expect(await withinLimit(store, "ip:x", now + 60 * 60 * 1000, 3)).toBe(true);
 	});
 });

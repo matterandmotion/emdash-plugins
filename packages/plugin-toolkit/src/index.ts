@@ -41,6 +41,7 @@ export {
 	registryPluginId,
 	resolvePluginId,
 } from "./ids.js";
+export { type LimitDoc, pruneExpired, withinLimit } from "./limits.js";
 export {
 	type CollectionDefinition,
 	type FieldDefinition,
@@ -58,3 +59,9 @@ export {
 	RESERVED_FIELD_SLUGS,
 	type SchemaReader,
 } from "./schema.js";
+export {
+	type StoreQueryOptions,
+	type StoreWhereValue,
+	type TypedStore,
+	typedStore,
+} from "./store.js";

@@ -18,6 +18,7 @@
 		"@astrojs/node": "11.1.14",
 		"@astrojs/react": "7.1.9",
 		"@emdash-cms/cloudflare": "1.6.0",
+		"@matterandmotion/emdash-engagement": "workspace:*",
 		"@matterandmotion/emdash-feeds": "workspace:*",
 		"@matterandmotion/emdash-notify": "workspace:*",
 		"@matterandmotion/emdash-series": "workspace:*",

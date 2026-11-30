@@ -1,0 +1,46 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-engagement/...).
+	"slug": "mm-engagement",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Engagement",
+	"description": "Likes, view counts and top lists, counted from the browser so pages stay cacheable, with no cookies.",
+	"keywords": ["likes", "views", "popular", "analytics"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// content:read: only published entries are counted.
+	"capabilities": ["content:read"],
+	"allowedHosts": [],
+	"storage": {
+		// One document per entry and period ("all", or an ISO week such as 2026-W49).
+		"counters": {
+			"indexes": ["period", ["period", "collection", "likes"], ["period", "collection", "views"]]
+		},
+		// One like per visitor, entry and day; deleted after two days.
+		"marks": { "indexes": ["expiresAt"] },
+		// Hourly per-visitor counters that stop scripted inflation.
+		"limits": { "indexes": ["expiresAt"] }
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"collections": {
+				"type": "string",
+				"label": "Collections to count",
+				"description": "Comma-separated collection slugs. Leave empty to count every collection.",
+				"default": ""
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

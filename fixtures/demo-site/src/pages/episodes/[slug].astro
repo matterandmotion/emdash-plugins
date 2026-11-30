@@ -1,7 +1,10 @@
 ---
 // A published episode with series navigation from the emdash-series helpers.
 // Passing `content` to Base lets plugins add page metadata (the series plugin
-// adds structured data naming the episode's number and series).
+// adds structured data naming the episode's number and series). The like
+// button and view count (emdash-engagement) load in the browser, so the page
+// stays cacheable.
+import Engagement from "@matterandmotion/emdash-engagement/astro/Engagement.astro";
 import { getSeriesNav } from "@matterandmotion/emdash-series/astro";
 import { decodeSlug, getEmDashEntry } from "emdash";
 import { PortableText } from "emdash/ui";
@@ -39,6 +42,7 @@ const next = nav.next?.data;
 		<p data-testid="episode-number">Episode {number}</p>
 		<h1>{entry.data.title}</h1>
 		<PortableText value={entry.data.content} />
+		<Engagement collection="episodes" id={id} />
 		<nav aria-label="Episode navigation">
 			{previous && <a rel="prev" href={`/episodes/${previous.slug}`}>Previous: {previous.title}</a>}
 			{next && <a rel="next" href={`/episodes/${next.slug}`}>Next: {next.title}</a>}

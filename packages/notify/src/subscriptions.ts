@@ -1,4 +1,4 @@
-import type { Store } from "./store.js";
+import type { TypedStore as Store } from "@matterandmotion/emdash-plugin-toolkit";
 import { subscriptionId } from "./tokens.js";
 
 export type SubscriptionStatus = "pending" | "active" | "unsubscribed" | "bounced" | "complained";
