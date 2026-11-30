@@ -15,7 +15,7 @@ importers:
         specifier: 3.1.0
         version: 3.1.0
       '@types/node':
-        specifier: ^24
+        specifier: ^24.19.4
         version: 24.19.4
       typescript:
         specifier: 7.0.2
