@@ -38,7 +38,7 @@
 	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/plugin-toolkit#readme",
 	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
 	"engines": {
-		"node": ">=22.16"
+		"node": ">=22.23.5"
 	},
 	"publishConfig": {
 		"access": "public"
