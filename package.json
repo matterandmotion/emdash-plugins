@@ -2,7 +2,7 @@
 	"name": "emdash-plugins-monorepo",
 	"private": true,
 	"type": "module",
-	"packageManager": "pnpm@11.9.0",
+	"packageManager": "pnpm@11.29.0",
 	"engines": {
 		"node": ">=22.16"
 	},
