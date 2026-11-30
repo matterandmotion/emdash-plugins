@@ -4,6 +4,13 @@
 	"rangeStrategy": "bump",
 	"packageRules": [
 		{
+			"description": "One weekly pull request for all minor and patch updates (EmDash keeps its own group)",
+			"matchUpdateTypes": ["minor", "patch"],
+			"excludePackageNames": ["emdash"],
+			"excludePackagePatterns": ["^@emdash-cms/"],
+			"groupName": "non-major dependencies"
+		},
+		{
 			"description": "Track EmDash releases together so CI tests each new minor",
 			"matchPackageNames": ["emdash", "@emdash-cms/{/,}**"],
 			"groupName": "emdash"
@@ -13,5 +20,7 @@
 			"matchDepTypes": ["engines"],
 			"enabled": false
 		}
-	]
+	],
+	"schedule": ["before 6am on monday"],
+	"timezone": "Asia/Dhaka"
 }
