@@ -1,0 +1,46 @@
+{
+	"name": "@matterandmotion/emdash-plugin-toolkit",
+	"version": "0.0.0",
+	"description": "Helpers for writing EmDash CMS plugins: schema contract checks, idempotency and counters, portable crypto, plugin IDs and schema migration planning.",
+	"license": "MIT",
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./crypto": {
+			"types": "./dist/crypto/index.d.ts",
+			"default": "./dist/crypto/index.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"cms",
+		"plugin",
+		"toolkit"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/plugin-toolkit"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/plugin-toolkit#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}

@@ -1,0 +1,12 @@
+{
+	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
+	"extends": ["config:recommended"],
+	"rangeStrategy": "bump",
+	"packageRules": [
+		{
+			"description": "Track EmDash releases together so CI tests each new minor",
+			"matchPackageNames": ["emdash", "@emdash-cms/{/,}**"],
+			"groupName": "emdash"
+		}
+	]
+}

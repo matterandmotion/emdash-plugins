@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+coverage/
+*.log
+*.db
+*.db-*
+*.sqlite*
+.env*
+!.env.example
+.DS_Store

@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+  - fixtures/*
+
+# workerd and esbuild ship native binaries that need their install scripts
+# (used by @emdash-cms/plugin-cli and @emdash-cms/plugin-test).
+allowBuilds:
+  workerd: true
+  esbuild: true
+  sharp: true

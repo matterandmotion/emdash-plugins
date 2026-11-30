@@ -549,8 +549,9 @@ emdash-plugins/
 ```
 
 **Tooling**
-- pnpm workspaces, TypeScript (strict), Node ≥ 22.16.
-- Builds use `@emdash-cms/plugin-cli` for standard plugins and tsdown for libraries and native packages.
+- pnpm 11 workspaces, TypeScript 7 (strict, `exactOptionalPropertyTypes`), Node ≥ 22.16.
+- Biome formats and lints code and JSON. Markdown is left as written.
+- Builds use `@emdash-cms/plugin-cli` for standard plugins and plain `tsc` for libraries. Native packages get a bundler only if one turns out to be needed.
 - Tests use vitest with `@emdash-cms/plugin-test`, plus Playwright.
 
 **CI**

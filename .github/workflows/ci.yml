@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint and format
+        run: pnpm lint
+      - name: Neutrality check (no package may assume a kind of site)
+        run: pnpm check:neutral
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+
+  # Preview builds of every package for each pull request, so site kits can test
+  # unreleased changes. Needs the pkg.pr.new GitHub App on the organization;
+  # turn it on by setting the repository variable PKG_PR_NEW to "true".
+  preview:
+    if: github.event_name == 'pull_request' && vars.PKG_PR_NEW == 'true'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm dlx pkg-pr-new publish './packages/*' --pnpm
