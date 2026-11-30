@@ -7,6 +7,11 @@
 			"description": "Track EmDash releases together so CI tests each new minor",
 			"matchPackageNames": ["emdash", "@emdash-cms/{/,}**"],
 			"groupName": "emdash"
+		},
+		{
+			"description": "The engines field states the oldest supported Node, so never raise it automatically",
+			"matchDepTypes": ["engines"],
+			"enabled": false
 		}
 	]
 }
