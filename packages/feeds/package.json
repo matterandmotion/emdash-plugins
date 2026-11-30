@@ -1,0 +1,47 @@
+{
+	"name": "@matterandmotion/emdash-feeds",
+	"version": "0.0.0",
+	"description": "RSS 2.0, Atom and JSON Feed builders for EmDash CMS site endpoints, with images, enclosures and autodiscovery links.",
+	"license": "MIT",
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"cms",
+		"rss",
+		"atom",
+		"json-feed",
+		"feed"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/feeds"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/feeds#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"devDependencies": {
+		"fast-xml-parser": "5.12.1"
+	}
+}

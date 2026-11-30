@@ -46,6 +46,9 @@ const checks = [
 		/"next":\{[^}]*"number":10/,
 	],
 	[`${navRoute}?series=side-stories`, 400, null],
+	// Feeds (emdash-feeds).
+	["/episodes/feed.xml", 200, /<rss[\s\S]*<title>Side 11<\/title>/],
+	["/episodes/feed.json", 200, /"version":"https:\/\/jsonfeed\.org\/version\/1\.1"/],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];
