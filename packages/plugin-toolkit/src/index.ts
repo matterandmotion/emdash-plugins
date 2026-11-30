@@ -20,7 +20,13 @@ export {
 	toHex,
 	utf8,
 } from "./crypto/index.js";
-export { guardAfterHook, type Logger, TimeBudget } from "./hooks.js";
+export {
+	guardAfterHook,
+	type Logger,
+	rejectSave,
+	type SaveRejection,
+	TimeBudget,
+} from "./hooks.js";
 export {
 	bumpCounterTo,
 	type ConditionalStore,

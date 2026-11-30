@@ -53,3 +53,24 @@ export class TimeBudget {
 		return this.remaining() <= reserve;
 	}
 }
+
+/** What a `content:beforeSave` hook returns to reject a save (EmDash's sandbox hook envelope, v1). */
+export interface SaveRejection {
+	__emdashSandboxHookResult: true;
+	version: 1;
+	error: { code: "SAVE_REJECTED"; reason: string };
+}
+
+/**
+ * Rejects a save from a `content:beforeSave` hook with a reason the editor sees.
+ * Works sandboxed and in-process. EmDash accepts reasons of 1–500 characters.
+ */
+export function rejectSave(reason: string): SaveRejection {
+	const trimmed = reason.trim().slice(0, 500);
+	if (!trimmed) throw new Error("rejectSave: reason must not be empty");
+	return {
+		__emdashSandboxHookResult: true,
+		version: 1,
+		error: { code: "SAVE_REJECTED", reason: trimmed },
+	};
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { checkContract, describeProblem } from "../src/contract.js";
-import { guardAfterHook, TimeBudget } from "../src/hooks.js";
+import { guardAfterHook, rejectSave, TimeBudget } from "../src/hooks.js";
 import {
 	type CollectionDefinition,
 	findReservedSlugs,
@@ -165,5 +165,17 @@ describe("reserved slugs", () => {
 		];
 		expect(findReservedSlugs(definitions)).toEqual(['field "series.status"', 'collection "media"']);
 		expect(() => planMigration(definitions, [])).toThrow(/reserves field "series.status"/);
+	});
+});
+
+describe("rejectSave", () => {
+	it("builds EmDash's save-rejection envelope", () => {
+		expect(rejectSave("  Slug is reserved  ")).toEqual({
+			__emdashSandboxHookResult: true,
+			version: 1,
+			error: { code: "SAVE_REJECTED", reason: "Slug is reserved" },
+		});
+		expect(() => rejectSave("   ")).toThrow();
+		expect(rejectSave("x".repeat(600)).error.reason).toHaveLength(500);
 	});
 });
