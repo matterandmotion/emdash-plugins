@@ -6,7 +6,7 @@ Each package works on its own on any EmDash site, whether that's a blog, a web s
 
 All packages are free and open source (MIT). There are no paid tiers.
 
-> **Status: planning.** Nothing is published yet. The design is in [docs/architecture.md](docs/architecture.md), and feedback is welcome in issues.
+> **Status: phase 0 (foundations).** Nothing is published yet. The design is in [docs/architecture.md](docs/architecture.md), and feedback is welcome in issues.
 
 ## Packages
 
