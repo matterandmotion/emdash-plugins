@@ -34,12 +34,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: changesets/action@v2.1.2
         with:
-          version: pnpm changeset version
-          publish: pnpm release
-          commit: "Version packages"
-          title: "Version packages"
+          version-script: pnpm changeset version
+          publish-script: pnpm release
+          commit-message: "Version packages"
+          pr-title: "Version packages"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Only for the first release; empty once the secret is deleted.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
