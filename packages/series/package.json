@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-series",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Series and chapters for any EmDash collection: automatic numbering, previous/next navigation and structured data.",
 	"license": "MIT",
 	"type": "module",

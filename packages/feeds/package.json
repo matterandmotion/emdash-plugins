@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-feeds",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "RSS 2.0, Atom and JSON Feed builders for EmDash CMS site endpoints, with images, enclosures and autodiscovery links.",
 	"license": "MIT",
 	"type": "module",

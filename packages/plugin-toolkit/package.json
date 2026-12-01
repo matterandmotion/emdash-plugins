@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-plugin-toolkit",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Helpers for writing EmDash CMS plugins: schema contract checks, idempotency and counters, portable crypto, plugin IDs and schema migration planning.",
 	"license": "MIT",
 	"type": "module",
