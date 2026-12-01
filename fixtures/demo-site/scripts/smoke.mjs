@@ -2,20 +2,21 @@
 // Starts the built Node server on a fresh database and checks the public pages.
 // Run `pnpm build` first. Exits non-zero on the first failure.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, rmSync } from "node:fs";
 
 const port = process.env.PORT ?? "4931";
 const base = `http://127.0.0.1:${port}`;
-const workdir = mkdtempSync(join(tmpdir(), "emdash-demo-"));
+// The site must be built with EMDASH_DATA_DIR=.smoke (the root `smoke` script
+// does that). Start from an empty database and uploads folder every run.
+const dataDir = ".smoke";
+rmSync(dataDir, { recursive: true, force: true });
+mkdirSync(dataDir, { recursive: true });
 
 const server = spawn(process.execPath, ["./dist/server/entry.mjs"], {
 	env: {
 		...process.env,
 		HOST: "127.0.0.1",
 		PORT: port,
-		EMDASH_DB_FILE: join(workdir, "data.db"),
 		EMDASH_SITE_URL: base,
 	},
 	stdio: ["ignore", "pipe", "pipe"],
@@ -148,7 +149,6 @@ try {
 	failed = true;
 } finally {
 	server.kill();
-	rmSync(workdir, { recursive: true, force: true });
 }
 if (failed) {
 	console.error(`\nServer output:\n${output.slice(-4000)}`);
