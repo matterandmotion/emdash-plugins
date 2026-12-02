@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-engagement",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Likes, view counts and top lists for EmDash CMS entries, counted from the browser so pages stay cacheable, with no cookies.",
 	"license": "MIT",
 	"type": "module",
