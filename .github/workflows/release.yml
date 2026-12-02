@@ -4,10 +4,11 @@ name: Release
 # packages" pull request (when there are unreleased changesets), or, once that
 # pull request is merged, publishes the new versions to npm.
 #
-# Publishing uses npm trusted publishing (OIDC) with provenance. The very first
-# release of a package can't use it, because a trusted publisher can only be
-# added to a package that already exists, so that release uses the NPM_TOKEN
-# secret. Once every package has a trusted publisher, delete the secret.
+# Publishing uses npm trusted publishing (OIDC): pnpm swaps the workflow's
+# GitHub identity for a short-lived npm token, so no npm token is stored here.
+# Each package needs a trusted publisher on npmjs.com (this repository,
+# release.yml, with "npm publish" allowed). The 0.1.0 release used a temporary
+# token, because a trusted publisher can only be added to an existing package.
 
 on:
   push:
@@ -30,7 +31,6 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - uses: changesets/action@v2.1.2
         with:
@@ -39,6 +39,5 @@ jobs:
           commit-message: "Version packages"
           pr-title: "Version packages"
         env:
-          # Only for the first release; empty once the secret is deleted.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_PROVENANCE: "true"
+          # pnpm 11 reads pnpm_config_* variables, not NPM_CONFIG_*.
+          pnpm_config_provenance: "true"
