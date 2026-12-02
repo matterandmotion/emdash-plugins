@@ -37,8 +37,21 @@ export const PROFILE_TYPES: Readonly<Record<SchemaProfile, ProfileTypes>> = {
 	},
 };
 
+/**
+ * `url` resolved against `base`, so a site path becomes a full URL. Returned
+ * unchanged when it can't be resolved (no absolute base).
+ */
+export function absoluteUrl(url: string, base: string): string {
+	try {
+		return new URL(url, base).href;
+	} catch {
+		return url;
+	}
+}
+
 export interface InstallmentFacts {
 	profile: SchemaProfile;
+	/** The page's URL. Search engines expect it absolute. */
 	url: string;
 	number: number;
 	title?: string | null | undefined;
@@ -46,6 +59,7 @@ export interface InstallmentFacts {
 	series: {
 		slug: string;
 		title?: string | null | undefined;
+		/** Absolute, or a path resolved against the page's URL. */
 		url?: string | null | undefined;
 	};
 }
@@ -58,7 +72,7 @@ export function buildStructuredData(facts: InstallmentFacts): Record<string, unk
 		identifier: facts.series.slug,
 	};
 	if (facts.series.title) series.name = facts.series.title;
-	if (facts.series.url) series.url = facts.series.url;
+	if (facts.series.url) series.url = absoluteUrl(facts.series.url, facts.url);
 
 	const graph: Record<string, unknown> = {
 		"@context": "https://schema.org",

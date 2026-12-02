@@ -7,7 +7,7 @@ import { type ContentLister, loadNavigation, parseNavQuery } from "../src/naviga
 import { counterKey, decideNumbering, readNumber } from "../src/numbering.js";
 import { pathFromPattern, readEntry } from "../src/series-index.js";
 import { DEFAULT_SETTINGS, parseList, parseSettings } from "../src/settings.js";
-import { buildStructuredData } from "../src/structured-data.js";
+import { absoluteUrl, buildStructuredData } from "../src/structured-data.js";
 
 const fields = { seriesField: "series", numberField: "number" };
 
@@ -203,6 +203,23 @@ describe("structured data", () => {
 		const book = buildStructuredData({ ...base, profile: "book" });
 		expect(book["@type"]).toBe("Chapter");
 		expect(book.isPartOf).toMatchObject({ "@type": "Book" });
+	});
+
+	it("makes the series and page URLs absolute", () => {
+		const graph = buildStructuredData({
+			...base,
+			profile: "creative-work",
+			url: "https://example.com/alpha/one",
+			series: { slug: "alpha", url: "/alpha" },
+		});
+		expect(graph.isPartOf).toMatchObject({ url: "https://example.com/alpha" });
+		expect(absoluteUrl("/alpha/one", "https://example.com/x/y")).toBe(
+			"https://example.com/alpha/one",
+		);
+		expect(absoluteUrl("https://cdn.example/a", "https://example.com/")).toBe(
+			"https://cdn.example/a",
+		);
+		expect(absoluteUrl("/alpha", "not a url")).toBe("/alpha");
 	});
 
 	it("leaves out unknown series details", () => {

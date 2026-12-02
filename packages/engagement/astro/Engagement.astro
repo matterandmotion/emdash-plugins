@@ -4,7 +4,8 @@
  * after the page loads, so the page itself stays cacheable.
  *
  * - Sends one view per entry per day from each browser (unless `countView` is false).
- * - Remembers a like in localStorage, so the button stays pressed.
+ * - Remembers a like in localStorage, so the button stays pressed, and the
+ *   highest counts it has shown, so a cached response never shows fewer.
  * - Without JavaScript the counts and button stay hidden.
  *
  * Style it through the `mm-engagement` classes or the CSS custom properties below.
@@ -22,6 +23,9 @@ interface Props {
 	/** Show the view count. Default true. */
 	showViews?: boolean;
 	likeLabel?: string;
+	/** Shown after a count of one ("1 view"), as the page language's plural rules decide. */
+	viewLabel?: string;
+	/** Shown after any other count ("0 views", "2 views"). */
 	viewsLabel?: string;
 }
 
@@ -32,6 +36,7 @@ const {
 	countView = true,
 	showViews = true,
 	likeLabel = "Like",
+	viewLabel = "view",
 	viewsLabel = "views",
 } = Astro.props;
 const endpoint = engagementEndpoint(pluginId ? { pluginId } : {});
@@ -54,7 +59,7 @@ const endpoint = engagementEndpoint(pluginId ? { pluginId } : {});
 	{
 		showViews && (
 			<span class="mm-engagement__views">
-				<span data-views>0</span> {viewsLabel}
+				<span data-views>0</span> <span data-views-label data-one={viewLabel} data-other={viewsLabel}>{viewsLabel}</span>
 			</span>
 		)
 	}
@@ -108,6 +113,15 @@ const endpoint = engagementEndpoint(pluginId ? { pluginId } : {});
 		return (json.data ?? json) as Record<string, unknown>;
 	}
 
+	/** "one" or another plural category for `count`, in the page's language. */
+	function pluralCategory(count: number) {
+		try {
+			return new Intl.PluralRules(document.documentElement.lang || undefined).select(count);
+		} catch {
+			return count === 1 ? "one" : "other";
+		}
+	}
+
 	function post(url: string, body: unknown) {
 		return call(url, {
 			method: "POST",
@@ -127,12 +141,39 @@ const endpoint = engagementEndpoint(pluginId ? { pluginId } : {});
 		const button = root.querySelector<HTMLButtonElement>("[data-like]");
 		const likes = root.querySelector<HTMLElement>("[data-likes]");
 		const views = root.querySelector<HTMLElement>("[data-views]");
+		const viewsLabel = root.querySelector<HTMLElement>("[data-views-label]");
 		const target = { collection, id };
 
+		// The highest counts this browser has seen for the entry. All-time counts
+		// only grow, so a cached counts response (30 s), or one that arrives after
+		// this browser's own view or like, never takes them back down.
+		const seenKey = `${key}:seen`;
+		const seen: Partial<Counts> = {};
 		const show = (counts: Partial<Counts>) => {
-			if (likes && typeof counts.likes === "number") likes.textContent = String(counts.likes);
-			if (views && typeof counts.views === "number") views.textContent = String(counts.views);
+			if (typeof counts.likes === "number") {
+				seen.likes = Math.max(seen.likes ?? 0, counts.likes);
+				if (likes) likes.textContent = String(seen.likes);
+			}
+			if (typeof counts.views === "number") {
+				seen.views = Math.max(seen.views ?? 0, counts.views);
+				if (views) views.textContent = String(seen.views);
+				if (viewsLabel) {
+					const { one, other } = viewsLabel.dataset;
+					viewsLabel.textContent = (pluralCategory(seen.views) === "one" ? one : other) ?? "";
+				}
+			}
+			try {
+				store?.setItem(seenKey, JSON.stringify(seen));
+			} catch {
+				// Storage full or blocked: the counts still show.
+			}
 		};
+		try {
+			const saved = JSON.parse(store?.getItem(seenKey) ?? "null") as Partial<Counts> | null;
+			if (saved && typeof saved === "object") show(saved);
+		} catch {
+			// Unreadable: wait for the server's counts.
+		}
 		const pressed = () => {
 			button?.setAttribute("aria-pressed", "true");
 			if (button) button.disabled = true;

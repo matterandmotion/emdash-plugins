@@ -28,7 +28,7 @@ import {
 	updateSeriesIndex,
 } from "./series-index.js";
 import { loadSettings, type SeriesSettings } from "./settings.js";
-import { buildStructuredData } from "./structured-data.js";
+import { absoluteUrl, buildStructuredData } from "./structured-data.js";
 
 const JSON_LD_ID = "mm-series";
 /**
@@ -231,7 +231,8 @@ async function structuredData(event: PageMetadataEvent, ctx: PluginContext) {
 		id: JSON_LD_ID,
 		graph: buildStructuredData({
 			profile: settings.schemaProfile,
-			url: page.canonical ?? page.url,
+			// The page URL is absolute; a canonical URL may be a path.
+			url: page.canonical ? absoluteUrl(page.canonical, page.url) : page.url,
 			number,
 			title: typeof title === "string" ? title : page.pageTitle,
 			datePublished: item.publishedAt,

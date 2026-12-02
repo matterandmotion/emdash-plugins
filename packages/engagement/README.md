@@ -29,9 +29,10 @@ import Engagement from "@matterandmotion/emdash-engagement/astro/Engagement.astr
 It shows a like button and the view count. After the page loads it:
 - fetches the counts (cached for 30 seconds);
 - sends one view per entry per day from each browser;
-- sends a like on click, and remembers it in the browser's local storage so the button stays pressed.
+- sends a like on click, and remembers it in the browser's local storage so the button stays pressed;
+- remembers the highest counts it has shown, so a reload within the 30-second cache never shows fewer views than the visitor just saw.
 
-Props: `collection`, `id` (the entry's ID, not its slug), `countView` (default `true`), `showViews` (default `true`), `likeLabel`, `viewsLabel`, and `pluginId` for registry installs. Style it through the `mm-engagement` classes, `--mm-engagement-font-size` and `--mm-engagement-liked`. Without JavaScript it stays hidden.
+Props: `collection`, `id` (the entry's ID, not its slug), `countView` (default `true`), `showViews` (default `true`), `likeLabel`, `viewLabel` and `viewsLabel` (the words after a count of one and any other count, chosen by the page language's plural rules), and `pluginId` for registry installs. Style it through the `mm-engagement` classes, `--mm-engagement-font-size` and `--mm-engagement-liked`. Without JavaScript it stays hidden.
 
 ## Popular lists
 
