@@ -152,7 +152,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.2 `emdash-series` (standard plugin)
 
-**Status:** built, tested and used by the demo site; not yet released. The [package README](../packages/series/README.md) documents its settings, routes and limits.
+**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template. The [package README](../packages/series/README.md) documents its settings, routes and limits.
 
 **Purpose.** Gives any collection a serial structure. An installment collection holds numbered entries of a series; chapters are just another installment collection. It has no knowledge of early access.
 
@@ -249,7 +249,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.7 `emdash-notify` (standard plugin)
 
-**Status:** built, tested and used by the demo site (`/subscribe`); not yet released. See the [package README](../packages/notify/README.md).
+**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md).
 
 **Purpose.** "Email me when there's a new entry," for everything, one collection, or one series.
 
@@ -274,7 +274,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.8 `emdash-engagement` (standard plugin)
 
-**Status:** built, tested and used by the demo site (episode pages); not yet released. See the [package README](../packages/engagement/README.md).
+**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site (episode pages) and the webcomic template (comic pages). See the [package README](../packages/engagement/README.md).
 
 **Purpose.** Likes, views and top lists, with a read-through funnel in phase 3.
 
@@ -286,7 +286,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.9 `emdash-feeds` (library)
 
-**Status:** built, tested and used by the demo site (`/episodes/feed.xml`, `/episodes/feed.json`); not yet released. See the [package README](../packages/feeds/README.md).
+**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site (`/episodes/feed.xml`, `/episodes/feed.json`) and the webcomic template (`/feed.xml`, `/<series>/feed.xml`). See the [package README](../packages/feeds/README.md).
 
 **Purpose.** RSS 2.0, Atom and JSON Feed builders for template endpoints. The template queries entries and maps them to feed items; the library renders, escapes and serves them.
 
