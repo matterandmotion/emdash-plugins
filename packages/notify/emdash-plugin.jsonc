@@ -9,7 +9,7 @@
 
 	"name": "Notify",
 	"description": "Email subscribers when new entries are published, per series or collection, with double opt-in and one-click unsubscribe.",
-	"keywords": ["email", "newsletter", "notifications", "subscribe", "resend"],
+	"keywords": ["email", "newsletter", "notifications", "resend", "smtp"],
 	"license": "MIT",
 	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
 	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
@@ -17,7 +17,9 @@
 
 	// content:read: the publish hook reads entries and their public URLs.
 	// network:request: sends email through the Resend API.
-	"capabilities": ["content:read", "network:request"],
+	// email:send: without a Resend key, sends through the site's own email
+	// (EmDash's email settings, such as SMTP).
+	"capabilities": ["content:read", "network:request", "email:send"],
 	"allowedHosts": ["api.resend.com"],
 	"storage": {
 		// One document per (email, scope). Ordered by email so a reader
@@ -54,10 +56,14 @@
 			"fromAddress": {
 				"type": "string",
 				"label": "From address",
-				"description": "For example: My Site <news@example.com>. The domain must be verified in Resend."
+				"description": "For Resend: for example My Site <news@example.com>, on a domain verified in Resend. Without a Resend key, emails come from the site's own email settings and this is ignored."
 			},
 			"replyTo": { "type": "email", "label": "Reply-to address" },
-			"resendApiKey": { "type": "secret", "label": "Resend API key" },
+			"resendApiKey": {
+				"type": "secret",
+				"label": "Resend API key",
+				"description": "Leave empty to send through the site's own email (EmDash's email settings, such as SMTP): about 10 to 20 emails a minute, without one-click unsubscribe headers or bounce handling."
+			},
 			"resendWebhookSecret": {
 				"type": "secret",
 				"label": "Resend webhook signing secret",

@@ -264,7 +264,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 1. **`content:afterPublish`** runs at a low `priority` number, so it runs early. It queues a notice with `compareAndSet("<collection>:<entryId>")`, so republishing never sends twice, and only when:
    - `publishedAt` is within the last N hours, so importing or republishing a back catalogue doesn't send a mass email;
    - the collection is configured to notify.
-2. **A cron job (`drain`, every minute) sends the queue** in batches of 100 through Resend's batch API over `ctx.http`.
+2. **A cron job (`drain`, every minute) sends the queue** in batches of 100 through Resend's batch API over `ctx.http`. Without a Resend key it sends through the site's own email (`ctx.email`, capability `email:send`: EmDash's built-in SMTP sender or an email provider plugin), one email at a time with its place saved after each, and without `List-Unsubscribe` headers or bounce webhooks (EmDash's messages carry no custom headers). Added in 0.2.0.
    - **Resend** is the default and first adapter (D19). Postmark, Brevo, Amazon SES and Mailgun can follow later behind the same interface.
    - The provider's API carries `List-Unsubscribe` and `List-Unsubscribe-Post`, which `ctx.email` can't set.
    - Each batch has an idempotency key (`notice/<id>/<batch>`), and progress is saved after every batch, so a retry never double-sends.
@@ -669,7 +669,7 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | Phase | Packages | Done when |
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
-| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
+| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend or the site's own email, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
 | **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |

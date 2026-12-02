@@ -1,12 +1,7 @@
 import type { TypedStore as Store, TimeBudget } from "@matterandmotion/emdash-plugin-toolkit";
+import type { Mailer } from "./mailer.js";
 import { fillTemplate, notificationMessage } from "./messages.js";
-import {
-	BATCH_LIMIT,
-	type HttpClient,
-	type OutgoingEmail,
-	sendBatch,
-	wasAlreadySent,
-} from "./resend.js";
+import { BATCH_LIMIT, type OutgoingEmail, type SendResult } from "./resend.js";
 import { describeScope } from "./scopes.js";
 import type { NotifySettings } from "./settings.js";
 import type { Subscription } from "./subscriptions.js";
@@ -42,6 +37,14 @@ export interface Notice {
 }
 
 export const MAX_FAILURES = 5;
+/** Readers fetched at a time when the site's email sends one email at a time. */
+const SITE_PAGE = 20;
+/**
+ * Time left that the site's email needs to start another email. A send that
+ * outlasts the run's timeout can be emailed again by the next run, so at most
+ * one reader per cut-off run gets a duplicate.
+ */
+const SITE_SEND_MARGIN_MS = 5000;
 const LEASE_MS = 2 * 60 * 1000;
 
 export function noticeId(collection: string, entryId: string): string {
@@ -90,7 +93,7 @@ export interface DrainDeps {
 	notices: Store<Notice>;
 	subscriptions: Store<Subscription>;
 	content: { get(collection: string, id: string): Promise<{ status: string } | null> };
-	http: HttpClient;
+	mailer: Mailer;
 	settings: NotifySettings;
 	linkKey: () => Promise<string>;
 	siteName: string;
@@ -142,9 +145,25 @@ async function emailFor(
 }
 
 /**
- * Sends the oldest queued notice, up to `maxBatches` batches of 100 or until the
- * time budget runs low. Progress is saved after every batch, so a later run
- * picks up where this one stopped.
+ * Orders addresses as the storage does (SQLite compares UTF-8 bytes), so
+ * "skip everyone up to the last address emailed" agrees with the query order.
+ */
+export function compareEmails(a: string, b: string): number {
+	const left = new TextEncoder().encode(a);
+	const right = new TextEncoder().encode(b);
+	const length = Math.min(left.length, right.length);
+	for (let i = 0; i < length; i++) {
+		const diff = (left[i] ?? 0) - (right[i] ?? 0);
+		if (diff !== 0) return diff;
+	}
+	return left.length - right.length;
+}
+
+/**
+ * Sends the oldest queued notice, up to `maxBatches` pages of readers or until
+ * the time budget runs low. Progress is saved after every batch (Resend) or
+ * every email (the site's email), so a later run picks up where this one
+ * stopped and nobody is emailed twice.
  */
 export async function drainOnce(
 	deps: DrainDeps,
@@ -190,38 +209,57 @@ export async function drainOnce(
 		return { state: "cancelled", id, sent: notice.sent };
 	}
 
+	const fail = async (result: Extract<SendResult, { ok: false }>): Promise<DrainResult> => {
+		notice.failures += 1;
+		notice.lastError = result.error;
+		const status = !result.retry || notice.failures >= MAX_FAILURES ? "failed" : "queued";
+		await finish(status);
+		return { state: status === "failed" ? "failed" : "retrying", id, sent: notice.sent };
+	};
+
 	const key = await deps.linkKey();
+	const sendBatch = deps.mailer.sendBatch;
 	for (let batch = 0; batch < maxBatches && !budget.exhausted(3000); batch++) {
 		const page = await deps.subscriptions.query({
 			where: { scope: { in: notice.scopes }, status: "active" },
 			orderBy: { email: "asc" },
-			limit: BATCH_LIMIT,
+			limit: sendBatch ? BATCH_LIMIT : SITE_PAGE,
 			...(notice.cursor ? { cursor: notice.cursor } : {}),
 		});
+		// Readers come in address order, so skipping everyone up to the last
+		// address emailed covers a reader in several matching scopes and a page
+		// that a previous run left half sent.
 		const recipients: Array<{ id: string; data: Subscription }> = [];
 		let lastEmail = notice.lastEmail;
 		for (const item of page.items) {
-			if (item.data.email === lastEmail) continue;
+			if (lastEmail !== null && compareEmails(item.data.email, lastEmail) <= 0) continue;
 			lastEmail = item.data.email;
 			recipients.push(item);
 		}
 
 		if (recipients.length > 0) {
 			const emails = await Promise.all(recipients.map((r) => emailFor(deps, notice, key, r)));
-			const result = await sendBatch(
-				deps.http,
-				deps.settings.resendApiKey,
-				emails,
-				`notice/${id}/${notice.batches}`,
-			);
-			if (!result.ok && !wasAlreadySent(result)) {
-				notice.failures += 1;
-				notice.lastError = result.error;
-				const status = !result.retry || notice.failures >= MAX_FAILURES ? "failed" : "queued";
-				await finish(status);
-				return { state: status === "failed" ? "failed" : "retrying", id, sent: notice.sent };
+			if (sendBatch) {
+				const result = await sendBatch(emails, `notice/${id}/${notice.batches}`);
+				if (!result.ok) return fail(result);
+				notice.sent += recipients.length;
+			} else {
+				for (const [index, email] of emails.entries()) {
+					if (budget.exhausted(SITE_SEND_MARGIN_MS)) {
+						// Out of time mid-page: the next run re-reads this page.
+						await finish("queued");
+						return { state: "partial", id, sent: notice.sent };
+					}
+					const recipient = recipients[index];
+					if (!recipient) break;
+					const result = await deps.mailer.sendOne(email, `notice/${id}/${recipient.id}`);
+					if (!result.ok) return fail(result);
+					notice.sent += 1;
+					notice.lastEmail = recipient.data.email;
+					notice.failures = 0;
+					await deps.notices.put(id, notice);
+				}
 			}
-			notice.sent += recipients.length;
 		}
 
 		notice.batches += 1;

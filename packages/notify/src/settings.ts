@@ -86,11 +86,20 @@ export async function loadSettings(settings: {
 	return parseSettings(await settings.list());
 }
 
-/** What's missing before email can be sent, as messages for the site owner. */
-export function sendingProblems(settings: NotifySettings): string[] {
+/**
+ * What's missing before email can be sent, as messages for the site owner.
+ * `siteEmail`: the site can send email itself (EmDash's email settings, such
+ * as SMTP), which notify uses when no Resend key is set.
+ */
+export function sendingProblems(settings: NotifySettings, siteEmail = false): string[] {
 	const problems: string[] = [];
-	if (!settings.resendApiKey) problems.push("Add a Resend API key.");
-	if (!settings.fromAddress) problems.push("Add a from address on a domain verified in Resend.");
+	if (settings.resendApiKey) {
+		if (!settings.fromAddress) problems.push("Add a from address on a domain verified in Resend.");
+	} else if (!siteEmail) {
+		problems.push(
+			"Add a Resend API key, or set up the site's own email (EmDash's email settings, such as SMTP).",
+		);
+	}
 	if (settings.collections.length === 0) problems.push("Choose the collections to announce.");
 	return problems;
 }

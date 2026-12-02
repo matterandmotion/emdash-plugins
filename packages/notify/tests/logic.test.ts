@@ -1,5 +1,6 @@
 import { utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { describe, expect, it } from "vitest";
+import { deliveryMethod } from "../src/mailer.js";
 import { confirmationMessage, fillTemplate, notificationMessage } from "../src/messages.js";
 import { isRecent } from "../src/notices.js";
 import { isRetryable, wasAlreadySent } from "../src/resend.js";
@@ -19,7 +20,23 @@ describe("settings", () => {
 	it("defaults everything and reports what's missing", () => {
 		const settings = parseSettings([]);
 		expect(settings).toEqual(DEFAULT_SETTINGS);
-		expect(sendingProblems(settings)).toHaveLength(3);
+		expect(sendingProblems(settings)).toEqual([
+			"Add a Resend API key, or set up the site's own email (EmDash's email settings, such as SMTP).",
+			"Choose the collections to announce.",
+		]);
+	});
+
+	it("sends through the site's email when there's no Resend key", () => {
+		const settings = parseSettings([{ key: "collections", value: "episodes" }]);
+		expect(sendingProblems(settings, true)).toEqual([]);
+		expect(deliveryMethod(settings, true)).toBe("site");
+		expect(deliveryMethod(settings, false)).toBeNull();
+		// A Resend key wins, and then needs a from address.
+		const resend = { ...settings, resendApiKey: "re_123" };
+		expect(deliveryMethod(resend, true)).toBe("resend");
+		expect(sendingProblems(resend, true)).toEqual([
+			"Add a from address on a domain verified in Resend.",
+		]);
 	});
 
 	it("reads values and rejects unsafe pages", () => {

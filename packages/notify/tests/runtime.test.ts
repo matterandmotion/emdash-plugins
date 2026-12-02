@@ -169,11 +169,50 @@ describe("subscribing", () => {
 	});
 
 	it("says so when sending isn't set up", async () => {
-		await host.fixtures.plugin.setting("resendApiKey", "");
+		// A Resend key needs a from address on the verified domain.
+		await host.fixtures.plugin.setting("fromAddress", "");
 		expect(await call("subscribe", { email: "a@example.com" })).toEqual({
 			ok: false,
 			error: "not-configured",
 		});
+		expect(sentBodies("/emails")).toHaveLength(0);
+	});
+});
+
+describe("without a Resend key", () => {
+	// The test host gives every site an email transport, standing in for
+	// EmDash's email settings (SMTP, for example); `inspect.email()` lists
+	// what it was asked to deliver.
+	beforeEach(async () => {
+		await host.fixtures.plugin.setting("resendApiKey", "");
+	});
+
+	async function delivered() {
+		return (await host.inspect.email()) as Array<{ to: string; subject: string; text: string }>;
+	}
+
+	it("sends confirmations and new entries through the site's own email", async () => {
+		expect(await call("subscribe", { email: "Reader@Example.com", scope: "all" })).toEqual({
+			ok: true,
+		});
+		const [confirmation] = await delivered();
+		expect(confirmation).toMatchObject({
+			to: "reader@example.com",
+			subject: "Confirm your subscription to Demo",
+		});
+		const token = /token=([a-z0-9.]+)/.exec(confirmation?.text ?? "")?.[1];
+		expect(await call("confirm", { token })).toMatchObject({ ok: true, scope: "all" });
+
+		await publishEpisode("Part One", "alpha");
+		await drain();
+		const notice = (await delivered()).at(-1);
+		expect(notice).toMatchObject({ to: "reader@example.com", subject: "Part One — Demo" });
+		expect(notice?.text).toContain("https://example.com/episodes/part-one");
+		expect(notice?.text).toContain("https://example.com/subscribe/manage?token=");
+		expect(host.http.requests()).toHaveLength(0);
+
+		const stats = await admin("stats");
+		expect(stats.body).toMatchObject({ problems: [], delivery: "site" });
 	});
 });
 

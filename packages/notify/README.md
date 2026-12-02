@@ -1,6 +1,6 @@
 # @matterandmotion/emdash-notify
 
-Email readers when something new is published on an [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers follow everything, one collection, or one series. Subscriptions use double opt-in, every email has one-click unsubscribe, and delivery goes through [Resend](https://resend.com).
+Email readers when something new is published on an [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers follow everything, one collection, or one series. Subscriptions use double opt-in, every email has an unsubscribe link, and delivery goes through [Resend](https://resend.com) or the site's own email (EmDash's email settings, such as SMTP).
 
 > **Status: pre-release (0.x).** Settings and routes may change between minor versions.
 
@@ -17,20 +17,36 @@ emdash({ database, storage, plugins: [notify] });
 
 It's a standard-format plugin, so it also runs sandboxed (`sandboxed: [notify]`). Use one install path per site.
 
+## Choosing how email is sent
+
+Notify sends through Resend when a Resend API key is set, and through the site's own email otherwise.
+
+| | Resend | The site's own email |
+|---|---|---|
+| Set up | A Resend account, a verified domain and an API key | EmDash's email settings: its built-in SMTP sender (in the admin, or `EMAIL_SMTP_*` variables) or an email provider plugin |
+| Speed | 100 emails per request, up to 600 a minute | One email at a time, about 10 to 20 a minute |
+| One-click unsubscribe headers | Yes | No: EmDash's messages can't carry custom headers. The link in every email still works. |
+| Bounces and complaints | Stop further email, through a webhook | Arrive in the sender's mailbox; nothing stops further email |
+| From address | The `fromAddress` setting | The site's email settings |
+
+The site's own email suits a small list. Gmail and Yahoo require one-click unsubscribe headers from bulk senders (around 5,000 or more emails a day to their users), so switch to Resend well before that.
+
 ## Setup
 
-1. **Resend.** Create an account, verify your sending domain, and create an API key with sending access.
-2. **Encryption key.** The API key is saved as a secret setting, which EmDash encrypts with `EMDASH_ENCRYPTION_KEY`. Set that environment variable (a Worker secret on Cloudflare) before saving, and keep it with your backups.
-3. **Settings** (admin → Plugins → Notify): the API key, a from address on your verified domain, and the collections to announce. Nothing is sent until all three are set.
+1. **Email.** Either:
+   - **Resend:** create an account, verify your sending domain, and create an API key with sending access; or
+   - **the site's own email:** set up EmDash's email settings so the site can send email itself, for example over SMTP on port 587 or 465.
+2. **Encryption key.** Secrets saved in the admin (the Resend API key, or an SMTP password) are encrypted with `EMDASH_ENCRYPTION_KEY`. Set that environment variable (a Worker secret on Cloudflare) before saving, and keep it with your backups.
+3. **Settings** (admin → Plugins → Notify): the collections to announce, and for Resend the API key and a from address on your verified domain. Nothing is sent until these are set.
 4. **Pages.** Add a subscribe form, a confirmation page and a manage page to your site (see below).
-5. **Bounces (recommended).** In Resend, add a webhook for `email.bounced` and `email.complained` pointing at `https://<your site>/_emdash/api/plugins/mm-notify/webhooks/resend`, and paste its signing secret into the settings. Addresses that bounce or complain then stop receiving email.
+5. **Bounces (Resend, recommended).** In Resend, add a webhook for `email.bounced` and `email.complained` pointing at `https://<your site>/_emdash/api/plugins/mm-notify/webhooks/resend`, and paste its signing secret into the settings. Addresses that bounce or complain then stop receiving email.
 
 ## How it works
 
 1. **A reader subscribes** through your form. The plugin emails a confirmation link to your confirmation page. Nothing else is sent until they confirm.
 2. **You publish an entry** in an announced collection. If it was published within the last 48 hours (configurable), the plugin queues one notice for it. Republishing never sends again, and importing or republishing old entries never emails anyone.
-3. **A task running every minute sends the notice** in batches of 100, saving its place after each batch. Each reader gets one email even if several of their subscriptions match. Before sending, it checks that the entry is still published, and it drops a notice that waited longer than the recency window.
-4. **Every email** links to your manage page and carries `List-Unsubscribe` and `List-Unsubscribe-Post` headers, so mail apps show an unsubscribe button that works in one click.
+3. **A task running every minute sends the notice**: with Resend in batches of 100, saving its place after each batch; with the site's email one at a time, saving its place after each email. Each reader gets one email even if several of their subscriptions match. Before sending, it checks that the entry is still published, and it drops a notice that waited longer than the recency window.
+4. **Every email** links to your manage page. Through Resend it also carries `List-Unsubscribe` and `List-Unsubscribe-Post` headers, so mail apps show an unsubscribe button that works in one click.
 
 A reader can follow:
 
@@ -82,9 +98,9 @@ Pages that show these results must send `Cache-Control: private, no-store`. The 
 | `collections` | *(empty)* | Comma-separated collections whose new entries are announced. |
 | `seriesField` | `series` | Field holding an entry's series slug. |
 | `recencyHours` | `48` | Only entries published this recently are announced. |
-| `fromAddress` | | `Name <address@your-domain>`; the domain must be verified in Resend. |
+| `fromAddress` | | With Resend: `Name <address@your-domain>`, on a domain verified in Resend. Not used with the site's own email. |
 | `replyTo` | | Optional reply-to address. |
-| `resendApiKey` | | Secret. |
+| `resendApiKey` | | Secret. Leave empty to send through the site's own email. |
 | `resendWebhookSecret` | | Secret, `whsec_…`, from the Resend webhook. |
 | `confirmPath` | `/subscribe/confirm` | Your confirmation page (a path or an absolute URL). |
 | `managePath` | `/subscribe/manage` | Your manage page. |
@@ -101,7 +117,7 @@ Under `/_emdash/api/plugins/mm-notify/` (`r_…` for registry installs):
 | `POST manage` | Public | `{ token, action?, scope? }` → the address's subscriptions. |
 | `GET/POST unsubscribe?token=` | Public | The `List-Unsubscribe` target. POST (one-click, RFC 8058) unsubscribes; GET redirects to the manage page. |
 | `POST webhooks/resend` | Public, signed | Resend `email.bounced` (permanent) and `email.complained` events. |
-| `POST stats` | Administrators | Setup problems, subscriber counts and the last 10 notices. |
+| `POST stats` | Administrators | How email is sent (`delivery`: `resend`, `site` or null), setup problems, subscriber counts and the last 10 notices. |
 | `POST export` | Administrators | `{ cursor? }` → 100 subscriptions per page. |
 | `POST account/purge` | Administrators | `{ email }` → deletes the address's subscriptions. |
 
@@ -115,14 +131,14 @@ A token in a link belongs to one subscription, and lets whoever has it manage al
 | `cron` (`drain`, every minute) | Sends queued notices in batches of 100 and deletes expired rate-limit counters. |
 | `plugin:activate` | Schedules the task and logs missing settings. |
 
-Capabilities: `content:read` and `network:request` (only to `api.resend.com`).
+Capabilities: `content:read`, `network:request` (only to `api.resend.com`) and `email:send` (the site's own email).
 
 ## Data and limits
 
 - **Storage:** `subscriptions` (email, scope, status and timestamps), `notices` (one per announced entry, with send progress), `limits` (hashed-IP counters, deleted after two hours).
 - **KV:** `state:link-key`, the token-signing key. Deleting it invalidates every link in past emails.
 - **Personal data:** email addresses. `export` and `account/purge` cover access and erasure requests; IP addresses are never stored.
-- **Throughput:** up to 600 emails a minute per site (six batches of 100). Resend's default limit is 10 requests a second.
+- **Throughput:** through Resend, up to 600 emails a minute per site (six batches of 100); Resend's default limit is 10 requests a second. Through the site's own email, about 10 to 20 a minute, within the email provider's own limits. A run cut off mid-send can email one reader twice; otherwise nobody gets a notice twice.
 - **Not yet:** scheduled digests, a catch-up task for entries published while sending was broken, and other email providers.
 
 ## License

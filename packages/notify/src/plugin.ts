@@ -13,6 +13,7 @@ import type {
 	SandboxedPlugin,
 } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
+import { chooseMailer, deliveryMethod, type Mailer } from "./mailer.js";
 import { confirmationMessage } from "./messages.js";
 import {
 	type DrainDeps,
@@ -22,7 +23,6 @@ import {
 	newNotice,
 	noticeId,
 } from "./notices.js";
-import { sendOne } from "./resend.js";
 import { describeScope, isAllowedScope, scopesForEntry } from "./scopes.js";
 import { loadSettings, type NotifySettings, sendingProblems } from "./settings.js";
 import {
@@ -47,7 +47,11 @@ import { readDeliveryEvent, verifySvixSignature } from "./webhook.js";
 
 const DRAIN_TASK = "drain";
 const SUBSCRIBE_LIMIT_PER_HOUR = 10;
-/** Batches of 100 per cron run; each costs three bridge calls (sandbox limit: 30). */
+/**
+ * Pages of readers per cron run. With Resend a page is one batch of 100 and
+ * costs three bridge calls (sandbox limit: 30); the site's email is limited by
+ * the run's time budget instead.
+ */
 const MAX_BATCHES = 6;
 
 function stores(ctx: PluginContext) {
@@ -138,16 +142,20 @@ async function queueNotice(event: ContentPublishStateChangeEvent, ctx: PluginCon
 		ctx.log.info("Queued an email notice", { collection: event.collection, id: entryId });
 }
 
-function drainDeps(ctx: PluginContext, settings: NotifySettings): DrainDeps {
+/** Whether the site can send email itself (EmDash's email settings, such as SMTP). */
+function hasSiteEmail(ctx: PluginContext): boolean {
+	return Boolean(ctx.email);
+}
+
+function drainDeps(ctx: PluginContext, settings: NotifySettings, mailer: Mailer): DrainDeps {
 	const { notices, subscriptions } = stores(ctx);
 	const content = ctx.content;
-	const http = ctx.http;
-	if (!content || !http) throw new Error("content:read and network:request are required");
+	if (!content) throw new Error("content:read is required");
 	return {
 		notices,
 		subscriptions,
 		content,
-		http,
+		mailer,
 		settings,
 		linkKey: () => linkKey(ctx.kv),
 		siteName: siteName(ctx),
@@ -162,8 +170,14 @@ async function runDrain(event: CronEvent, ctx: PluginContext) {
 	const settings = await loadSettings(ctx.settings);
 	const now = Date.now();
 	if (new Date(now).getUTCMinutes() % 15 === 0) await pruneExpired(stores(ctx).limits, now);
-	if (sendingProblems(settings).length > 0) return;
-	const result = await drainOnce(drainDeps(ctx, settings), new TimeBudget(15_000), MAX_BATCHES);
+	if (sendingProblems(settings, hasSiteEmail(ctx)).length > 0) return;
+	const mailer = chooseMailer(settings, ctx);
+	if (!mailer) return;
+	const result = await drainOnce(
+		drainDeps(ctx, settings, mailer),
+		new TimeBudget(15_000),
+		MAX_BATCHES,
+	);
 	if (result.state === "failed") {
 		ctx.log.error("A notice failed and won't be retried; see the stats route", result);
 	} else if (result.state !== "idle") {
@@ -182,7 +196,10 @@ async function subscribeRoute(
 	// Honeypot: real visitors never fill in a hidden "website" field.
 	if (typeof body.website === "string" && body.website !== "") return { ok: true };
 	const settings = await loadSettings(ctx.settings);
-	if (sendingProblems(settings).length > 0) return { ok: false, error: "not-configured" };
+	const mailer = chooseMailer(settings, ctx);
+	if (!mailer || sendingProblems(settings, hasSiteEmail(ctx)).length > 0) {
+		return { ok: false, error: "not-configured" };
+	}
 	const email = normalizeEmail(body.email);
 	if (!email) return { ok: false, error: "invalid-email" };
 	const scope = body.scope === undefined || body.scope === "" ? "all" : body.scope;
@@ -214,10 +231,7 @@ async function subscribeRoute(
 		scopeLabel: describeScope(scope),
 		confirmUrl: pageUrl(ctx, settings.confirmPath, token),
 	});
-	if (!ctx.http) return { ok: false, error: "not-configured" };
-	const sent = await sendOne(
-		ctx.http,
-		settings.resendApiKey,
+	const sent = await mailer.sendOne(
 		{ from: settings.fromAddress, to: email, replyTo: settings.replyTo || undefined, ...message },
 		`confirm/${id}/${now.toISOString().slice(0, 15)}`,
 	);
@@ -281,7 +295,10 @@ const plugin: SandboxedPlugin = {
 			errorPolicy: "continue",
 			handler: guardAfterHook("notify activation", async (_event, ctx: PluginContext) => {
 				await ctx.cron?.schedule(DRAIN_TASK, { schedule: "* * * * *" });
-				for (const problem of sendingProblems(await loadSettings(ctx.settings))) {
+				for (const problem of sendingProblems(
+					await loadSettings(ctx.settings),
+					hasSiteEmail(ctx),
+				)) {
 					ctx.log.warn(`Email notifications are off: ${problem}`);
 				}
 			}),
@@ -443,7 +460,8 @@ const plugin: SandboxedPlugin = {
 				);
 				const recent = await notices.query({ orderBy: { createdAt: "desc" }, limit: 10 });
 				return {
-					problems: sendingProblems(settings),
+					problems: sendingProblems(settings, hasSiteEmail(ctx)),
+					delivery: deliveryMethod(settings, hasSiteEmail(ctx)),
 					collections: settings.collections,
 					subscriptions: counts,
 					notices: recent.items.map(({ id, data }) => ({
