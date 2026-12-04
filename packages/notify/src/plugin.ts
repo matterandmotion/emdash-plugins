@@ -494,17 +494,48 @@ const plugin: SandboxedPlugin = {
 			},
 		},
 
-		/** POST { email } → deletes every subscription for the address. */
+		/**
+		 * Hub-only: `{ email, userId? }` → the address's subscriptions, without
+		 * link tokens. Subscriptions are keyed by address, so `userId` is ignored.
+		 */
+		"account/export": {
+			permission: "plugins:manage",
+			handler: async (routeCtx, ctx) => {
+				const email = normalizeEmail(record(routeCtx.input).email);
+				if (!email) return { ok: true, data: { email: null, subscriptions: [] } };
+				const items = await listForEmail(stores(ctx).subscriptions, email);
+				return {
+					ok: true,
+					data: {
+						email,
+						subscriptions: items.map(({ data }) => ({
+							scope: data.scope,
+							label: describeScope(data.scope),
+							status: data.status,
+							createdAt: data.createdAt,
+							updatedAt: data.updatedAt,
+							confirmedAt: data.confirmedAt,
+							confirmationSentAt: data.confirmationSentAt,
+						})),
+					},
+				};
+			},
+		},
+
+		/**
+		 * Hub-only: `{ email, userId? }` → deletes every subscription for the
+		 * address: `{ ok: true, deleted: { subscriptions } }`. Idempotent.
+		 */
 		"account/purge": {
 			permission: "plugins:manage",
 			handler: async (routeCtx, ctx) => {
 				const email = normalizeEmail(record(routeCtx.input).email);
-				if (!email) return { deleted: 0 };
+				if (!email) return { ok: true, deleted: { subscriptions: 0 } };
 				const { subscriptions } = stores(ctx);
 				const items = await listForEmail(subscriptions, email);
 				const deleted =
 					items.length > 0 ? await subscriptions.deleteMany(items.map((item) => item.id)) : 0;
-				return { deleted };
+				return { ok: true, deleted: { subscriptions: deleted } };
 			},
 		},
 	},

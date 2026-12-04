@@ -408,7 +408,73 @@ describe("admin routes", () => {
 			"a@example.com",
 			"b@example.com",
 		]);
-		expect((await admin("account/purge", { email: "A@example.com" })).body).toEqual({ deleted: 1 });
+		expect((await admin("account/purge", { email: "A@example.com" })).body).toEqual({
+			ok: true,
+			deleted: { subscriptions: 1 },
+		});
 		expect((await admin("stats")).body).toMatchObject({ subscriptions: { active: 1 } });
+	});
+
+	it("exports and purges one address for account export and deletion (the purge-target shape)", async () => {
+		await subscribeAndConfirm("reader@example.com");
+		await subscribeAndConfirm("reader@example.com", "collection:episodes");
+		await subscribeAndConfirm("other@example.com");
+
+		const exported = await admin("account/export", {
+			userId: "user-1",
+			email: "Reader@Example.com",
+		});
+		expect(exported.status).toBe(200);
+		expect(exported.body).toMatchObject({ ok: true, data: { email: "reader@example.com" } });
+		const subscriptions = (exported.body.data as { subscriptions: Array<Record<string, unknown>> })
+			.subscriptions;
+		expect(subscriptions.map((s) => [s.scope, s.status]).sort()).toEqual([
+			["all", "active"],
+			["collection:episodes", "active"],
+		]);
+		expect(subscriptions[0]).toHaveProperty("label");
+		// No link tokens or signing keys: only the address, scopes and dates.
+		expect(JSON.stringify(exported.body)).not.toMatch(/token|key/i);
+
+		// Without an address there is nothing to find.
+		expect((await admin("account/export", { userId: "user-1" })).body).toEqual({
+			ok: true,
+			data: { email: null, subscriptions: [] },
+		});
+		expect((await admin("account/purge", { userId: "user-1" })).body).toEqual({
+			ok: true,
+			deleted: { subscriptions: 0 },
+		});
+
+		// { userId, email } and { email } both work; a second purge deletes nothing.
+		expect(
+			(await admin("account/purge", { userId: "user-1", email: "reader@example.com" })).body,
+		).toEqual({ ok: true, deleted: { subscriptions: 2 } });
+		expect((await admin("account/purge", { email: "reader@example.com" })).body).toEqual({
+			ok: true,
+			deleted: { subscriptions: 0 },
+		});
+		expect(
+			(
+				(await admin("account/export", { email: "reader@example.com" })).body.data as {
+					subscriptions: unknown[];
+				}
+			).subscriptions,
+		).toEqual([]);
+		// Other addresses are untouched.
+		expect((await admin("stats")).body).toMatchObject({ subscriptions: { active: 1 } });
+	});
+
+	it("keeps account routes away from readers", async () => {
+		const reader = await host.fixtures.user({ email: "reader@example.com", role: "subscriber" });
+		for (const route of ["account/export", "account/purge"]) {
+			const response = await host.actions.routes.request(route, {
+				method: "POST",
+				body: { email: "reader@example.com" },
+				headers: { "X-EmDash-Request": "1" },
+				user: { ...ADMIN, id: reader.id, email: reader.email, role: 10 },
+			});
+			expect(response.status).toBe(403);
+		}
 	});
 });

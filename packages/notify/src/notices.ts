@@ -187,12 +187,17 @@ export async function drainOnce(
 	if (!lease.applied) return { state: "busy" };
 	const notice: Notice = { ...next.data, leaseUntil: now.getTime() + LEASE_MS };
 	const finish = async (status: NoticeStatus, extra: Partial<Notice> = {}) => {
+		const done = status !== "queued";
 		await deps.notices.put(id, {
 			...notice,
 			...extra,
+			// A finished notice keeps no address: the place it saved (the last
+			// address emailed, and a storage cursor over addresses) is only
+			// needed while sending.
+			...(done ? { cursor: null, lastEmail: null } : {}),
 			status,
 			leaseUntil: 0,
-			finishedAt: status === "queued" ? null : deps.now().toISOString(),
+			finishedAt: done ? deps.now().toISOString() : null,
 		});
 		return status;
 	};

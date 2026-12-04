@@ -119,7 +119,10 @@ Under `/_emdash/api/plugins/mm-notify/` (`r_…` for registry installs):
 | `POST webhooks/resend` | Public, signed | Resend `email.bounced` (permanent) and `email.complained` events. |
 | `POST stats` | Administrators | How email is sent (`delivery`: `resend`, `site` or null), setup problems, subscriber counts and the last 10 notices. |
 | `POST export` | Administrators | `{ cursor? }` → 100 subscriptions per page. |
-| `POST account/purge` | Administrators | `{ email }` → deletes the address's subscriptions. |
+| `POST account/export` | Administrators and site code | `{ email, userId? }` → `{ ok: true, data: { email, subscriptions } }`: the address's subscriptions (scope, status, dates), without link tokens. |
+| `POST account/purge` | Administrators and site code | `{ email, userId? }` → `{ ok: true, deleted: { subscriptions } }`: deletes the address's subscriptions. A second call deletes nothing. |
+
+`account/export` and `account/purge` follow the shape `emdash-readers` expects from the plugins it calls for account export and deletion: list `mm-notify` in `readers({ purgeTargets })`. Site code calls them in-process; over HTTP they need an administrator.
 
 A token in a link belongs to one subscription, and lets whoever has it manage all subscriptions of that address. Tokens are signed with a key the plugin creates on first use; they don't expire, so old unsubscribe links keep working.
 
@@ -137,7 +140,7 @@ Capabilities: `content:read`, `network:request` (only to `api.resend.com`) and `
 
 - **Storage:** `subscriptions` (email, scope, status and timestamps), `notices` (one per announced entry, with send progress), `limits` (hashed-IP counters, deleted after two hours).
 - **KV:** `state:link-key`, the token-signing key. Deleting it invalidates every link in past emails.
-- **Personal data:** email addresses. `export` and `account/purge` cover access and erasure requests; IP addresses are never stored.
+- **Personal data:** email addresses. `export`, `account/export` and `account/purge` cover access and erasure requests; IP addresses are never stored. A notice keeps the last address it emailed only while it's being sent.
 - **Throughput:** through Resend, up to 600 emails a minute per site (six batches of 100); Resend's default limit is 10 requests a second. Through the site's own email, about 10 to 20 a minute, within the email provider's own limits. A run cut off mid-send can email one reader twice; otherwise nobody gets a notice twice.
 - **Not yet:** scheduled digests, a catch-up task for entries published while sending was broken, and other email providers.
 

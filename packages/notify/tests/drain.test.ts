@@ -179,7 +179,13 @@ describe("sending through the site's email", () => {
 		const results = await drainUntilDone(deps, notices, () => new TimeBudget(60_000));
 		expect(results.at(-1)).toMatchObject({ state: "sent", sent: EVERYONE.length });
 		expect(sent).toEqual(EVERYONE);
-		expect(notices.docs.get("episodes:e1")).toMatchObject({ status: "sent", failures: 0 });
+		// A finished notice keeps no address (account deletion can't reach it).
+		expect(notices.docs.get("episodes:e1")).toMatchObject({
+			status: "sent",
+			failures: 0,
+			lastEmail: null,
+			cursor: null,
+		});
 	});
 
 	it("carries on after a failed send without emailing anyone twice", async () => {
@@ -218,6 +224,7 @@ describe("sending through the site's email", () => {
 		expect(notices.docs.get("episodes:e1")).toMatchObject({
 			status: "failed",
 			lastError: "421 try later",
+			lastEmail: null,
 		});
 	});
 });
