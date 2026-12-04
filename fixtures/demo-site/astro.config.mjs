@@ -4,6 +4,7 @@
 // Cloudflare Workers (D1, R2, Worker Loader); anything else builds for Node with
 // SQLite and local media.
 import react from "@astrojs/react";
+import bookmarks from "@matterandmotion/emdash-bookmarks";
 import engagement from "@matterandmotion/emdash-engagement";
 import notify from "@matterandmotion/emdash-notify";
 import payments from "@matterandmotion/emdash-payments";
@@ -57,7 +58,11 @@ export default defineConfig({
 	// package's tests through the Cloudflare sandbox.
 	integrations: [
 		react(),
-		emdash({ database, storage, plugins: [series, releases, notify, engagement, payments] }),
+		emdash({
+			database,
+			storage,
+			plugins: [series, releases, notify, engagement, payments, bookmarks],
+		}),
 	],
 	devToolbar: { enabled: false },
 });

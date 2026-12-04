@@ -1,0 +1,74 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-bookmarks/...).
+	"slug": "mm-bookmarks",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Bookmarks",
+	"description": "Bookmarks, reading progress (continue reading) and follows for signed-in readers, with a guest mode that merges on sign-in.",
+	"keywords": ["bookmarks", "reading-progress", "follows", "readers", "library"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// content:read: checks that an entry is published before storing anything
+	// about it, and reads its series field.
+	"capabilities": ["content:read"],
+	"allowedHosts": [],
+	"storage": {
+		// One document per reader and entry, keyed <userId>:<collection>:<entryId>.
+		"bookmarks": { "indexes": [["userId", "createdAt"], ["userId", "collection", "createdAt"]] },
+		// The last entry read per reader and series (or per entry outside a
+		// series), keyed <userId>:<collection>:s:<series> or <userId>:<collection>:e:<entryId>.
+		"progress": { "indexes": [["userId", "updatedAt"]] },
+		// Followed series and collections, keyed <userId>:s:<collection>:<series>
+		// or <userId>:c:<collection>.
+		"follows": { "indexes": [["userId", "createdAt"]] },
+		// One document per reader, keyed by user ID: how many of each they store,
+		// so the per-reader caps hold under concurrent writes.
+		"readers": { "indexes": [] }
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"collections": {
+				"type": "string",
+				"label": "Collections",
+				"description": "Comma-separated collection slugs readers may bookmark and follow. Leave empty to allow every collection.",
+				"default": ""
+			},
+			"seriesField": {
+				"type": "string",
+				"label": "Series field",
+				"description": "The entry field naming its series (a series slug, indexed). Reading progress is kept per series; entries without one keep their own.",
+				"default": "series"
+			},
+			"maxBookmarks": {
+				"type": "number",
+				"label": "Bookmarks per reader",
+				"description": "The most bookmarks one reader can keep (1 to 1000).",
+				"default": 500
+			},
+			"maxProgress": {
+				"type": "number",
+				"label": "Reading progress per reader",
+				"description": "The most series (or entries) one reader's reading progress covers (1 to 500).",
+				"default": 100
+			},
+			"maxFollows": {
+				"type": "number",
+				"label": "Follows per reader",
+				"description": "The most series and collections one reader can follow (1 to 500).",
+				"default": 100
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

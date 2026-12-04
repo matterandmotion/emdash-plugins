@@ -1,0 +1,12 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"noEmit": true,
+		"allowJs": true,
+		"checkJs": true,
+		"types": []
+	},
+	"include": ["src", "tests", "astro/**/*.ts", "browser/**/*.js", "vitest.config.ts"]
+}

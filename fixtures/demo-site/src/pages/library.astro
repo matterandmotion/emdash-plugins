@@ -1,0 +1,88 @@
+---
+// A reader's library (emdash-bookmarks): where they left off in each series,
+// their bookmarks and what they follow. It varies by reader, so it is never
+// cached.
+import {
+	getBookmarks,
+	getContinueReading,
+	getFollows,
+	noStore,
+} from "@matterandmotion/emdash-bookmarks/astro";
+import Base from "../layouts/Base.astro";
+
+interface Episode {
+	slug: string;
+	title: string;
+	number?: number;
+}
+
+noStore(Astro);
+const signedIn = Boolean(Astro.locals.user);
+const [reading, bookmarks, follows] = signedIn
+	? await Promise.all([
+			getContinueReading<Episode>(Astro, { limit: 6 }),
+			getBookmarks<Episode>(Astro, { limit: 20 }),
+			getFollows(Astro, { limit: 20 }),
+		])
+	: [[], { items: [], cursor: null }, { items: [], cursor: null }];
+const href = (collection: string, slug: string) => `/${collection}/${slug}`;
+const percent = (position: number | null) =>
+	position !== null && position <= 1 ? ` (${Math.round(position * 100)}% read)` : "";
+---
+
+<Base title="Library" description="Where you left off, your bookmarks and what you follow">
+	<main class="frame">
+		<h1>Library</h1>
+		{
+			!signedIn && (
+				<p data-testid="library-signed-out">
+					Sign in to see where you left off and your bookmarks on every device. Bookmarks you
+					make while signed out are kept in this browser and added to your account when you
+					sign in.
+				</p>
+			)
+		}
+		{
+			signedIn && (
+				<>
+					<h2>Continue reading</h2>
+					{reading.length === 0 ? (
+						<p data-testid="library-no-progress">Nothing in progress.</p>
+					) : (
+						<ul data-testid="library-progress">
+							{reading.map((item) => (
+								<li>
+									<a href={href(item.collection, item.entry.data.slug)}>{item.entry.data.title}</a>
+									{item.series && ` in ${item.series}`}
+									{percent(item.position)}
+								</li>
+							))}
+						</ul>
+					)}
+					<h2>Bookmarks</h2>
+					{bookmarks.items.length === 0 ? (
+						<p data-testid="library-no-bookmarks">No bookmarks yet.</p>
+					) : (
+						<ul data-testid="library-bookmarks">
+							{bookmarks.items.map((item) => (
+								<li>
+									<a href={href(item.collection, item.entry.data.slug)}>{item.entry.data.title}</a>
+								</li>
+							))}
+						</ul>
+					)}
+					<h2>Following</h2>
+					{follows.items.length === 0 ? (
+						<p data-testid="library-no-follows">Not following anything yet.</p>
+					) : (
+						<ul data-testid="library-follows">
+							{follows.items.map((item) => (
+								<li>{item.series ? `${item.series} (${item.collection})` : `All ${item.collection}`}</li>
+							))}
+						</ul>
+					)}
+				</>
+			)
+		}
+	</main>
+</Base>

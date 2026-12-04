@@ -1,0 +1,80 @@
+---
+/**
+ * Bookmark and follow buttons and reading progress for one entry
+ * (emdash-bookmarks). The state loads in the browser, so the page stays
+ * cacheable. Signed-out visitors' choices stay in this browser and move to
+ * their account the first time they load a page signed in.
+ */
+import { bookmarksEndpoint } from "@matterandmotion/emdash-bookmarks/astro";
+
+interface Props {
+	collection: string;
+	/** The entry's ID, not its slug. */
+	id: string;
+	series?: string | null;
+}
+
+const { collection, id, series } = Astro.props;
+---
+
+<div class="reader-tools" data-reader-tools data-endpoint={bookmarksEndpoint()}>
+	<button type="button" data-mm-bookmark data-collection={collection} data-id={id} aria-pressed="false">
+		Bookmark
+	</button>
+	{
+		series && (
+			<button type="button" data-mm-follow data-collection={collection} data-series={series} aria-pressed="false">
+				Follow this series
+			</button>
+		)
+	}
+	<span data-mm-progress data-collection={collection} data-id={id} data-series={series ?? undefined} data-track="scroll" hidden></span>
+	<span class="reader-tools__note" data-reader-tools-note hidden></span>
+</div>
+
+<style>
+	.reader-tools {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5em;
+		margin-block: 1em;
+	}
+	.reader-tools button {
+		padding: 0.3em 0.8em;
+		border: 1px solid currentColor;
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+	.reader-tools button[aria-pressed="true"] {
+		background: var(--color-text, #222);
+		color: var(--color-bg, #fff);
+	}
+	.reader-tools__note {
+		font-size: 0.85em;
+	}
+</style>
+
+<script>
+	import { initBookmarks } from "@matterandmotion/emdash-bookmarks/browser";
+
+	const root = document.querySelector<HTMLElement>("[data-reader-tools]");
+	const note = root?.querySelector<HTMLElement>("[data-reader-tools-note]");
+	const say = (message: string) => {
+		if (!note) return;
+		note.textContent = message;
+		note.hidden = false;
+	};
+	document.addEventListener("mm-bookmarks:error", (event) => {
+		const { error, limit } = (event as CustomEvent<{ error: string; limit?: number }>).detail;
+		if (error === "limit" || error === "guest-limit") say(`You can keep up to ${limit} of these.`);
+		else if (error === "not-found") say("This can't be saved.");
+		else say("That didn't work. Try again.");
+	});
+	initBookmarks({ endpoint: root?.dataset.endpoint }).then(({ signedIn }) => {
+		if (signedIn === false) say("Saved in this browser. Sign in to keep them on every device.");
+	});
+</script>

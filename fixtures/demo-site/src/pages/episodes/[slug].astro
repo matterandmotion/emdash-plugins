@@ -8,6 +8,7 @@ import Engagement from "@matterandmotion/emdash-engagement/astro/Engagement.astr
 import { getSeriesNav } from "@matterandmotion/emdash-series/astro";
 import { decodeSlug, getEmDashEntry } from "emdash";
 import { PortableText } from "emdash/ui";
+import ReaderTools from "../../components/ReaderTools.astro";
 import Base from "../../layouts/Base.astro";
 
 interface Episode {
@@ -43,6 +44,7 @@ const next = nav.next?.data;
 		<h1>{entry.data.title}</h1>
 		<PortableText value={entry.data.content} />
 		<Engagement collection="episodes" id={id} />
+		<ReaderTools collection="episodes" id={id} series={series} />
 		<nav aria-label="Episode navigation">
 			{previous && <a rel="prev" href={`/episodes/${previous.slug}`}>Previous: {previous.title}</a>}
 			{next && <a rel="next" href={`/episodes/${next.slug}`}>Next: {next.title}</a>}

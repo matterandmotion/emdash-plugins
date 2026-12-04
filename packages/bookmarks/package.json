@@ -1,0 +1,71 @@
+{
+	"name": "@matterandmotion/emdash-bookmarks",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Bookmarks, reading progress (\"continue reading\") and follows for EmDash CMS readers, with a guest mode in the browser that merges into the account on sign-in.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		},
+		"./sandbox": "./dist/plugin.mjs",
+		"./astro": "./astro/index.ts",
+		"./browser": {
+			"types": "./browser/index.d.ts",
+			"default": "./browser/index.js"
+		}
+	},
+	"files": [
+		"dist/*.mjs",
+		"dist/*.d.mts",
+		"dist/manifest.json",
+		"astro",
+		"browser",
+		"emdash-plugin.jsonc",
+		"README.md"
+	],
+	"scripts": {
+		"validate": "emdash-plugin validate",
+		"build": "emdash-plugin build",
+		"bundle": "emdash-plugin bundle",
+		"typecheck": "tsc --noEmit",
+		"test": "emdash-plugin validate && vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"bookmarks",
+		"reading-progress",
+		"follows"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/bookmarks"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/bookmarks#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"astro": ">=6.0.0",
+		"emdash": "^1.6.0"
+	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@emdash-cms/plugin-cli": "0.13.8",
+		"@emdash-cms/plugin-test": "0.2.14",
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
+		"emdash": "1.7.0"
+	}
+}

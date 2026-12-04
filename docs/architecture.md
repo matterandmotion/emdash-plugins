@@ -270,6 +270,15 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 - **Guests.** Guest data lives in `localStorage` and is merged into the account on sign-in.
 - **Purge.** Provides an `account/purge` route (hub-only).
 
+**As built (phase 2; not released).** See the [package README](../packages/bookmarks/README.md). What the design above didn't spell out:
+- **Storage.** `bookmarks` (one per reader and entry), `progress` (one per reader and series, or per entry outside a series; the series comes from the entry's own `series` field), `follows` (a series in a collection, or a whole collection) and `readers` (one per reader with their counts). Every query filters on `userId` through a composite index (`[userId, createdAt]`, `[userId, collection, createdAt]`, `[userId, updatedAt]`).
+- **Published only.** Writes check the entry with `ctx.content.get()` and refuse anything not `published` with the same `not-found` as an unknown ID. A series or collection can be followed once it has a published entry (one indexed `ctx.content.list()`). Early-access entries can be bookmarked once they're public.
+- **Caps** (500 bookmarks, progress in 100 series and 100 follows by default; settings) are counts in the reader's `readers` document, changed only by guarded `updateIf` deltas. A write stores first (`compareAndSet`) and then counts, deleting again when full, so a half-finished request leaves the count low, never high; reaching a cap recounts the reader's documents and corrects the count.
+- **Reader routes are all `POST`** with `permission: "content:read"`, and use `routeCtx.user` only. A `state` route answers a page's bookmarks, follows and progress in one call.
+- **Guests.** A framework-free browser module (`/browser`, plain JS) asks the server whether the visitor is signed in (a 401 means guest), so entry pages stay cacheable. Guest data is versioned JSON in `localStorage`, capped in the browser, and merged six items per request, to stay inside a sandboxed request's 30 bridge calls. The `merge` route checks every item, keeps the newer progress, respects the caps and is idempotent.
+- **`/astro` helpers** call the reader routes in-process with `locals.emdash.handlePluginApiRoute(…, locals.user)` (the fifth argument becomes `routeCtx.user`) and resolve entries with `getEmDashEntry`, so unpublished entries drop out.
+- **`account/export` and `account/purge`** follow the shared purge-target shape. `email` is ignored, since data is keyed by user ID. A purge that runs out of its call budget answers `{ ok: false, error: "incomplete" }`; calling it again finishes the job.
+
 ### 5.7 `emdash-notify` (standard plugin)
 
 **Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md).

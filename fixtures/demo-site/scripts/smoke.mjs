@@ -86,6 +86,16 @@ const checks = [
 	["/_emdash/api/plugins/mm-payments/access/check", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
+	// Bookmarks, progress and follows (emdash-bookmarks): the episode page carries
+	// the buttons (their state loads in the browser), the library page renders
+	// for anonymous visitors, and every reader route answers 401 without a session.
+	["/episodes/episode-2", 200, /data-mm-bookmark[\s\S]*data-mm-follow[\s\S]*data-mm-progress/],
+	["/library", 200, /data-testid="library-signed-out"/],
+	["/_emdash/api/plugins/mm-bookmarks/bookmarks/add", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-bookmarks/state", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-bookmarks/progress/set", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-bookmarks/merge", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-bookmarks/account/purge", 401, null, { method: "POST" }],
 ];
 
 /**
