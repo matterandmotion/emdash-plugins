@@ -1,0 +1,38 @@
+---
+/**
+ * What deleting an account does and doesn't remove, for the deletion page.
+ * `notes` comes from `getDeletePageState()`.
+ */
+import type { DeletionNotes } from "@matterandmotion/emdash-readers/astro";
+
+interface Props {
+	notes: DeletionNotes;
+}
+const { notes } = Astro.props;
+const comments =
+	notes.commentCount === null || notes.commentCount === 0
+		? "Comments"
+		: notes.commentCount === 1
+			? "The 1 comment"
+			: `The ${notes.commentCount} comments`;
+---
+
+<ul class="readers-notes" data-readers="deletion-notes">
+	<li>
+		<strong>Deleted:</strong> your account (its email address, name and sign-in history) and what this
+		site's features keep for it, such as saved items and email subscriptions to this address.
+	</li>
+	<li data-readers="note-comments">
+		<strong>Kept:</strong> {comments} you posted stay on the site under the name you gave, but are no
+		longer linked to your account. They can't be deleted from here: to have them removed, contact
+		the site.
+	</li>
+	{notes.payments && (
+		<li data-readers="note-payments">
+			<strong>Paid memberships:</strong> active Stripe subscriptions are cancelled, so you won't be
+			charged again. Patreon memberships are managed on Patreon: cancel yours there, or
+			Patreon keeps charging you.
+		</li>
+	)}
+	<li>Your address can sign up again later, as a new account.</li>
+</ul>

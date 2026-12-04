@@ -10,7 +10,7 @@
   --readers-accent      button background                 (#1f2937)
   --readers-on-accent   button text                       (#ffffff)
   --readers-muted       secondary text                    (color-mix of the text colour)
-  --readers-error       error text and borders            (#b42318)
+  --readers-error       error text and borders, delete    (#b42318)
   --readers-notice      background of notices             (color-mix of the text colour)
 */
 
@@ -99,4 +99,17 @@
 
 .readers-details dd {
 	margin: 0;
+}
+
+.readers-button.readers-danger {
+	color: var(--readers-on-accent, #ffffff);
+	background: var(--readers-error, #b42318);
+	border-color: var(--readers-error, #b42318);
+}
+
+.readers-notes {
+	display: grid;
+	gap: 0.5rem;
+	margin: 0;
+	padding-inline-start: 1.25rem;
 }

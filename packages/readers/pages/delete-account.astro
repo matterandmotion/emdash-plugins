@@ -1,0 +1,24 @@
+---
+// /account/delete, injected by the readers integration: asks for a
+// confirmation email (signed in), and confirms the deletion from the emailed
+// link (`?token=`, any browser). A site page at the same path replaces it.
+// Personal, so never cached.
+import { getDeletePageState, noStore } from "@matterandmotion/emdash-readers/astro";
+import Layout from "virtual:emdash-readers/layout";
+import DeleteAccount from "../components/DeleteAccount.astro";
+
+export const prerender = false;
+const state = await getDeletePageState(Astro);
+if (state.view === "redirect") {
+	return new Response(null, {
+		status: 303,
+		headers: { location: state.location, "cache-control": "private, no-store" },
+	});
+}
+noStore(Astro);
+Astro.response.status = state.status;
+---
+
+<Layout title="Delete your account" description="Delete your account on this site.">
+	<DeleteAccount state={state} />
+</Layout>

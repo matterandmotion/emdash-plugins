@@ -1,0 +1,90 @@
+---
+/**
+ * The account-deletion page's content, for the injected `/account/delete`
+ * page or a site's own: `<DeleteAccount state={await getDeletePageState(Astro)} />`
+ * (handle `state.view === "redirect"` first).
+ */
+import type { DeletePageState } from "@matterandmotion/emdash-readers/astro";
+import DeletionNotes from "./DeletionNotes.astro";
+import "./readers.css";
+
+interface Props {
+	state: Exclude<DeletePageState, { view: "redirect" }>;
+}
+const { state } = Astro.props;
+---
+
+<section class="readers" data-readers="delete" data-readers-view={state.view}>
+	<h1>Delete your account</h1>
+	{
+		state.view === "request" ? (
+			<>
+				{state.error && (
+					<p class="readers-error" role="alert" data-readers-error={state.errorCode}>{state.error}</p>
+				)}
+				<p>
+					This deletes the account for <strong>{state.email}</strong>. It can't be undone.
+				</p>
+				<DeletionNotes notes={state.notes} />
+				<form class="readers-form" method="post" action={state.actions.delete} data-readers="delete-request">
+					<input type="hidden" name="intent" value="request" />
+					<p class="readers-muted">We'll email you a link. Nothing is deleted until you confirm from it.</p>
+					<button class="readers-button readers-danger" type="submit">Email me a confirmation link</button>
+				</form>
+				<p><a href={state.actions.account}>Keep my account</a></p>
+			</>
+		) : state.view === "sent" ? (
+			<>
+				<p class="readers-notice" data-readers="delete-sent">
+					A confirmation link is on its way to <strong>{state.email}</strong>. It works once and expires in
+					15 minutes. Nothing is deleted until you open it and confirm.
+				</p>
+				<p><a href={state.actions.account}>Back to your account</a></p>
+			</>
+		) : state.view === "staff" ? (
+			<>
+				<p class="readers-notice" data-readers="delete-staff">{state.error}</p>
+				<p><a href={state.actions.account}>Back to your account</a></p>
+			</>
+		) : state.view === "confirm" ? (
+			<>
+				<p>
+					You're about to delete the account for <strong>{state.email}</strong>. This can't be undone.
+				</p>
+				<DeletionNotes notes={state.notes} />
+				<form class="readers-form" method="post" action={state.actions.delete} data-readers="delete-confirm">
+					<input type="hidden" name="intent" value="confirm" />
+					<input type="hidden" name="token" value={state.token} />
+					<button class="readers-button readers-danger" type="submit">Delete my account permanently</button>
+				</form>
+				<p><a href="/">Keep my account</a></p>
+			</>
+		) : state.view === "failed" ? (
+			<>
+				<p class="readers-error" role="alert" data-readers-error={state.failed.code} data-readers-failed={state.failed.pluginId}>
+					Your account wasn't deleted yet: {state.failed.message} ({state.failed.pluginId}:{" "}
+					{state.failed.code})
+				</p>
+				<p>
+					{state.done.length > 0
+						? "Some of your data is already deleted. Trying again is safe: it finishes the rest."
+						: "Nothing was deleted. Trying again is safe."}{" "}
+					If it keeps failing, contact the site.
+				</p>
+				<form class="readers-form" method="post" action={state.actions.delete} data-readers="delete-retry">
+					<input type="hidden" name="intent" value="confirm" />
+					<input type="hidden" name="token" value={state.token} />
+					<button class="readers-button readers-danger" type="submit">Try again</button>
+				</form>
+				<p class="readers-muted">
+					The button works for 15 minutes. After that, ask for a new link from <a href={state.actions.account}>your account page</a>.
+				</p>
+			</>
+		) : (
+			<>
+				<p class="readers-error" role="alert" data-readers-error={state.errorCode}>{state.error}</p>
+				<p><a href={state.actions.account}>Go to your account</a></p>
+			</>
+		)
+	}
+</section>

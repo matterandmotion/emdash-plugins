@@ -4,7 +4,16 @@
  * `Cache-Control: private, no-store` (`noStore(Astro)`) and have no route
  * cache rule.
  */
-import { errorMessage } from "./messages.js";
+import {
+	confirmDeletion,
+	countComments,
+	inspectDeletionLink,
+	isStaff,
+	PAYMENTS_PLUGIN_ID,
+	requestDeletion,
+} from "./account.js";
+import { isSameOrigin } from "./handlers.js";
+import { type ErrorCode, errorMessage, purgeErrorMessage } from "./messages.js";
 import {
 	configFromEmDash,
 	PATHS,
@@ -13,7 +22,13 @@ import {
 	type SignUpPolicy,
 	safeLocalPath,
 } from "./options.js";
-import { fullRuntime, loadSettings, type ReadersRuntime, usesExternalAuth } from "./server.js";
+import {
+	fullRuntime,
+	loadSettings,
+	type ReadersRuntime,
+	readFields,
+	usesExternalAuth,
+} from "./server.js";
 import { isTokenShaped } from "./tokens.js";
 import { TURNSTILE_FIELD } from "./turnstile.js";
 
@@ -23,7 +38,9 @@ export { PATHS, ROLE_CONTRIBUTOR, TURNSTILE_FIELD };
 export interface AstroLike {
 	locals: unknown;
 	url: URL;
-	response?: { headers: Headers };
+	request?: Request;
+	session?: { destroy(): void | Promise<void> } | undefined;
+	response?: { headers: Headers; status?: number };
 }
 
 export interface Reader {
@@ -136,4 +153,223 @@ export function roleName(role: number): string {
 	if (role >= 30) return "Author";
 	if (role >= 20) return "Contributor";
 	return "Reader";
+}
+
+/** The account page's message for `?error=` (export and deletion errors), or null. */
+export function accountError(
+	astro: Pick<AstroLike, "url">,
+): { code: string; message: string } | null {
+	const code = astro.url.searchParams.get("error");
+	const message = errorMessage(code);
+	return code && message ? { code, message } : null;
+}
+
+/** What the deletion page explains, besides the account itself. */
+export interface DeletionNotes {
+	/** Comments the reader posted (any status), or null when unknown. They stay, unlinked. */
+	commentCount: number | null;
+	/** A purge target is `emdash-payments`: Stripe subscriptions are cancelled, Patreon isn't touched. */
+	payments: boolean;
+}
+
+export type DeletePageState = { status: number; actions: { delete: string; account: string } } & (
+	| { view: "redirect"; location: string }
+	/** A signed-in reader: what deleting does, and the button that emails the link. */
+	| {
+			view: "request";
+			email: string;
+			notes: DeletionNotes;
+			errorCode: string | null;
+			error: string | null;
+	  }
+	/** The link is on its way. */
+	| { view: "sent"; email: string }
+	/** Staff accounts can't delete themselves here. */
+	| { view: "staff"; error: string }
+	/** From the emailed link: the last step, with the confirm button. */
+	| { view: "confirm"; token: string; email: string; notes: DeletionNotes }
+	/** The link is used, expired or otherwise refused. */
+	| { view: "invalid"; errorCode: string; error: string }
+	/** A purge target failed: the account still exists. `token` lets the reader try again. */
+	| {
+			view: "failed";
+			token: string;
+			email: string;
+			notes: DeletionNotes;
+			failed: { pluginId: string; code: string; message: string };
+			/** Targets that finished before the failure. */
+			done: string[];
+			/** Targets not reached. */
+			skipped: string[];
+	  }
+);
+
+function hasPayments(targets: readonly string[]): boolean {
+	return targets.includes(PAYMENTS_PLUGIN_ID);
+}
+
+const ACTIONS = { delete: PATHS.deleteAccount, account: PATHS.account };
+
+const STATUS: Partial<Record<ErrorCode, number>> = {
+	DELETE_LINK_INVALID: 400,
+	DELETE_LINK_EXPIRED: 410,
+	STAFF_ACCOUNT: 403,
+	FOREIGN_ORIGIN: 403,
+	DELETE_RATE_LIMITED: 429,
+	DELETE_EMAIL_UNAVAILABLE: 503,
+	DELETE_EMAIL_FAILED: 502,
+	DELETE_FAILED: 500,
+	NOT_CONFIGURED: 500,
+};
+
+function invalid(code: ErrorCode): DeletePageState {
+	return {
+		view: "invalid",
+		errorCode: code,
+		error: errorMessage(code) ?? code,
+		status: STATUS[code] ?? 400,
+		actions: ACTIONS,
+	};
+}
+
+/**
+ * State for the account-deletion page (`/account/delete`), which handles
+ * both steps:
+ *
+ * - `GET` signed in: what deleting does, and a button that emails a link
+ *   (`POST intent=request`);
+ * - `GET ?token=`: the confirm button (`POST intent=confirm`), which works
+ *   in any browser, signed in or not, since the link proves the address;
+ * - on success the session is destroyed (when it's the deleted account's)
+ *   and the state is a redirect to `/account/deleted`.
+ *
+ * Posts must come from this site (`Origin`). The page must send
+ * `Cache-Control: private, no-store` and use `status`.
+ */
+export async function getDeletePageState(astro: AstroLike): Promise<DeletePageState> {
+	const reader = getReader(astro);
+	const request = astro.request;
+	const method = request?.method.toUpperCase() ?? "GET";
+	const signInFirst: DeletePageState = {
+		view: "redirect",
+		location: `${PATHS.signIn}?next=${encodeURIComponent(PATHS.deleteAccount)}`,
+		status: 303,
+		actions: ACTIONS,
+	};
+
+	if (method === "POST" && request) {
+		const own = fullRuntime((astro.locals as { emdash?: { config?: unknown } }).emdash);
+		const emdashConfig = (astro.locals as { emdash?: { config?: unknown } }).emdash?.config;
+		if (!isSameOrigin(request, astro.url, own?.config ?? emdashConfig))
+			return invalid("FOREIGN_ORIGIN");
+		const fields = await readFields(request);
+
+		if (fields.intent === "confirm") {
+			const outcome = await withRuntime(astro, async (runtime) => {
+				const config = configFromEmDash(runtime.config);
+				try {
+					return { config, result: await confirmDeletion(runtime, config, fields.token) };
+				} catch (error) {
+					console.error("[emdash-readers] account deletion failed:", error);
+					return null;
+				}
+			});
+			if (!outcome) return invalid("DELETE_FAILED");
+			const { config, result } = outcome;
+			if (result.kind === "deleted" || result.kind === "already-deleted") {
+				// Other sessions of the account stop working on their own: EmDash
+				// signs nobody in for a user that no longer exists.
+				if (reader?.id === result.userId) await astro.session?.destroy();
+				return { view: "redirect", location: PATHS.accountDeleted, status: 303, actions: ACTIONS };
+			}
+			if (result.kind === "refused") return invalid(result.code);
+			const failed = result.purge.failed;
+			const code = failed?.error ?? "error";
+			return {
+				view: "failed",
+				token: result.retryToken,
+				email: result.email,
+				notes: { commentCount: null, payments: hasPayments(config.purgeTargets) },
+				failed: { pluginId: failed?.pluginId ?? "", code, message: purgeErrorMessage(code) },
+				done: result.purge.steps.filter((step) => step.ok).map((step) => step.pluginId),
+				skipped: result.purge.skipped,
+				status: 200,
+				actions: ACTIONS,
+			};
+		}
+
+		// intent=request: email a link to the signed-in reader.
+		if (!reader) return signInFirst;
+		if (isStaff(reader))
+			return {
+				view: "staff",
+				error: errorMessage("STAFF_ACCOUNT") ?? "",
+				status: 403,
+				actions: ACTIONS,
+			};
+		const sent = await withRuntime(astro, async (runtime) => {
+			const config = configFromEmDash(runtime.config);
+			return { config, result: await requestDeletion(runtime, config, reader, astro.url) };
+		});
+		if (!sent) return invalid("NOT_CONFIGURED");
+		if (sent.result.ok)
+			return { view: "sent", email: sent.result.email, status: 200, actions: ACTIONS };
+		const code = sent.result.code;
+		return {
+			view: "request",
+			email: reader.email,
+			notes: { commentCount: null, payments: hasPayments(sent.config.purgeTargets) },
+			errorCode: code,
+			error: errorMessage(code),
+			status: STATUS[code] ?? 400,
+			actions: ACTIONS,
+		};
+	}
+
+	const token = astro.url.searchParams.get("token");
+	if (token !== null) {
+		if (!isTokenShaped(token)) return invalid("DELETE_LINK_INVALID");
+		const checked = await withRuntime(astro, async (runtime) => ({
+			config: configFromEmDash(runtime.config),
+			link: await inspectDeletionLink(runtime, token),
+		}));
+		if (!checked) return invalid("NOT_CONFIGURED");
+		if (!checked.link.ok) return invalid(checked.link.code);
+		return {
+			view: "confirm",
+			token,
+			email: checked.link.email,
+			notes: {
+				commentCount: checked.link.commentCount,
+				payments: hasPayments(checked.config.purgeTargets),
+			},
+			status: 200,
+			actions: ACTIONS,
+		};
+	}
+
+	if (!reader) return signInFirst;
+	if (isStaff(reader))
+		return {
+			view: "staff",
+			error: errorMessage("STAFF_ACCOUNT") ?? "",
+			status: 403,
+			actions: ACTIONS,
+		};
+	const facts = await withRuntime(astro, async (runtime) => ({
+		config: configFromEmDash(runtime.config),
+		commentCount: await countComments(runtime.db, reader.id),
+	}));
+	return {
+		view: "request",
+		email: reader.email,
+		notes: {
+			commentCount: facts?.commentCount ?? null,
+			payments: hasPayments(facts?.config.purgeTargets ?? []),
+		},
+		errorCode: null,
+		error: null,
+		status: 200,
+		actions: ACTIONS,
+	};
 }

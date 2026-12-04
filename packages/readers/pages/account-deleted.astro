@@ -1,0 +1,21 @@
+---
+// /account/deleted, injected by the readers integration: where a confirmed
+// account deletion lands. The same for everyone; never cached all the same.
+import { noStore } from "@matterandmotion/emdash-readers/astro";
+import Layout from "virtual:emdash-readers/layout";
+import "../components/readers.css";
+
+export const prerender = false;
+noStore(Astro);
+---
+
+<Layout title="Account deleted" description="Your account has been deleted.">
+	<section class="readers" data-readers="deleted">
+		<h1>Your account has been deleted</h1>
+		<p>Your account and what this site's features kept for it are gone, and you're signed out everywhere.</p>
+		<p class="readers-muted">
+			Comments you posted stay on the site under the name you gave, no longer linked to an account. To have them removed, contact the site.
+		</p>
+		<p><a href="/">Back to the home page</a></p>
+	</section>
+</Layout>

@@ -40,6 +40,19 @@ describe("readers()", () => {
 		const config = reader.authProvider.config as { signUp: string; purgeTargets: string[] };
 		expect(config.signUp).toBe("invite");
 		expect(config.purgeTargets).toEqual(["mm-payments"]);
+		// Purge targets keep their order, once each; values that can't be plugin IDs are dropped.
+		const targets = readers({
+			purgeTargets: [
+				"mm-bookmarks",
+				"mm-payments",
+				"mm-bookmarks",
+				" mm-notify ",
+				"../x",
+				"",
+				42 as never,
+			],
+		}).authProvider.config as { purgeTargets: string[] };
+		expect(targets.purgeTargets).toEqual(["mm-bookmarks", "mm-payments", "mm-notify"]);
 		// The runtime config is plain JSON.
 		expect(JSON.parse(JSON.stringify(config))).toEqual(config);
 		expect(reader.integration.name).toBe("@matterandmotion/emdash-readers");
@@ -89,20 +102,46 @@ describe("the integration", () => {
 		return { root, injected, layout: vitePlugins[0] };
 	}
 
-	it("injects the four reader pages, never prerendered", async () => {
+	it("injects the reader pages, never prerendered", async () => {
 		const { injected } = await setup({});
+		expect(injected.map((r) => r.pattern)).toEqual([
+			"/sign-in",
+			"/sign-in/check-email",
+			"/account",
+			"/sign-out",
+			"/account/export",
+			"/account/delete",
+			"/account/deleted",
+		]);
 		expect(injected.map((r) => r.pattern)).toEqual(Object.values(PATHS));
 		expect(injected.every((r) => r.prerender === false)).toBe(true);
 		expect(injected.find((r) => r.pattern === "/sign-out")?.entrypoint).toBe(
 			"@matterandmotion/emdash-readers/routes/sign-out",
 		);
+		expect(injected.find((r) => r.pattern === "/account/export")?.entrypoint).toBe(
+			"@matterandmotion/emdash-readers/routes/account-export",
+		);
+		expect(injected.find((r) => r.pattern === "/account/delete")?.entrypoint).toBe(
+			"@matterandmotion/emdash-readers/pages/delete-account.astro",
+		);
+	});
+
+	it("ships every page and component it points at", () => {
+		for (const file of [
+			"pages/delete-account.astro",
+			"pages/account-deleted.astro",
+			"components/AccountData.astro",
+			"components/DeleteAccount.astro",
+			"components/DeletionNotes.astro",
+		])
+			expect(readFileSync(new URL(`../${file}`, import.meta.url), "utf8")).toContain("---");
 	});
 
 	it("leaves out pages the site has, and pages turned off", async () => {
-		const { injected } = await setup({ pages: { checkEmail: false } }, [
-			"account.astro",
-			"sign-in/index.astro",
-		]);
+		const { injected } = await setup(
+			{ pages: { checkEmail: false, exportData: false, accountDeleted: false } },
+			["account.astro", "sign-in/index.astro", "account/delete.astro"],
+		);
 		expect(injected.map((r) => r.pattern)).toEqual(["/sign-out"]);
 	});
 

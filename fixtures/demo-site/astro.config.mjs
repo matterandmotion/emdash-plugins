@@ -44,8 +44,12 @@ const { adapter, database, storage } = await platform();
 
 // Reader accounts (emdash-readers): email sign-in links that create Subscriber
 // users, the /sign-in and /account pages in the site's layout, and the reader
-// guard in src/middleware.ts.
-const reader = readers({ layout: "./src/layouts/Base.astro" });
+// guard in src/middleware.ts. Account export and deletion call these plugins'
+// account/export and account/purge routes, in this order.
+const reader = readers({
+	layout: "./src/layouts/Base.astro",
+	purgeTargets: ["mm-bookmarks", "mm-payments", "mm-notify"],
+});
 
 export default defineConfig({
 	output: "server",

@@ -139,6 +139,8 @@ describe("config", () => {
 			rateLimits: {
 				perEmail: { max: 3, windowSeconds: 900 },
 				perIp: { max: 20, windowSeconds: 3600 },
+				exportsPerAccount: { max: 5, windowSeconds: 3600 },
+				deletionEmailsPerAccount: { max: 3, windowSeconds: 900 },
 			},
 			afterSignIn: "/account",
 			afterSignOut: "/",
@@ -146,7 +148,7 @@ describe("config", () => {
 		});
 	});
 
-	it("keeps valid options and room for purge targets", () => {
+	it("keeps valid options and the purge targets", () => {
 		const config = resolveConfig({
 			signUp: "domains",
 			allowedDomains: [" Example.ORG "],

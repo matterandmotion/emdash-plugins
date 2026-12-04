@@ -8,6 +8,7 @@ import { getAuthProviderStorage, getPublicOrigin, OptionsRepository } from "emda
 import type { LimitDoc } from "./limits.js";
 import { PROVIDER_ID, type RuntimeConfig } from "./options.js";
 import { type ReaderSettings, settingsFromConfig } from "./settings.js";
+import type { RouteEnvelope } from "./targets.js";
 import { STORAGE, type TokenStore } from "./tokens.js";
 
 /** The parts of EmDash's runtime (or a signed-in request's `locals.emdash`) this package uses. */
@@ -27,7 +28,7 @@ export interface ReadersRuntime {
 		method: string,
 		path: string,
 		request: Request,
-	): Promise<{ success: boolean; data?: unknown; error?: { code: string; message: string } }>;
+	): Promise<RouteEnvelope>;
 }
 
 /** `locals.emdash` when it's the full runtime (EmDash routes and signed-in requests). */

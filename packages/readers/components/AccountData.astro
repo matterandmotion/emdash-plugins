@@ -1,0 +1,44 @@
+---
+/**
+ * The account page's "Your data" section: export the reader's data, and start
+ * deleting the account. `AccountShell` includes it; a site's own account page
+ * can place it itself with `<AccountShell reader={reader} data={false}>`.
+ */
+import type { Reader } from "@matterandmotion/emdash-readers/astro";
+import { accountError, PATHS, ROLE_CONTRIBUTOR } from "@matterandmotion/emdash-readers/astro";
+import "./readers.css";
+
+interface Props {
+	reader: Reader;
+}
+const { reader } = Astro.props;
+const error = accountError(Astro);
+const staff = reader.role >= ROLE_CONTRIBUTOR;
+---
+
+<section class="readers-section" data-readers="account-data">
+	<h2>Your data</h2>
+	{error && (
+		<p class="readers-error" role="alert" data-readers-error={error.code}>{error.message}</p>
+	)}
+	<form class="readers-form" method="post" action={PATHS.exportData} data-readers="export">
+		<p class="readers-muted">Download a copy of what this site keeps about your account, as a JSON file.</p>
+		<button class="readers-button readers-secondary" type="submit">Export my data</button>
+	</form>
+	{
+		staff ? (
+			<p class="readers-muted" data-readers="delete-staff">
+				Staff accounts can't be deleted here. Ask an administrator.
+			</p>
+		) : (
+			<form class="readers-form" method="post" action={PATHS.deleteAccount} data-readers="delete-request">
+				<input type="hidden" name="intent" value="request" />
+				<p class="readers-muted">
+					Deleting your account removes it and what this site's features keep for it. Comments you
+					posted stay, without a link to your account. We'll email you a link to confirm first. <a href={PATHS.deleteAccount}>What gets deleted</a>
+				</p>
+				<button class="readers-button readers-secondary" type="submit">Delete my account</button>
+			</form>
+		)
+	}
+</section>

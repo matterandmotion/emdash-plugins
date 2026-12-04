@@ -19,6 +19,9 @@ const ENTRYPOINTS: Record<PageKey, string> = {
 	checkEmail: `${PACKAGE}/pages/check-email.astro`,
 	account: `${PACKAGE}/pages/account.astro`,
 	signOut: `${PACKAGE}/routes/sign-out`,
+	exportData: `${PACKAGE}/routes/account-export`,
+	deleteAccount: `${PACKAGE}/pages/delete-account.astro`,
+	accountDeleted: `${PACKAGE}/pages/account-deleted.astro`,
 };
 
 /** Whether the site has its own page for `route` in `pagesDir`. */

@@ -178,6 +178,77 @@ async function checkReaders() {
 	return ok;
 }
 
+/**
+ * Account export and deletion (emdash-readers) on a built site: the injected
+ * pages answer signed-out visitors, refuse made-up deletion links and
+ * cross-site posts, and the purge targets' account routes stay hub-only.
+ */
+async function checkAccountData() {
+	let ok = true;
+	const report = (pass, label) => {
+		console.log(`${pass ? "ok  " : "FAIL"} ${label}`);
+		if (!pass) ok = false;
+	};
+	const noStore = (response) =>
+		/private.*no-store|no-store.*private/.test(response.headers.get("cache-control") ?? "");
+	const form = (body, origin = base) => ({
+		method: "POST",
+		redirect: "manual",
+		headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: origin },
+		body: new URLSearchParams(body),
+	});
+	const del = await fetch(`${base}/account/delete`, { redirect: "manual" });
+	report(
+		del.status === 303 &&
+			del.headers.get("location") === "/sign-in?next=%2Faccount%2Fdelete" &&
+			noStore(del),
+		`${del.status} GET /account/delete sends signed-out visitors to /sign-in`,
+	);
+	const deleted = await fetch(`${base}/account/deleted`);
+	report(
+		deleted.status === 200 &&
+			/data-readers="deleted"/.test(await deleted.text()) &&
+			noStore(deleted),
+		`${deleted.status} GET /account/deleted is private, no-store`,
+	);
+	const exportGet = await fetch(`${base}/account/export`, { redirect: "manual" });
+	report(
+		exportGet.status === 303 && exportGet.headers.get("location") === "/account",
+		`${exportGet.status} GET /account/export leads to /account`,
+	);
+	const exportPost = await fetch(`${base}/account/export`, form({}));
+	report(
+		exportPost.status === 303 && exportPost.headers.get("location") === "/sign-in?next=%2Faccount",
+		`${exportPost.status} POST /account/export without a session asks to sign in`,
+	);
+	const token = "A".repeat(43);
+	const link = await fetch(`${base}/account/delete?token=${token}`);
+	report(
+		link.status === 400 && /DELETE_LINK_INVALID/.test(await link.text()),
+		`${link.status} GET /account/delete?token= refuses a made-up link`,
+	);
+	const confirm = await fetch(`${base}/account/delete`, form({ intent: "confirm", token }));
+	report(
+		confirm.status === 400 && /DELETE_LINK_INVALID/.test(await confirm.text()),
+		`${confirm.status} POST /account/delete refuses a made-up link`,
+	);
+	const foreign = await fetch(
+		`${base}/account/delete`,
+		form({ intent: "confirm", token }, "https://elsewhere.example"),
+	);
+	await foreign.arrayBuffer();
+	report(
+		foreign.status === 403,
+		`${foreign.status} POST /account/delete from another site is refused`,
+	);
+	for (const route of ["mm-notify/account/export", "mm-notify/account/purge"]) {
+		const response = await fetch(`${base}/_emdash/api/plugins/${route}`, { method: "POST" });
+		await response.arrayBuffer();
+		report(response.status === 401, `${response.status} POST ${route} is hub-only`);
+	}
+	return ok;
+}
+
 async function waitForServer() {
 	for (let i = 0; i < 120; i++) {
 		try {
@@ -229,6 +300,7 @@ try {
 	}
 	if (!(await checkEngagement())) failed = true;
 	if (!(await checkReaders())) failed = true;
+	if (!(await checkAccountData())) failed = true;
 } catch (error) {
 	console.error(error);
 	failed = true;

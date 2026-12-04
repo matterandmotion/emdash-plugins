@@ -51,3 +51,12 @@ node e2e/readers-e2e.mjs --base http://127.0.0.1:5020 # or a dev server you star
 ```
 
 A dev server you start yourself needs `EMDASH_TRUSTED_PROXY_HEADERS=x-forwarded-for` (the script acts as several clients) and an `EMDASH_ENCRYPTION_KEY` (the Turnstile secret is a secret setting); `--start` sets both, with a throwaway key. The Turnstile checks call Cloudflare's siteverify with the test keys; set `E2E_SKIP_TURNSTILE=1` to skip them offline. `--keep` leaves a started server running.
+
+## Account export and deletion
+
+`account-e2e.mjs` checks `emdash-readers`' account export and deletion on the demo site's dev server, with the demo's purge targets (`emdash-bookmarks`, `emdash-payments`, `emdash-notify`). A reader signs up, bookmarks an episode, comments on a post, subscribes to email updates (confirmed) and mints a bearer token; exports their data (the file must hold all of it, and nothing secret); asks to delete the account and confirms from the emailed link. The script then checks that the user, their bookmarks and their subscription are gone, that both of the reader's sessions and the bearer token are signed out, that the comment stays without its link to the account, and that another reader's bookmark and another address's subscription are untouched. It also checks the signed-out pages, cross-site posts, the export rate limit, staff refusal and single-use links.
+
+```
+node e2e/account-e2e.mjs --start                      # own dev server on port 5040, fresh database
+node e2e/account-e2e.mjs --base http://127.0.0.1:5040 # or a dev server you started
+```

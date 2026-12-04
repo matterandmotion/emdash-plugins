@@ -20,6 +20,8 @@ export const ROLE_CONTRIBUTOR = 20;
 
 /** How long a sign-in link works. */
 export const TOKEN_TTL_MS = 15 * 60 * 1000;
+/** How long an account-deletion link works. */
+export const DELETE_TOKEN_TTL_MS = 15 * 60 * 1000;
 
 /** The pages the integration injects. */
 export const PATHS = {
@@ -27,6 +29,9 @@ export const PATHS = {
 	checkEmail: "/sign-in/check-email",
 	account: "/account",
 	signOut: "/sign-out",
+	exportData: "/account/export",
+	deleteAccount: "/account/delete",
+	accountDeleted: "/account/deleted",
 } as const;
 
 /**
@@ -59,6 +64,10 @@ export interface ReadersOptions {
 		perEmail?: RateLimitRule;
 		/** Per client network (IPv4 address or IPv6 /64), counted by a salted hash. Default 20 per hour. */
 		perIp?: RateLimitRule;
+		/** Data exports per account. Default 5 per hour. */
+		exportsPerAccount?: RateLimitRule;
+		/** Account-deletion emails per account. Default 3 per 15 minutes. */
+		deletionEmailsPerAccount?: RateLimitRule;
 	};
 	/** Where readers land after signing in, unless the sign-in form named a page. Default `/account`. */
 	afterSignIn?: string;
@@ -80,11 +89,15 @@ export interface ReadersOptions {
 		checkEmail?: boolean;
 		account?: boolean;
 		signOut?: boolean;
+		exportData?: boolean;
+		deleteAccount?: boolean;
+		accountDeleted?: boolean;
 	};
 	/**
 	 * Plugins that hold per-reader data, by plugin ID (such as
-	 * `"mm-payments"`). Reserved for account export and deletion, which aren't
-	 * built yet; the value is carried in the runtime config and not used.
+	 * `"mm-payments"`), in the order account deletion purges them. Each must
+	 * implement the hub-only `account/purge` route, and should implement
+	 * `account/export` (see the README). Default: none.
 	 */
 	purgeTargets?: string[];
 }
@@ -94,7 +107,12 @@ export interface RuntimeConfig {
 	pluginId: string;
 	signUp: SignUpPolicy;
 	allowedDomains: string[];
-	rateLimits: { perEmail: RateLimitRule; perIp: RateLimitRule };
+	rateLimits: {
+		perEmail: RateLimitRule;
+		perIp: RateLimitRule;
+		exportsPerAccount: RateLimitRule;
+		deletionEmailsPerAccount: RateLimitRule;
+	};
 	afterSignIn: string;
 	afterSignOut: string;
 	purgeTargets: string[];
@@ -103,6 +121,8 @@ export interface RuntimeConfig {
 export const DEFAULT_RATE_LIMITS = {
 	perEmail: { max: 3, windowSeconds: 15 * 60 },
 	perIp: { max: 20, windowSeconds: 60 * 60 },
+	exportsPerAccount: { max: 5, windowSeconds: 60 * 60 },
+	deletionEmailsPerAccount: { max: 3, windowSeconds: 15 * 60 },
 } as const satisfies RuntimeConfig["rateLimits"];
 
 function isPolicy(value: unknown): value is SignUpPolicy {
@@ -137,6 +157,20 @@ function stringList(value: unknown): string[] {
 	return value.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
+/** Plugin IDs as EmDash accepts them (config IDs such as `mm-payments`, registry IDs `r_…`). */
+const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+
+/** Purge targets: valid plugin IDs, each once, in the order given. */
+function targetList(value: unknown): string[] {
+	return [
+		...new Set(
+			stringList(value)
+				.map((id) => id.trim())
+				.filter((id) => PLUGIN_ID_RE.test(id)),
+		),
+	];
+}
+
 /** Options → runtime config, with defaults filled in. Also accepts an already-resolved config. */
 export function resolveConfig(options: unknown): RuntimeConfig {
 	const o = (options && typeof options === "object" ? options : {}) as Record<string, unknown>;
@@ -153,10 +187,15 @@ export function resolveConfig(options: unknown): RuntimeConfig {
 		rateLimits: {
 			perEmail: rule(limits.perEmail, DEFAULT_RATE_LIMITS.perEmail),
 			perIp: rule(limits.perIp, DEFAULT_RATE_LIMITS.perIp),
+			exportsPerAccount: rule(limits.exportsPerAccount, DEFAULT_RATE_LIMITS.exportsPerAccount),
+			deletionEmailsPerAccount: rule(
+				limits.deletionEmailsPerAccount,
+				DEFAULT_RATE_LIMITS.deletionEmailsPerAccount,
+			),
 		},
 		afterSignIn: safeLocalPath(o.afterSignIn, PATHS.account),
 		afterSignOut: safeLocalPath(o.afterSignOut, "/"),
-		purgeTargets: stringList(o.purgeTargets),
+		purgeTargets: targetList(o.purgeTargets),
 	};
 }
 

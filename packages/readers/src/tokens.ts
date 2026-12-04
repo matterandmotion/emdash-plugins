@@ -1,10 +1,23 @@
 /**
- * Sign-in tokens. The email link carries a random token; storage keeps only
- * its SHA-256 hash (as the document ID), so a leaked database can't sign
- * anyone in. A token works once and expires after 15 minutes.
+ * Email-link tokens: sign-in links and account-deletion links. The email link
+ * carries a random token; storage keeps only its SHA-256 hash (as the
+ * document ID), so a leaked database can't sign anyone in or delete anyone.
+ * A token works once and expires after 15 minutes.
+ *
+ * The two kinds share one collection but not one ID space: a deletion
+ * token's ID is `delete:<hash>`, so a sign-in token can never confirm a
+ * deletion and a deletion token can never sign anyone in.
  */
 import { sha256, type TypedStore, toHex } from "@matterandmotion/emdash-plugin-toolkit";
-import { TOKEN_TTL_MS } from "./options.js";
+import { DELETE_TOKEN_TTL_MS, TOKEN_TTL_MS } from "./options.js";
+
+/** What a token is for. */
+export type TokenPurpose = "sign-in" | "delete";
+
+const TTL: Record<TokenPurpose, number> = {
+	"sign-in": TOKEN_TTL_MS,
+	delete: DELETE_TOKEN_TTL_MS,
+};
 
 export interface TokenDoc {
 	/** The address the link was sent to (lowercase). */
@@ -15,6 +28,8 @@ export interface TokenDoc {
 	next: string | null;
 	createdAt: number;
 	expiresAt: number;
+	/** Absent on sign-in tokens. */
+	purpose?: TokenPurpose;
 }
 
 /** The storage collections this provider declares (auth-provider storage, namespace `auth:readers`). */
@@ -49,9 +64,15 @@ export function isTokenShaped(value: unknown): value is string {
 	return typeof value === "string" && TOKEN_RE.test(value);
 }
 
-/** The storage ID of a token: hex SHA-256. */
+/** The hex SHA-256 of a token. */
 export async function hashToken(token: string): Promise<string> {
 	return toHex(await sha256(token));
+}
+
+/** The storage ID of a token: its hash, prefixed for deletion tokens. */
+export async function tokenId(token: string, purpose: TokenPurpose = "sign-in"): Promise<string> {
+	const hash = await hashToken(token);
+	return purpose === "sign-in" ? hash : `${purpose}:${hash}`;
 }
 
 export function isExpired(doc: Pick<TokenDoc, "expiresAt">, now = Date.now()): boolean {
@@ -63,19 +84,34 @@ export async function issueToken(
 	store: TokenStore,
 	input: { email: string; userId: string | null; next: string | null },
 	now = Date.now(),
+	purpose: TokenPurpose = "sign-in",
 ): Promise<string> {
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const token = newToken();
-		const created = await store.compareAndSet(await hashToken(token), null, {
+		const doc: TokenDoc = {
 			email: input.email,
 			userId: input.userId,
 			next: input.next,
 			createdAt: now,
-			expiresAt: now + TOKEN_TTL_MS,
-		});
+			expiresAt: now + TTL[purpose],
+		};
+		if (purpose !== "sign-in") doc.purpose = purpose;
+		const created = await store.compareAndSet(await tokenId(token, purpose), null, doc);
 		if (created.applied) return token;
 	}
-	throw new Error("Could not store a sign-in token");
+	throw new Error(`Could not store a ${purpose} token`);
+}
+
+/** The token's document if it exists and hasn't expired, without using it up. */
+export async function peekToken(
+	store: TokenStore,
+	token: unknown,
+	purpose: TokenPurpose = "sign-in",
+	now = Date.now(),
+): Promise<TokenDoc | null> {
+	if (!isTokenShaped(token)) return null;
+	const doc = await store.get(await tokenId(token, purpose));
+	return doc && !isExpired(doc, now) ? doc : null;
 }
 
 export type ConsumeResult =
@@ -90,9 +126,10 @@ export async function consumeToken(
 	store: TokenStore,
 	token: unknown,
 	now = Date.now(),
+	purpose: TokenPurpose = "sign-in",
 ): Promise<ConsumeResult> {
 	if (!isTokenShaped(token)) return { ok: false, reason: "invalid" };
-	const id = await hashToken(token);
+	const id = await tokenId(token, purpose);
 	const found = await store.getVersioned(id);
 	if (!found) return { ok: false, reason: "invalid" };
 	const deleted = await store.compareAndDelete(id, found.revision);

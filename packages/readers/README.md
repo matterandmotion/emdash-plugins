@@ -1,8 +1,8 @@
 # @matterandmotion/emdash-readers
 
-Reader accounts for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers sign in with a link sent to their email address; the first link creates their account. Accounts are ordinary EmDash users with the **Subscriber** role, so comments, `Astro.locals.user` and private plugin routes work for them as they do for anyone. A guard keeps readers out of the admin, the media library API and MCP.
+Reader accounts for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers sign in with a link sent to their email address; the first link creates their account. Accounts are ordinary EmDash users with the **Subscriber** role, so comments, `Astro.locals.user` and private plugin routes work for them as they do for anyone. Readers can download their data and delete their account from the account page. A guard keeps readers out of the admin, the media library API and MCP.
 
-> **Status: pre-release (0.x), not on npm yet.** Account export and deletion come next. Options, settings and routes may change between minor versions.
+> **Status: pre-release (0.x), not on npm yet.** Options, settings and routes may change between minor versions.
 
 ```
 pnpm add @matterandmotion/emdash-readers
@@ -21,6 +21,7 @@ import readers from "@matterandmotion/emdash-readers";
 const reader = readers({
 	signUp: "open", // the default policy until an admin changes it
 	layout: "./src/layouts/Base.astro", // optional: render the pages in your layout
+	purgeTargets: ["mm-bookmarks", "mm-payments", "mm-notify"], // plugins holding reader data
 });
 
 export default defineConfig({
@@ -87,12 +88,12 @@ Without the settings plugin, sign-in still works with the options below and no T
 |---|---|---|
 | `signUp` | `"open"` | The sign-up policy until an admin saves the settings. |
 | `allowedDomains` | `[]` | Default allowed domains. |
-| `rateLimits` | see below | `{ perEmail: { max, windowSeconds }, perIp: { max, windowSeconds } }`. |
+| `rateLimits` | see below | `{ perEmail, perIp, exportsPerAccount, deletionEmailsPerAccount }`, each `{ max, windowSeconds }`. |
 | `afterSignIn` | `/account` | Where readers land after signing in, unless the form carried `next`. |
 | `afterSignOut` | `/` | Where readers land after signing out. |
 | `layout` | the package's plain layout | A layout component for the pages, relative to the project root. It gets `title` and `description` props and the page in its default slot. |
-| `pages` | all `true` | `{ signIn, checkEmail, account, signOut }`: set one to `false` to leave it out. |
-| `purgeTargets` | `[]` | Plugin IDs that hold per-reader data, for account export and deletion. Reserved: not used yet. |
+| `pages` | all `true` | `{ signIn, checkEmail, account, signOut, exportData, deleteAccount, accountDeleted }`: set one to `false` to leave it out. |
+| `purgeTargets` | `[]` | Plugin IDs that hold per-reader data, in the order deletion purges them. See [Account export and deletion](#account-export-and-deletion). |
 
 ## Pages
 
@@ -100,8 +101,11 @@ Without the settings plugin, sign-in still works with the options below and no T
 |---|---|
 | `/sign-in` | The email form; with `?token=`, the confirm button; with `?next=/path`, where to go afterwards. Says so when the site has no email provider. |
 | `/sign-in/check-email` | Where the form lands: "a sign-in link is on its way". |
-| `/account` | Who is signed in, and the sign-out button. Anonymous visitors go to `/sign-in?next=/account`. |
+| `/account` | Who is signed in, the "Your data" section (export and deletion) and the sign-out button. Anonymous visitors go to `/sign-in?next=/account`. |
 | `/sign-out` | `POST` from the site's own pages signs out (the `Origin` must be the site's). `GET` leads to `/account`. |
+| `/account/export` | `POST` from the site's own pages downloads the signed-in reader's data as JSON. `GET` leads to `/account`. |
+| `/account/delete` | Signed in: what deleting does, and the button that emails a confirmation link. With `?token=` (from that email, any browser): the confirm button. |
+| `/account/deleted` | Where a confirmed deletion lands. |
 
 Every page sends `Cache-Control: private, no-store`; don't give them route cache rules.
 
@@ -125,9 +129,56 @@ if (!reader) return Astro.redirect("/sign-in?next=/account", 303);
 </Base>
 ```
 
-`SignInForm.astro` takes `state={await getSignInState(Astro)}` the same way.
+`SignInForm.astro` takes `state={await getSignInState(Astro)}` the same way, and `DeleteAccount.astro` takes `state={await getDeletePageState(Astro)}` (redirect first when `state.view === "redirect"`, and set `Astro.response.status = state.status`). `AccountShell` includes the "Your data" section (`AccountData.astro`); pass `data={false}` to leave it out or place it yourself.
 
 **Styling.** The markup is plain HTML with `readers-` classes, styled through CSS custom properties you can set on `:root`: `--readers-max-width`, `--readers-padding`, `--readers-gap`, `--readers-radius`, `--readers-border`, `--readers-accent`, `--readers-on-accent`, `--readers-muted`, `--readers-error`, `--readers-notice`, and, in the default layout, `--readers-font`, `--readers-text` and `--readers-background`.
+
+## Account export and deletion
+
+The account page's "Your data" section has two buttons.
+
+**Export my data** downloads a JSON file (`Content-Disposition: attachment`, `Cache-Control: private, no-store`) with:
+- the account: ID, email, name, avatar URL, role, whether the address is verified, when it was created, updated and last signed in. Nothing about sessions, tokens or passkeys;
+- the reader's comments (any status), without their IP hashes, user agents or moderation data;
+- each purge target's `account/export` answer, by plugin ID, as `{ status: "ok", data }`, `{ status: "error", error }` or `{ status: "unavailable", reason: "no-export-route" }`. A target that fails or has no export is listed, not fatal.
+
+Exports are limited to 5 an hour per account (`rateLimits.exportsPerAccount`).
+
+**Delete my account** works in two steps:
+1. The button emails the account's address a link to `/account/delete?token=…` (3 an account per 15 minutes, `rateLimits.deletionEmailsPerAccount`). The token is 256 random bits, stored only as a hash under its own prefix (so it can never sign anyone in, and a sign-in link can never delete), works once and expires in 15 minutes.
+2. The link opens a page that explains what goes and what stays, with a confirm button (`POST`, so mail scanners can't delete anyone). It works in any browser, since following the link proves the address.
+
+Confirming:
+1. uses the token up, and checks the account still exists, still has the address the link went to, and isn't staff;
+2. calls each purge target's `account/purge` in the order of `purgeTargets`, with `{ userId, email }`. The first failure stops the run: nothing after it is called, the account stays, and the page says which target failed and offers **Try again** (a fresh token). Purges are idempotent, so trying again, or asking for a new link from the account page, finishes the job;
+3. deletes the EmDash user, ends the session in the confirming browser (when it's the deleted account's), and redirects to `/account/deleted`.
+
+**How the user is deleted.** EmDash 1.7 has no API that deletes a user (the admin can only disable one). The package calls `deleteUser(id)` on EmDash's own auth adapter (`@emdash-cms/auth`, the same adapter it creates accounts with), which deletes the `users` row and nothing else. The database then does the rest, through EmDash's foreign keys: passkeys, sign-in and invite tokens, OAuth accounts, API and OAuth tokens (so the reader's bearer tokens stop working), authorization codes and edit locks are deleted with it; comments, bylines and editorial notes keep their row but lose the link to the user. Other sessions of the account stop signing anyone in at once, because EmDash finds no user for them.
+
+**What stays.**
+- **Comments.** They can't be deleted through the plugin API. They stay under the name and address given when posting, unlinked from the account; the pages say so and suggest contacting the site. Admins can delete them in the comments inbox.
+- **Patreon.** `emdash-payments` cancels live Stripe subscriptions in its own purge (when it's a target, the pages say so), but Patreon memberships are managed on Patreon: the pages tell readers to cancel there.
+- **Rate-limit counters** (salted hashes, no address) and unused sign-in links (which no longer work) expire on their own.
+
+Staff accounts (Contributor and above) can export their data but can't delete themselves here: the account page doesn't offer it, and both steps refuse.
+
+### Purge targets
+
+A purge target is a plugin that keeps data about readers. List its plugin ID in `purgeTargets`, in the order deletion should run; put a target that can fail for outside reasons (such as payments, which talks to Stripe) where a failure leaves what you prefer. It must implement two **hub-only** routes (`permission: "plugins:manage"`): the package calls them in-process, which doesn't check permissions, while readers can't call them over HTTP.
+
+```
+POST account/export  { userId: string, email?: string | null }
+  → { ok: true, data: <JSON-serialisable, no secrets or provider tokens> }
+POST account/purge   { userId: string, email?: string | null }
+  → { ok: true, deleted: { <collection>: <count>, … } }   or   { ok: false, error: "<code>" }
+```
+
+- `email`, when given, is lowercase and proven: always on deletion (the reader followed the emailed link), and on export only when the account's address is verified (true for accounts this package creates).
+- Both must be idempotent: a second purge succeeds with zero counts.
+- A purge that runs out of its own budget answers `{ ok: false, error: "incomplete" }`; the package calls it again, up to 20 times. Other `ok: false` codes stop the run and are shown to the reader (`stripe-error` gets its own wording).
+- The older answer `{ deleted: <number> }` (no `ok`, as `emdash-notify` 0.2 answered) counts as success. Any other answer, a thrown error, or a missing plugin or route counts as a failure; on export they're listed as such. When you remove a target plugin from the site, delete its data first, then remove it from `purgeTargets`.
+
+`emdash-bookmarks`, `emdash-payments` and `emdash-notify` (from 0.3) implement both routes.
 
 ## The reader guard
 
@@ -157,8 +208,9 @@ Form posts get a `303` to the next page, or back to `/sign-in?error=<code>`, whi
 ## Data and limits
 
 - **Users** are EmDash users (role 10). The package stores no profile data of its own.
-- **Storage** (auth-provider storage, namespace `auth:readers`): sign-in tokens (hash, address, account, 15-minute expiry), rate-limit windows and a random salt. Expired tokens and windows are deleted now and then as links are sent.
-- **Rate limits** for sending links: 3 per address per 15 minutes and 20 per client network per hour, counted under salted hashes (no address or IP is stored). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy; with neither, only the per-address limit applies.
+- **Storage** (auth-provider storage, namespace `auth:readers`): sign-in and deletion tokens (hash, address, account, 15-minute expiry), rate-limit windows and a random salt. Expired tokens and windows are deleted now and then as links are sent.
+- **EmDash tables read directly:** `users.last_login_at` (written at sign-in, read for the export) and `_emdash_comments` (the reader's comments, for the export and the deletion page), since EmDash has no API for either.
+- **Rate limits** for sending links: 3 per address per 15 minutes and 20 per client network per hour, counted under salted hashes (no address or IP is stored). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy; with neither, only the per-address limit applies. Per account: 5 exports an hour and 3 deletion emails per 15 minutes, counted under salted hashes of the account ID.
 - **Turnstile** calls `challenges.cloudflare.com` (capability `network:request`).
 
 ## License
