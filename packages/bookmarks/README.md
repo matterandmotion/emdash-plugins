@@ -156,7 +156,7 @@ All reader routes are `POST`, need a signed-in user (`content:read`, which Subsc
 
 ## Account export and deletion
 
-`account/export` and `account/purge` are hub-only (`plugins:manage`): site code, such as `emdash-readers`' account deletion, calls them in-process. Data is keyed by user ID, so `email` is accepted and ignored. A second purge succeeds with zero counts. A reader with more data than one request can delete (only possible above the default caps, on sandboxed installs) gets `{ ok: false, error: "incomplete", deleted }`; call it again to finish.
+`account/export` and `account/purge` are hub-only (`plugins:manage`): site code, such as `emdash-readers`' account deletion, calls them in-process. Data is keyed by user ID, so `email` is accepted and ignored. A second purge succeeds with zero counts. A purge deletes up to about a thousand documents per call (more than the default caps allow); a reader with more gets `{ ok: false, error: "incomplete", deleted }`, and calling it again finishes the job.
 
 ```js
 readers({ purgeTargets: ["mm-payments", "mm-bookmarks", "mm-notify"] });
@@ -165,7 +165,7 @@ readers({ purgeTargets: ["mm-payments", "mm-bookmarks", "mm-notify"] });
 ## Data and limits
 
 - **Storage:** one `bookmarks` document per reader and entry, one `progress` document per reader and series, one `follows` document per followed series or collection, and one `readers` document per reader with their counts. Every query filters on the reader's ID through a composite index.
-- **Requests:** a write takes about four storage and content reads and writes, and a merge of six items about twenty, within a sandboxed request's 30. An account purge stops after 24 and answers `incomplete`.
+- **Requests:** a write takes about four storage and content reads and writes, and a merge of six items about twenty, within a sandboxed request's 30. An account purge stops after 24 and answers `incomplete` (see above).
 - Capabilities: `content:read`.
 
 ## License

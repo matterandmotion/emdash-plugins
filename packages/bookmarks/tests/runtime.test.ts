@@ -688,6 +688,32 @@ describe("account export and purge", () => {
 		});
 	});
 
+	it("asks to be called again when a reader has more than one call can delete", async () => {
+		// More than any cap allows, written straight to storage.
+		const createdAt = new Date().toISOString();
+		for (let i = 0; i < 1250; i++) {
+			await host.fixtures.plugin.storage("bookmarks", `${alice.id}:episodes:x${i}`, {
+				userId: alice.id,
+				collection: "episodes",
+				entryId: `x${i}`,
+				series: null,
+				createdAt,
+			});
+		}
+		await asAlice("follows/add", { collection: "notes" });
+		const first = (await asAdmin("account/purge", { userId: alice.id })).body;
+		expect(first).toEqual({
+			ok: false,
+			error: "incomplete",
+			deleted: { bookmarks: 1200, progress: 0, follows: 0 },
+		});
+		expect((await asAdmin("account/purge", { userId: alice.id })).body).toEqual({
+			ok: true,
+			deleted: { bookmarks: 50, progress: 0, follows: 1 },
+		});
+		expect(await host.inspect.storage.list("bookmarks")).toHaveLength(0);
+	});
+
 	it("reports totals to the admin", async () => {
 		await fillAlice();
 		expect((await asAdmin("overview")).body).toMatchObject({
