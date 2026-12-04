@@ -91,6 +91,69 @@ if (Astro.request.method === "POST") {
 
 Pages that show these results must send `Cache-Control: private, no-store`. The demo site in this repository has complete examples in `fixtures/demo-site/src/pages/subscribe/`.
 
+## Supporter emails
+
+Notify can also email a site's supporters, for example when an entry opens to them early. Plugins can't call each other, so trusted site code joins three of them, calling their hub-only routes in-process:
+
+1. [`emdash-releases`](../releases/README.md) `gated/opened`: early-access entries that opened since the last run (title, slug, tier; no content);
+2. [`emdash-payments`](../payments/README.md) `supporters/list`: who holds each entry's tier (readers who opted out there, and revoked memberships, are left out);
+3. notify `supporters/queue`: one message per entry, sent by notify's `supporters` task.
+
+`sendSupporterEmails(options)` from `@matterandmotion/emdash-notify/astro` does all three, and keeps its place in notify between runs. Run it periodically, in one of two ways:
+
+- **Any target: the `supporterEmails()` plugin.** It runs the task on EmDash's own cron (every five minutes by default), on Node and on Cloudflare, and gives administrators a `run` route (`POST /_emdash/api/plugins/mm-supporter-emails/run`) to run it at once:
+
+  ```js
+  // astro.config.mjs
+  import notify from "@matterandmotion/emdash-notify";
+  import { supporterEmails } from "@matterandmotion/emdash-notify/supporters";
+
+  emdash({
+  	plugins: [releases, payments, notify, supporterEmails({ earlyPath: "/early/{slug}" })],
+  });
+  ```
+
+- **Cloudflare: your Worker's own Cron Trigger.** Extend `EmDashWorker`, handle your expression and pass the rest on, and add the expression to `triggers.crons` in `wrangler.jsonc`. This keeps the work out of EmDash's cron run, which runs its tasks one after another:
+
+  ```ts
+  // src/worker.ts (wrangler.jsonc: "triggers": { "crons": ["* * * * *", "*/5 * * * *"] })
+  import { EmDashWorker } from "@emdash-cms/cloudflare/worker";
+  import { sendSupporterEmails } from "@matterandmotion/emdash-notify/astro";
+
+  export { EmDashRoom, EmDashRoomSite, PluginBridge } from "@emdash-cms/cloudflare/worker";
+
+  export default class SiteWorker extends EmDashWorker {
+  	override scheduled(controller: ScheduledController) {
+  		if (controller.cron !== "*/5 * * * *") return super.scheduled(controller);
+  		this.ctx.waitUntil(sendSupporterEmails({ earlyPath: "/early/{slug}" }).then(console.log));
+  	}
+  }
+  ```
+
+  On Node, call `sendSupporterEmails()` from any scheduler that runs inside the site's server process, or use the plugin.
+
+Use one of the two, not both. Options (all optional):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `earlyPath` | `/early/{slug}` | The early-access page, with `{collection}`, `{id}`, `{slug}` and `{series}`. An entry missing a value the pattern needs is skipped. In code, `link(entry)` can build it instead. |
+| `defaultTier` | every supporter | The tier to email when an entry, its series and the releases settings name none. |
+| `subject` | `Early access: {title}` | With `{title}` and `{site}`. |
+| `intro` | `Supporters can read this before everyone else:` | The line above the title. |
+| `releases`, `payments`, `notify` | `mm-releases`, `mm-payments`, `mm-notify` | Plugin IDs, for registry installs. |
+| `timeBudgetMs` | `25000` | A run stops starting new work after this long; the next run carries on. |
+| `schedule` (plugin only) | `*/5 * * * *` | When EmDash's cron runs the task (UTC). |
+
+**What readers get.** One email per entry: the intro, the title linking to the early-access page, a line saying they get it because they support the site, and a link to stop these emails. Nothing of the entry itself; the early-access page checks the reader's access again. With Resend the email also carries `List-Unsubscribe`, which stops only supporter emails. Readers can also opt out in their account (`emdash-payments`' `emails/preferences`).
+
+**How it stays at most once.**
+- Each run reads entries that opened since the last one. The first run only records the time, so turning this on never emails about entries that opened before. Runs hold a lease in notify (`supporters/task`), so two never overlap, and a run that stops early (time budget, error) saves its place.
+- Notify keeps one delivery per (entry, address), and per (entry, site user) when payments knows the user, so a reader who pays with two addresses gets one email, and running the task again over the same time sends nothing new.
+- Each address gets its own `supporters` subscription record. Stopping supporter emails (the manage page, or one click in the mail app) leaves the public announcements alone, and leaving the announcements leaves supporter emails alone. A bounce or complaint stops both. Supporter emails come back from the manage page only for an address that had them.
+- A message stops at the entry's public release (`expiresAt`): an email still waiting then is dropped.
+
+**Needs:** the site's address (EmDash's site URL, or `EMDASH_SITE_URL`), because the links in an email must be absolute; without it `supporters/queue` answers `no-site-url` and the task tries again next time. Sending set up as for announcements (Resend, or the site's own email); the announced collections don't matter. `emdash-payments`' *Supporter emails* setting turned on (the default); when it's off the task sends nothing and moves on.
+
 ## Settings
 
 | Key | Default | Meaning |
@@ -117,10 +180,12 @@ Under `/_emdash/api/plugins/mm-notify/` (`r_…` for registry installs):
 | `POST manage` | Public | `{ token, action?, scope? }` → the address's subscriptions. |
 | `GET/POST unsubscribe?token=` | Public | The `List-Unsubscribe` target. POST (one-click, RFC 8058) unsubscribes; GET redirects to the manage page. |
 | `POST webhooks/resend` | Public, signed | Resend `email.bounced` (permanent) and `email.complained` events. |
-| `POST stats` | Administrators | How email is sent (`delivery`: `resend`, `site` or null), setup problems, subscriber counts and the last 10 notices. |
+| `POST stats` | Administrators | How email is sent (`delivery`: `resend`, `site` or null), setup problems, subscriber counts, the last 10 notices, and supporter emails (`supporterEmails`: supporter records by status, deliveries waiting, the last 5 messages). |
 | `POST export` | Administrators | `{ cursor? }` → 100 subscriptions per page. |
-| `POST account/export` | Administrators and site code | `{ email, userId? }` → `{ ok: true, data: { email, subscriptions } }`: the address's subscriptions (scope, status, dates), without link tokens. |
-| `POST account/purge` | Administrators and site code | `{ email, userId? }` → `{ ok: true, deleted: { subscriptions } }`: deletes the address's subscriptions. A second call deletes nothing. |
+| `POST account/export` | Administrators and site code | `{ email, userId? }` → `{ ok: true, data: { email, subscriptions, supporterEmails } }`: the address's subscriptions (scope, status, dates), without link tokens, and the supporter emails waiting for it. |
+| `POST account/purge` | Administrators and site code | `{ email, userId? }` → `{ ok: true, deleted: { subscriptions, deliveries } }`: deletes the address's subscriptions and the supporter emails waiting for it. A second call deletes nothing. |
+| `POST supporters/queue` | Administrators and site code | `{ message: { key, title, url, subject?, intro?, expiresAt? }, recipients }` → `{ ok, queued, skipped: { duplicate, optedOut, invalid } }`. Up to 50 recipients a call, as addresses or `{ email, userId? }`; each gets a message key once. `url` is absolute or a path on the site. Errors: `invalid-message`, `invalid-recipients`, `not-configured`, `no-site-url`. |
+| `POST supporters/task` | Administrators and site code | The supporter-email task's progress and lease: `{ action: "take" }` → `{ ok, lease, task }` or `busy`; `{ action: "save", lease, task, release? }`; `{ action: "read" }`. |
 
 `account/export` and `account/purge` follow the shape `emdash-readers` expects from the plugins it calls for account export and deletion: list `mm-notify` in `readers({ purgeTargets })`. Site code calls them in-process; over HTTP they need an administrator.
 
@@ -132,15 +197,16 @@ A token in a link belongs to one subscription, and lets whoever has it manage al
 |---|---|
 | `content:afterPublish` | Queues a notice for a new entry in an announced collection. |
 | `cron` (`drain`, every minute) | Sends queued notices in batches of 100 and deletes expired rate-limit counters. |
-| `plugin:activate` | Schedules the task and logs missing settings. |
+| `cron` (`supporters`, every minute) | Sends queued supporter emails: two Resend batches of 100, or ten through the site's own email, per run. One storage read when there's nothing to send. Scheduled on activation, and by `supporters/queue` on sites that had notify before. |
+| `plugin:activate` | Schedules the tasks and logs missing settings. |
 
 Capabilities: `content:read`, `network:request` (only to `api.resend.com`) and `email:send` (the site's own email).
 
 ## Data and limits
 
-- **Storage:** `subscriptions` (email, scope, status and timestamps), `notices` (one per announced entry, with send progress), `limits` (hashed-IP counters, deleted after two hours).
-- **KV:** `state:link-key`, the token-signing key. Deleting it invalidates every link in past emails.
-- **Personal data:** email addresses. `export`, `account/export` and `account/purge` cover access and erasure requests; IP addresses are never stored. A notice keeps the last address it emailed only while it's being sent.
+- **Storage:** `subscriptions` (email, scope, status and timestamps; supporter records use the scope `supporters`), `notices` (one per announced entry, with send progress), `limits` (hashed-IP counters, deleted after two hours), `messages` (one per supporter message: key, subject, title, link, expiry) and `deliveries` (one per supporter message and address, or site user, keyed by a hash under the link key). Finished deliveries and messages are deleted after 90 days.
+- **KV:** `state:link-key`, the token-signing key. Deleting it invalidates every link in past emails. `state:supporter-task`, the supporter-email task's progress and lease.
+- **Personal data:** email addresses. `export`, `account/export` and `account/purge` cover access and erasure requests; IP addresses are never stored. A notice keeps the last address it emailed only while it's being sent, and a supporter delivery keeps its address only until it's sent or skipped. Supporter addresses come from site code and stay on the server; they reach only the email provider.
 - **Throughput:** through Resend, up to 600 emails a minute per site (six batches of 100); Resend's default limit is 10 requests a second. Through the site's own email, about 10 to 20 a minute, within the email provider's own limits. A run cut off mid-send can email one reader twice; otherwise nobody gets a notice twice.
 - **Not yet:** scheduled digests, a catch-up task for entries published while sending was broken, and other email providers.
 

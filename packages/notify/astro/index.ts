@@ -143,3 +143,14 @@ export const NOTIFY_ERROR_MESSAGES: Readonly<Record<NotifyError, string>> = {
 	"send-failed": "We couldn't send the email. Please try again later.",
 	unavailable: "Subscriptions are unavailable right now. Please try again later.",
 };
+
+export {
+	DEFAULT_EARLY_PATH,
+	fillPath,
+	type OpenedEntry,
+	type PluginCaller,
+	runSupporterEmails,
+	type SupporterEmailOptions,
+	type SupporterEmailsResult,
+	sendSupporterEmails,
+} from "./supporters.js";

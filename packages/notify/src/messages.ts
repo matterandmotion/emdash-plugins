@@ -82,3 +82,36 @@ export function notificationMessage(input: {
 			`Manage or unsubscribe: ${input.manageUrl}\n`,
 	};
 }
+
+/**
+ * An email site code sends to supporters (`supporters/queue`): a short intro,
+ * the title and the link, and nothing of the entry itself. The footer says
+ * why the reader got it and links to the manage page, where they can stop
+ * these emails without touching their other subscriptions.
+ */
+export function supporterMessage(input: {
+	subject: string;
+	site: string;
+	intro: string;
+	title: string;
+	url: string;
+	manageUrl: string;
+}): Message {
+	const url = escapeHtml(input.url);
+	const manage = escapeHtml(input.manageUrl);
+	return {
+		subject: input.subject,
+		html: page(
+			`<p>${escapeHtml(input.intro)}</p>` +
+				`<p style="font-size:20px;margin:0 0 1em"><a href="${url}"><strong>${escapeHtml(input.title)}</strong></a></p>` +
+				`<p><a href="${url}">Read it now</a></p>` +
+				`<hr style="border:none;border-top:1px solid #ddd">` +
+				`<p style="${SMALL}">You're receiving this because you're a supporter of ${escapeHtml(input.site)}. ` +
+				`<a href="${manage}">Stop these emails</a>.</p>`,
+		),
+		text:
+			`${input.intro}\n\n${input.title}\n${input.url}\n\n` +
+			`You're receiving this because you're a supporter of ${input.site}.\n` +
+			`Stop these emails: ${input.manageUrl}\n`,
+	};
+}

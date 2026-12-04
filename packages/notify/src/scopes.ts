@@ -2,8 +2,13 @@
  * What a subscription follows, as a string stored with it:
  * - `all`: every announced entry;
  * - `collection:<collection>`: every entry in one collection;
- * - `series:<collection>:<series>`: one series in one collection.
+ * - `series:<collection>:<series>`: one series in one collection;
+ * - `supporters`: emails site code sends to supporters (`supporters/queue`),
+ *   such as early access. Readers can't subscribe to it; the record exists so
+ *   a supporter can stop those emails apart from the public announcements.
  */
+
+export const SUPPORTERS_SCOPE = "supporters";
 
 export type ParsedScope =
 	| { kind: "all" }
@@ -53,6 +58,7 @@ export function scopesForEntry(collection: string, series: string | null): strin
 
 /** Words for emails and manage pages. */
 export function describeScope(value: string): string {
+	if (value === SUPPORTERS_SCOPE) return "emails for supporters";
 	const scope = parseScope(value);
 	if (!scope || scope.kind === "all") return "everything new";
 	if (scope.kind === "collection") return `new entries in ${scope.collection}`;

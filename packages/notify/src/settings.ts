@@ -92,14 +92,22 @@ export async function loadSettings(settings: {
  * as SMTP), which notify uses when no Resend key is set.
  */
 export function sendingProblems(settings: NotifySettings, siteEmail = false): string[] {
-	const problems: string[] = [];
-	if (settings.resendApiKey) {
-		if (!settings.fromAddress) problems.push("Add a from address on a domain verified in Resend.");
-	} else if (!siteEmail) {
-		problems.push(
-			"Add a Resend API key, or set up the site's own email (EmDash's email settings, such as SMTP).",
-		);
-	}
+	const problems = deliveryProblems(settings, siteEmail);
 	if (settings.collections.length === 0) problems.push("Choose the collections to announce.");
 	return problems;
+}
+
+/**
+ * What's missing before any email can go out, whatever it announces: the
+ * supporter emails need only this, not the announced collections.
+ */
+export function deliveryProblems(settings: NotifySettings, siteEmail = false): string[] {
+	if (settings.resendApiKey) {
+		return settings.fromAddress ? [] : ["Add a from address on a domain verified in Resend."];
+	}
+	return siteEmail
+		? []
+		: [
+				"Add a Resend API key, or set up the site's own email (EmDash's email settings, such as SMTP).",
+			];
 }

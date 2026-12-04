@@ -23,8 +23,13 @@ import {
 	newNotice,
 	noticeId,
 } from "./notices.js";
-import { describeScope, isAllowedScope, scopesForEntry } from "./scopes.js";
-import { loadSettings, type NotifySettings, sendingProblems } from "./settings.js";
+import { describeScope, isAllowedScope, SUPPORTERS_SCOPE, scopesForEntry } from "./scopes.js";
+import {
+	deliveryProblems,
+	loadSettings,
+	type NotifySettings,
+	sendingProblems,
+} from "./settings.js";
 import {
 	activate,
 	listForEmail,
@@ -34,6 +39,17 @@ import {
 	setStatus,
 	subscribeConfirmed,
 } from "./subscriptions.js";
+import {
+	type Delivery,
+	drainSupporters,
+	pruneSupporterEmails,
+	queueSupporterMessage,
+	readMessage,
+	readRecipients,
+	type SupporterMessage,
+	suppressAddress,
+	taskRoute,
+} from "./supporters.js";
 import {
 	hashIp,
 	linkKey,
@@ -46,6 +62,9 @@ import {
 import { readDeliveryEvent, verifySvixSignature } from "./webhook.js";
 
 const DRAIN_TASK = "drain";
+/** Sends queued supporter emails, every minute (its own task, so its own call budget). */
+const SUPPORTERS_TASK = "supporters";
+const EVERY_MINUTE = "* * * * *";
 const SUBSCRIBE_LIMIT_PER_HOUR = 10;
 /**
  * Pages of readers per cron run. With Resend a page is one batch of 100 and
@@ -59,6 +78,8 @@ function stores(ctx: PluginContext) {
 		subscriptions: typedStore<Subscription>(ctx.storage.subscriptions),
 		notices: typedStore<Notice>(ctx.storage.notices),
 		limits: typedStore<LimitDoc>(ctx.storage.limits),
+		messages: typedStore<SupporterMessage>(ctx.storage.messages),
+		deliveries: typedStore<Delivery>(ctx.storage.deliveries),
 	};
 }
 
@@ -165,8 +186,7 @@ function drainDeps(ctx: PluginContext, settings: NotifySettings, mailer: Mailer)
 	};
 }
 
-async function runDrain(event: CronEvent, ctx: PluginContext) {
-	if (event.name !== DRAIN_TASK) return;
+async function runDrain(ctx: PluginContext) {
 	const settings = await loadSettings(ctx.settings);
 	const now = Date.now();
 	if (new Date(now).getUTCMinutes() % 15 === 0) await pruneExpired(stores(ctx).limits, now);
@@ -183,6 +203,79 @@ async function runDrain(event: CronEvent, ctx: PluginContext) {
 	} else if (result.state !== "idle") {
 		ctx.log.info("Notice drain", result);
 	}
+}
+
+// ── Supporter emails ───────────────────────────────────────────────────────
+
+function absoluteUrl(ctx: PluginContext, pathOrUrl: string): string {
+	return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : ctx.url(pathOrUrl);
+}
+
+async function runSupporterDrain(ctx: PluginContext) {
+	const all = stores(ctx);
+	const now = Date.now();
+	// Cheap when there's nothing to send: one query, no settings.
+	const waiting = await all.deliveries.query({ where: { status: "queued" }, limit: 1 });
+	if (waiting.items.length === 0) {
+		if (new Date(now).getUTCMinutes() === 7) await pruneSupporterEmails(all, now);
+		return;
+	}
+	const settings = await loadSettings(ctx.settings);
+	if (deliveryProblems(settings, hasSiteEmail(ctx)).length > 0) return;
+	const mailer = chooseMailer(settings, ctx);
+	if (!mailer) return;
+	const result = await drainSupporters(
+		{
+			stores: all,
+			mailer,
+			settings,
+			linkKey: () => linkKey(ctx.kv),
+			siteName: siteName(ctx),
+			pageUrl: (path, token) => pageUrl(ctx, path, token),
+			unsubscribeUrl: (token) => withToken(routeUrl(ctx, "unsubscribe"), token),
+			now: () => new Date(),
+		},
+		new TimeBudget(15_000),
+	);
+	if (result.state === "failed") {
+		ctx.log.error("Supporter emails failed and won't be retried", result);
+	} else if (result.state !== "idle") {
+		ctx.log.info("Supporter emails", result);
+	}
+}
+
+/** Makes sure the sending task exists (sites that had notify before it get it here). */
+async function ensureSupportersTask(ctx: PluginContext) {
+	if (!ctx.cron) return;
+	const tasks = await ctx.cron.list();
+	if (!tasks.some((task) => task.name === SUPPORTERS_TASK)) {
+		await ctx.cron.schedule(SUPPORTERS_TASK, { schedule: EVERY_MINUTE });
+	}
+}
+
+async function queueRoute(input: unknown, ctx: PluginContext) {
+	const body = record(input);
+	const message = readMessage(body.message);
+	if (!message) return { ok: false as const, error: "invalid-message" };
+	const read = readRecipients(body.recipients ?? []);
+	if (!read) return { ok: false as const, error: "invalid-recipients" };
+	const settings = await loadSettings(ctx.settings);
+	if (deliveryProblems(settings, hasSiteEmail(ctx)).length > 0 || !chooseMailer(settings, ctx)) {
+		return { ok: false as const, error: "not-configured" };
+	}
+	// Links in the email (the message, the manage page, one-click unsubscribe)
+	// need the site's address; without it they'd be relative and lead nowhere.
+	if (!/^https?:\/\//i.test(ctx.site.url)) return { ok: false as const, error: "no-site-url" };
+	const result = await queueSupporterMessage(stores(ctx), {
+		message,
+		recipients: read.recipients,
+		invalid: read.invalid,
+		linkKey: await linkKey(ctx.kv),
+		absoluteUrl: (pathOrUrl) => absoluteUrl(ctx, pathOrUrl),
+		now: new Date(),
+	});
+	if (result.queued > 0) await ensureSupportersTask(ctx);
+	return result;
 }
 
 // ── Public routes ──────────────────────────────────────────────────────────
@@ -268,7 +361,13 @@ async function manageRoute(input: unknown, ctx: PluginContext) {
 	} else if (action === "unsubscribe-all") {
 		await setStatus(subscriptions, all, "unsubscribed", now);
 	} else if (action === "subscribe") {
-		if (typeof body.scope !== "string" || !isAllowedScope(body.scope, settings.collections)) {
+		// Supporter emails come back only for an address that had them.
+		const supporters =
+			body.scope === SUPPORTERS_SCOPE && all.some((item) => item.data.scope === SUPPORTERS_SCOPE);
+		if (
+			typeof body.scope !== "string" ||
+			(!supporters && !isAllowedScope(body.scope, settings.collections))
+		) {
 			return { ok: false as const, error: "invalid-scope" };
 		}
 		await subscribeConfirmed(subscriptions, own.email, body.scope, now);
@@ -294,7 +393,8 @@ const plugin: SandboxedPlugin = {
 		"plugin:activate": {
 			errorPolicy: "continue",
 			handler: guardAfterHook("notify activation", async (_event, ctx: PluginContext) => {
-				await ctx.cron?.schedule(DRAIN_TASK, { schedule: "* * * * *" });
+				await ctx.cron?.schedule(DRAIN_TASK, { schedule: EVERY_MINUTE });
+				await ctx.cron?.schedule(SUPPORTERS_TASK, { schedule: EVERY_MINUTE });
 				for (const problem of sendingProblems(
 					await loadSettings(ctx.settings),
 					hasSiteEmail(ctx),
@@ -315,7 +415,10 @@ const plugin: SandboxedPlugin = {
 		cron: {
 			timeout: 20_000,
 			errorPolicy: "continue",
-			handler: guardAfterHook("notice drain", runDrain),
+			handler: guardAfterHook("notice drain", async (event: CronEvent, ctx: PluginContext) => {
+				if (event.name === DRAIN_TASK) await runDrain(ctx);
+				else if (event.name === SUPPORTERS_TASK) await runSupporterDrain(ctx);
+			}),
 		},
 	},
 
@@ -426,9 +529,11 @@ const plugin: SandboxedPlugin = {
 				for (const raw of event.emails.slice(0, 10)) {
 					const email = normalizeEmail(raw);
 					if (!email) continue;
-					changed += await setStatus(
+					// Every subscription of the address, supporter emails included.
+					changed += await suppressAddress(
 						subscriptions,
 						await listForEmail(subscriptions, email),
+						email,
 						status,
 						new Date(),
 					);
@@ -436,6 +541,33 @@ const plugin: SandboxedPlugin = {
 				ctx.log.info("Delivery event", { kind: event.kind, changed });
 				return text(200, "OK.");
 			},
+		},
+
+		// ── Supporter emails (site code only) ─────────────────────────────
+
+		/**
+		 * Hub-only: queues one message for up to 50 supporters.
+		 * `{ message: { key, title, url, subject?, intro?, expiresAt? }, recipients }`
+		 * → `{ ok, queued, skipped: { duplicate, optedOut, invalid } }`. Each
+		 * address gets a message key at most once; `recipients` are addresses or
+		 * `{ email, userId? }` (one email per user). `subject` takes `{title}`
+		 * and `{site}`.
+		 */
+		"supporters/queue": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => queueRoute(routeCtx.input, ctx),
+		},
+
+		/**
+		 * Hub-only: the site task's progress and lease. `{ action: "take",
+		 * leaseMs? }`, `{ action: "save", lease, task, release? }` or
+		 * `{ action: "read" }` (see `taskRoute`).
+		 */
+		"supporters/task": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => taskRoute(ctx.kv, record(routeCtx.input), Date.now()),
 		},
 
 		// ── Admin (administrators and site code only) ─────────────────────
@@ -453,17 +585,51 @@ const plugin: SandboxedPlugin = {
 					"bounced",
 					"complained",
 				];
-				const counts = Object.fromEntries(
-					await Promise.all(
-						statuses.map(async (status) => [status, await subscriptions.count({ status })]),
+				const supporterStatuses: SubscriptionStatus[] = [
+					"active",
+					"unsubscribed",
+					"bounced",
+					"complained",
+				];
+				const [all, supporters] = await Promise.all([
+					Promise.all(statuses.map((status) => subscriptions.count({ status }))),
+					Promise.all(
+						supporterStatuses.map((status) =>
+							subscriptions.count({ scope: SUPPORTERS_SCOPE, status }),
+						),
 					),
+				]);
+				const supporterCounts = Object.fromEntries(
+					supporterStatuses.map((status, i) => [status, supporters[i] ?? 0]),
 				);
-				const recent = await notices.query({ orderBy: { createdAt: "desc" }, limit: 10 });
+				// Public subscriptions only; supporter records are counted apart.
+				const counts = Object.fromEntries(
+					statuses.map((status, i) => [
+						status,
+						(all[i] ?? 0) - ((supporterCounts[status] as number | undefined) ?? 0),
+					]),
+				);
+				const { deliveries, messages } = stores(ctx);
+				const [recent, queued, recentMessages] = await Promise.all([
+					notices.query({ orderBy: { createdAt: "desc" }, limit: 10 }),
+					deliveries.count({ status: "queued" }),
+					messages.query({ orderBy: { createdAt: "desc" }, limit: 5 }),
+				]);
 				return {
 					problems: sendingProblems(settings, hasSiteEmail(ctx)),
 					delivery: deliveryMethod(settings, hasSiteEmail(ctx)),
 					collections: settings.collections,
 					subscriptions: counts,
+					supporterEmails: {
+						subscriptions: supporterCounts,
+						queued,
+						messages: recentMessages.items.map(({ data }) => ({
+							key: data.key,
+							title: data.title,
+							createdAt: data.createdAt,
+							expiresAt: data.expiresAt,
+						})),
+					},
 					notices: recent.items.map(({ id, data }) => ({
 						id,
 						title: data.title,
@@ -495,15 +661,26 @@ const plugin: SandboxedPlugin = {
 		},
 
 		/**
-		 * Hub-only: `{ email, userId? }` → the address's subscriptions, without
-		 * link tokens. Subscriptions are keyed by address, so `userId` is ignored.
+		 * Hub-only: `{ email, userId? }` → the address's subscriptions and the
+		 * supporter emails waiting to be sent to it, without link tokens.
+		 * Subscriptions are keyed by address, so `userId` is ignored.
 		 */
 		"account/export": {
 			permission: "plugins:manage",
 			handler: async (routeCtx, ctx) => {
 				const email = normalizeEmail(record(routeCtx.input).email);
-				if (!email) return { ok: true, data: { email: null, subscriptions: [] } };
-				const items = await listForEmail(stores(ctx).subscriptions, email);
+				if (!email) {
+					return { ok: true, data: { email: null, subscriptions: [], supporterEmails: [] } };
+				}
+				const { subscriptions, deliveries, messages } = stores(ctx);
+				const [items, waiting] = await Promise.all([
+					listForEmail(subscriptions, email),
+					deliveries.query({ where: { email }, limit: 100 }),
+				]);
+				const titles =
+					waiting.items.length > 0
+						? await messages.getMany([...new Set(waiting.items.map((item) => item.data.message))])
+						: new Map<string, SupporterMessage>();
 				return {
 					ok: true,
 					data: {
@@ -517,6 +694,12 @@ const plugin: SandboxedPlugin = {
 							confirmedAt: data.confirmedAt,
 							confirmationSentAt: data.confirmationSentAt,
 						})),
+						// Sent ones keep no address, so only waiting ones can be listed.
+						supporterEmails: waiting.items.map(({ data }) => ({
+							title: titles.get(data.message)?.title ?? null,
+							status: data.status,
+							queuedAt: data.queuedAt,
+						})),
 					},
 				};
 			},
@@ -524,18 +707,26 @@ const plugin: SandboxedPlugin = {
 
 		/**
 		 * Hub-only: `{ email, userId? }` → deletes every subscription for the
-		 * address: `{ ok: true, deleted: { subscriptions } }`. Idempotent.
+		 * address and the supporter emails waiting for it:
+		 * `{ ok: true, deleted: { subscriptions, deliveries } }`. Idempotent.
 		 */
 		"account/purge": {
 			permission: "plugins:manage",
 			handler: async (routeCtx, ctx) => {
 				const email = normalizeEmail(record(routeCtx.input).email);
-				if (!email) return { ok: true, deleted: { subscriptions: 0 } };
-				const { subscriptions } = stores(ctx);
-				const items = await listForEmail(subscriptions, email);
-				const deleted =
-					items.length > 0 ? await subscriptions.deleteMany(items.map((item) => item.id)) : 0;
-				return { ok: true, deleted: { subscriptions: deleted } };
+				if (!email) return { ok: true, deleted: { subscriptions: 0, deliveries: 0 } };
+				const { subscriptions, deliveries } = stores(ctx);
+				const [items, waiting] = await Promise.all([
+					listForEmail(subscriptions, email),
+					deliveries.query({ where: { email }, limit: 100 }),
+				]);
+				const [deleted, unsent] = await Promise.all([
+					items.length > 0 ? subscriptions.deleteMany(items.map((item) => item.id)) : 0,
+					waiting.items.length > 0
+						? deliveries.deleteMany(waiting.items.map((item) => item.id))
+						: 0,
+				]);
+				return { ok: true, deleted: { subscriptions: deleted, deliveries: unsent } };
 			},
 		},
 	},

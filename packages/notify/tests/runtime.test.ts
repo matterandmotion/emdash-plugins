@@ -375,9 +375,13 @@ describe("Resend webhooks", () => {
 			data: { to: ["a@example.com"], bounce: { type: "Permanent" } },
 		});
 		expect(response.status).toBe(200);
-		expect((await call("manage", { token })).subscriptions).toEqual([
-			{ scope: "all", label: "everything new", status: "bounced" },
-		]);
+		// Supporter emails stop too: the address gets a bounced `supporters` record.
+		expect((await call("manage", { token })).subscriptions).toEqual(
+			expect.arrayContaining([
+				{ scope: "all", label: "everything new", status: "bounced" },
+				{ scope: "supporters", label: "emails for supporters", status: "bounced" },
+			]),
+		);
 	});
 
 	it("rejects unsigned requests", async () => {
@@ -410,7 +414,7 @@ describe("admin routes", () => {
 		]);
 		expect((await admin("account/purge", { email: "A@example.com" })).body).toEqual({
 			ok: true,
-			deleted: { subscriptions: 1 },
+			deleted: { subscriptions: 1, deliveries: 0 },
 		});
 		expect((await admin("stats")).body).toMatchObject({ subscriptions: { active: 1 } });
 	});
@@ -439,20 +443,20 @@ describe("admin routes", () => {
 		// Without an address there is nothing to find.
 		expect((await admin("account/export", { userId: "user-1" })).body).toEqual({
 			ok: true,
-			data: { email: null, subscriptions: [] },
+			data: { email: null, subscriptions: [], supporterEmails: [] },
 		});
 		expect((await admin("account/purge", { userId: "user-1" })).body).toEqual({
 			ok: true,
-			deleted: { subscriptions: 0 },
+			deleted: { subscriptions: 0, deliveries: 0 },
 		});
 
 		// { userId, email } and { email } both work; a second purge deletes nothing.
 		expect(
 			(await admin("account/purge", { userId: "user-1", email: "reader@example.com" })).body,
-		).toEqual({ ok: true, deleted: { subscriptions: 2 } });
+		).toEqual({ ok: true, deleted: { subscriptions: 2, deliveries: 0 } });
 		expect((await admin("account/purge", { email: "reader@example.com" })).body).toEqual({
 			ok: true,
-			deleted: { subscriptions: 0 },
+			deleted: { subscriptions: 0, deliveries: 0 },
 		});
 		expect(
 			(

@@ -30,7 +30,13 @@
 		// One document per published entry: the notification and its send progress.
 		"notices": { "indexes": ["status", "createdAt", ["status", "createdAt"]] },
 		// Short-lived rate-limit counters for the public subscribe route.
-		"limits": { "indexes": ["expiresAt"] }
+		"limits": { "indexes": ["expiresAt"] },
+		// Messages site code sends to supporters (supporters/queue), one per
+		// message key, such as early access to one entry.
+		"messages": { "indexes": ["createdAt"] },
+		// One document per (message, address) or (message, site user), keyed by
+		// a hash: queued until sent, then kept without the address for the dedupe.
+		"deliveries": { "indexes": ["email", "finishedAt", ["status", "queuedAt"]] }
 	},
 
 	"admin": {

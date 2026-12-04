@@ -10,13 +10,19 @@
 			"default": "./dist/index.mjs"
 		},
 		"./sandbox": "./dist/plugin.mjs",
-		"./astro": "./astro/index.ts"
+		"./astro": "./astro/index.ts",
+		"./supporters": {
+			"types": "./supporters/index.d.mts",
+			"default": "./supporters/index.mjs"
+		},
+		"./supporters-plugin": "./astro/supporters-plugin.ts"
 	},
 	"files": [
 		"dist/*.mjs",
 		"dist/*.d.mts",
 		"dist/manifest.json",
 		"astro",
+		"supporters",
 		"emdash-plugin.jsonc",
 		"README.md"
 	],
