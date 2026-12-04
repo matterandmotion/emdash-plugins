@@ -510,3 +510,145 @@ describe("buffer alerts", () => {
 		expect(JSON.stringify(await host.inspect.scheduledTasks())).toContain("buffer-check");
 	});
 });
+
+describe("newly opened early access (gated/opened)", () => {
+	type Opened = {
+		ok: boolean;
+		items: Array<{ slug: string; openAt: string; tier: string | null; title: string | null }>;
+		cursor: string | null;
+		since: string;
+		until: string;
+		error?: string;
+	};
+	async function opened(body: Record<string, unknown>) {
+		return (await route("gated/opened", body)).body as Opened;
+	}
+	const iso = (time: number) => new Date(time).toISOString();
+
+	/** Moves a stored window's open time, to test the range exactly. */
+	async function setOpenAt(id: string, openAt: string) {
+		const key = `episodes:${id}`;
+		const window = await host.inspect.storage.get<Record<string, unknown>>("windows", key);
+		await host.fixtures.plugin.storage("windows", key, { ...window, openAt });
+	}
+
+	it("lists entries scheduled with early access already started, and not ones still waiting", async () => {
+		await publishSeries("alpha", { early_access_days: 3, early_access_tier: "supporter" });
+		const before = Date.now();
+		const now = await create("episodes", { title: "Open now", series: "alpha" }, "open-now");
+		const waiting = await create("episodes", { title: "Waiting", series: "alpha" }, "waiting");
+		// Early access started a day ago (3 days before a release in 2 days).
+		await schedule(now.id, new Date(Date.now() + 2 * DAY));
+		await schedule(waiting.id, new Date(Date.now() + 10 * DAY));
+
+		const result = await opened({ since: iso(before - 1000), until: iso(Date.now()) });
+		expect(result.ok).toBe(true);
+		expect(result.items).toEqual([
+			expect.objectContaining({ slug: "open-now", title: "Open now", tier: "supporter" }),
+		]);
+		// Opened when it was scheduled, not a day ago when its early access began.
+		expect(Date.parse(result.items[0]?.openAt ?? "")).toBeGreaterThanOrEqual(before);
+		expect(result.items[0]).not.toHaveProperty("data");
+		expect(result.cursor).toBeNull();
+	});
+
+	it("keeps an open entry's open time when it is edited", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const episode = await create("episodes", { title: "Draft title", series: "alpha" }, "edited");
+		await schedule(episode.id, new Date(Date.now() + DAY));
+		const key = `episodes:${episode.id}`;
+		const first = await host.inspect.storage.get<{ openAt: string }>("windows", key);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		await edit(episode.id, { title: "Final title", series: "alpha" });
+		const second = await host.inspect.storage.get<{ openAt: string; title: string }>(
+			"windows",
+			key,
+		);
+		expect(second?.openAt).toBe(first?.openAt);
+		expect(second?.title).toBe("Final title");
+	});
+
+	it("reads (since, until] in open-time order, a page at a time", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const base = Date.now() - 60 * 60_000;
+		const ids: string[] = [];
+		for (const n of [1, 2, 3]) {
+			const item = await create("episodes", { title: `Part ${n}`, series: "alpha" }, `part-${n}`);
+			await schedule(item.id, new Date(Date.now() + DAY));
+			ids.push(item.id);
+		}
+		for (const [i, id] of ids.entries()) await setOpenAt(id, iso(base + (i + 1) * 60_000));
+		const t = (minutes: number) => iso(base + minutes * 60_000);
+
+		// `since` is exclusive and `until` inclusive.
+		const all = await opened({ since: t(1), until: t(3) });
+		expect(all.items.map((item) => item.slug)).toEqual(["part-2", "part-3"]);
+
+		const first = await opened({ since: t(0), until: t(3), limit: 2 });
+		expect(first.items.map((item) => item.slug)).toEqual(["part-1", "part-2"]);
+		expect(first.cursor).toEqual(expect.any(String));
+		const second = await opened({ since: t(0), until: t(3), limit: 2, cursor: first.cursor });
+		expect(second.items.map((item) => item.slug)).toEqual(["part-3"]);
+		expect(second.cursor).toBeNull();
+
+		expect(await opened({ since: t(3), until: t(9) })).toMatchObject({ ok: true, items: [] });
+	});
+
+	it("reads up to a minute ago by default, and never past now", async () => {
+		const result = await opened({ since: iso(Date.now() - DAY) });
+		expect(Date.now() - Date.parse(result.until)).toBeGreaterThanOrEqual(59_000);
+		const future = await opened({ since: iso(Date.now() - DAY), until: iso(Date.now() + DAY) });
+		expect(Date.parse(future.until)).toBeLessThanOrEqual(Date.now());
+	});
+
+	it("leaves out entries released or trashed since, even if their window is stale", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const before = Date.now();
+		const released = await create("episodes", { title: "Released", series: "alpha" }, "released");
+		const trashed = await create("episodes", { title: "Trashed", series: "alpha" }, "trashed");
+		await schedule(released.id, new Date(Date.now() + DAY));
+		await schedule(trashed.id, new Date(Date.now() + DAY));
+		const stale = await host.inspect.storage.get<Record<string, unknown>>(
+			"windows",
+			`episodes:${released.id}`,
+		);
+
+		unwrap(await host.actions.content.publish("episodes", released.id));
+		await host.actions.content.trash("episodes", trashed.id);
+		await host.waitForDeferredTasks();
+		// As if the publish hook had failed: the stored window still says early.
+		await host.fixtures.plugin.storage("windows", `episodes:${released.id}`, stale);
+
+		const result = await opened({ since: iso(before - 1000), until: iso(Date.now()) });
+		expect(result.items).toEqual([]);
+	});
+
+	it("refuses a missing or malformed range or cursor", async () => {
+		expect(await opened({})).toEqual({ ok: false, error: "invalid-since" });
+		expect(await opened({ since: "yesterday" })).toEqual({ ok: false, error: "invalid-since" });
+		expect(await opened({ since: iso(0), until: "soon" })).toEqual({
+			ok: false,
+			error: "invalid-until",
+		});
+		expect(await opened({ since: iso(0), cursor: "not-a-cursor" })).toEqual({
+			ok: false,
+			error: "invalid-cursor",
+		});
+	});
+
+	it("is hub-only", async () => {
+		const reader = await host.actions.routes.request("gated/opened", {
+			method: "POST",
+			body: { since: iso(0) },
+			headers: { "X-EmDash-Request": "1" },
+			user: {
+				id: "reader",
+				email: "reader@example.com",
+				name: null,
+				role: 10,
+				createdAt: new Date(0).toISOString(),
+			},
+		});
+		expect(reader.status).toBe(403);
+	});
+});

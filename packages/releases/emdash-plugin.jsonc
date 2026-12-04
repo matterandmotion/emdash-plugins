@@ -37,7 +37,9 @@
 				"series",
 				"earlyAccessAt",
 				["collection", "slug"],
-				["kind", "earlyAccessAt"]
+				["kind", "earlyAccessAt"],
+				// gated/opened: early windows by the time readers could first open them.
+				["kind", "openAt"]
 			]
 		},
 		// Release times held for a while by a bulk upload, keyed

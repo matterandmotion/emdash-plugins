@@ -270,6 +270,7 @@ async function closeWindow(collection: string, id: string | null, ctx: PluginCon
 		earlyAccessAt: null,
 		releaseAt: null,
 		tier: null,
+		openAt: null,
 		updatedAt: new Date().toISOString(),
 	});
 }
@@ -426,6 +427,110 @@ async function gatedList(input: Record<string, unknown>, ctx: PluginContext) {
 		.slice(0, limit)
 		.map(summarize);
 	return { items };
+}
+
+// ── Newly opened ───────────────────────────────────────────────────────────
+
+/** Most entries one `gated/opened` call returns: each costs a bridge call to re-check its row. */
+const MAX_OPENED = 20;
+/**
+ * How far behind the current time `gated/opened` reads by default. A window
+ * is stored a moment after its open time is decided, so a call reading right
+ * up to now could miss one being written; the next call's range starts where
+ * this one ended.
+ */
+const OPENED_LAG_MS = 60_000;
+
+/** An early-access entry that opened to supporters, without its content. */
+export interface OpenedEntry {
+	collection: string;
+	id: string;
+	slug: string | null;
+	series: string | null;
+	title: string | null;
+	tier: string | null;
+	earlyAccessAt: string;
+	releaseAt: string | null;
+	/** When readers could first open it. */
+	openAt: string;
+}
+
+export type OpenedResult =
+	| { ok: true; items: OpenedEntry[]; cursor: string | null; since: string; until: string }
+	| { ok: false; error: "invalid-since" | "invalid-until" | "invalid-cursor" };
+
+function isoTime(value: unknown): string | null {
+	if (typeof value !== "string" || value.length > 40) return null;
+	const time = Date.parse(value);
+	return Number.isNaN(time) ? null : new Date(time).toISOString();
+}
+
+/**
+ * Early-access entries that opened in `(since, until]`, oldest first, for site
+ * code that tells supporters about them. `until` defaults to a minute ago and
+ * can't be later than now. Each entry's row is re-checked, so one that was
+ * released, unscheduled or trashed since is left out (it still counts towards
+ * the page, so keep paging while `cursor` isn't null).
+ */
+async function openedEntries(
+	input: Record<string, unknown>,
+	ctx: PluginContext,
+): Promise<OpenedResult> {
+	const since = isoTime(input.since);
+	if (!since) return { ok: false, error: "invalid-since" };
+	const now = Date.now();
+	let until = new Date(now - OPENED_LAG_MS).toISOString();
+	if (input.until !== undefined && input.until !== null) {
+		const asked = isoTime(input.until);
+		if (!asked) return { ok: false, error: "invalid-until" };
+		until = Date.parse(asked) > now ? new Date(now).toISOString() : asked;
+	}
+	const limit = Math.min(
+		Math.max(Number.isInteger(input.limit) ? Number(input.limit) : 10, 1),
+		MAX_OPENED,
+	);
+	const cursor = text(input.cursor, 500);
+	if (Date.parse(until) <= Date.parse(since)) {
+		return { ok: true, items: [], cursor: null, since, until };
+	}
+
+	let page: Awaited<ReturnType<TypedStore<Window>["query"]>>;
+	try {
+		page = await windowsStore(ctx).query({
+			where: { kind: "early", openAt: { gt: since, lte: until } },
+			orderBy: { openAt: "asc" },
+			limit,
+			...(cursor ? { cursor } : {}),
+		});
+	} catch {
+		// A cursor from another query, or a malformed one.
+		return { ok: false, error: "invalid-cursor" };
+	}
+	const items: OpenedEntry[] = [];
+	for (const { data: window } of page.items) {
+		if (!window.earlyAccessAt || !window.openAt) continue;
+		// The live row: a window whose hooks didn't run (released, trashed) is skipped.
+		const item = await ctx.content?.get(window.collection, window.id).catch(() => null);
+		if (item?.status !== "scheduled") continue;
+		items.push({
+			collection: window.collection,
+			id: window.id,
+			slug: item.slug ?? window.slug,
+			series: window.series,
+			title: window.title,
+			tier: window.tier,
+			earlyAccessAt: window.earlyAccessAt,
+			releaseAt: item.scheduledAt ?? window.releaseAt,
+			openAt: window.openAt,
+		});
+	}
+	return {
+		ok: true,
+		items,
+		cursor: page.hasMore ? (page.cursor ?? null) : null,
+		since,
+		until,
+	};
 }
 
 // ── Rebuild ────────────────────────────────────────────────────────────────
@@ -845,6 +950,18 @@ const plugin: SandboxedPlugin = {
 		"gated/list": {
 			permission: "plugins:manage",
 			handler: (routeCtx, ctx) => gatedList(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+		},
+
+		/**
+		 * Hub-only: early-access entries that opened in `(since, until]`, oldest
+		 * first, without content: `{ since, until?, cursor?, limit? }` →
+		 * `{ ok, items, cursor, since, until }`. For site code that emails
+		 * supporters (see `OpenedResult`).
+		 */
+		"gated/opened": {
+			permission: "plugins:manage",
+			handler: (routeCtx, ctx) =>
+				openedEntries(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
 		},
 
 		/** Admin: setup problems and what is in early access or members-only. */

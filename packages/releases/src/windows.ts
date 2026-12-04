@@ -44,6 +44,13 @@ export interface Window {
 	tier: string | null;
 	/** The `early_access_at` value this plugin wrote, so a reschedule can recompute it. */
 	computed: string | null;
+	/**
+	 * When readers could first open it (early access only): its
+	 * `earlyAccessAt`, or the time the window was stored if that was later (an
+	 * entry scheduled with its early access already started). `gated/opened`
+	 * lists windows by this time, so neither kind is missed.
+	 */
+	openAt?: string | null;
 	updatedAt: string;
 }
 
@@ -71,6 +78,22 @@ export interface WindowDecision {
 }
 
 const DAY_MS = 86_400_000;
+
+function later(a: string, b: string): string {
+	return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/**
+ * When an early window opened, or opens. An unchanged window keeps the time it
+ * had, so editing an open entry doesn't open it again. Windows stored before
+ * `openAt` existed use the time they were last stored.
+ */
+export function openTime(earlyAccessAt: string, previous: Window | null, now: Date): string {
+	if (previous?.kind === "early" && previous.earlyAccessAt === earlyAccessAt) {
+		return previous.openAt ?? later(earlyAccessAt, previous.updatedAt);
+	}
+	return later(earlyAccessAt, now.toISOString());
+}
 
 function titleOf(data: Record<string, unknown>): string | null {
 	const title = data.title;
@@ -113,7 +136,15 @@ export function decideWindow(
 		const window: Window | null =
 			computed === null
 				? null
-				: { ...base, kind: "none", earlyAccessAt: null, releaseAt: null, tier: null, computed };
+				: {
+						...base,
+						kind: "none",
+						earlyAccessAt: null,
+						releaseAt: null,
+						tier: null,
+						computed,
+						openAt: null,
+					};
 		return write === undefined ? { window } : { window, write };
 	};
 
@@ -126,6 +157,7 @@ export function decideWindow(
 				earlyAccessAt: null,
 				releaseAt: null,
 				computed: ownsCurrent ? current : null,
+				openAt: null,
 			},
 		};
 	}
@@ -149,7 +181,14 @@ export function decideWindow(
 	if (!earlyAccessAt || Date.parse(earlyAccessAt) >= Date.parse(releaseAt)) {
 		return none(computed, write);
 	}
-	const window: Window = { ...base, kind: "early", earlyAccessAt, releaseAt, computed };
+	const window: Window = {
+		...base,
+		kind: "early",
+		earlyAccessAt,
+		releaseAt,
+		computed,
+		openAt: openTime(earlyAccessAt, previous, options.now),
+	};
 	return write === undefined ? { window } : { window, write };
 }
 

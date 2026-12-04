@@ -109,6 +109,12 @@ if (result.state === "not-found" || result.state === "released") return Astro.re
 
 A page that varies by reader must not have a route cache rule: once an anonymous copy is cached, signed-in requests get that copy.
 
+## Emailing supporters
+
+Plugins can't call each other, so telling supporters that an entry has opened to them is site code: `sendSupporterEmails()` from `@matterandmotion/emdash-notify/astro` (or its `supporterEmails()` plugin) reads the hub-only `gated/opened` route, lists the supporters of each entry's tier through `emdash-payments`, and queues one email per entry through `emdash-notify`. See the notify README.
+
+`gated/opened` `{ since, until?, cursor?, limit? }` lists early-access entries that opened in `(since, until]`, oldest first, up to 20 a page: `{ ok, items, cursor, since, until }`, each item with `collection`, `id`, `slug`, `series`, `title`, `tier`, `earlyAccessAt`, `releaseAt` and `openAt`, and no content. An entry "opens" at its `earlyAccessAt`, or when it was scheduled if its early access had already started by then (an entry scheduled for tomorrow with three days of early access), so neither kind is missed. `until` defaults to a minute ago, so a window being saved while the route reads isn't skipped; it can't be later than now. Each entry's row is checked again, so one that was released, unscheduled or trashed since is left out.
+
 ## Settings
 
 | Setting | Default | Notes |
@@ -127,6 +133,7 @@ A page that varies by reader must not have a route cache rule: once an anonymous
 |---|---|---|
 | `POST gated/entry` | Hub-only | `{ collection, slug }` or `{ collection, id }`: the entry's state, and its latest fields once open. |
 | `POST gated/list` | Hub-only | What readers with access can open now. |
+| `POST gated/opened` | Hub-only | `{ since, until?, cursor?, limit? }`: early-access entries that opened in `(since, until]`, without content, for emailing supporters. Errors: `invalid-since`, `invalid-until`, `invalid-cursor`. |
 | `GET status?series=` | Public | Schedule, hiatus and next release time. Cached for a minute. |
 | `POST slots/reserve` | Administrators | `{ collection, series, count?, after?, minutes? }`: holds up to 12 free release times. Returns `{ ok, slots, token, expiresAt }`, or `{ ok: false, error }` with `no-schedule`, `invalid-schedule`, `hiatus` or `not-managed`. |
 | `POST slots/release` | Administrators | `{ token }`: lets go of a hold's unused slots. |
@@ -152,6 +159,7 @@ Hub-only routes need `plugins:manage`, which readers never have; site code calls
 - Counting scheduled entries reads up to 500 per run; on a larger queue the counts stop there.
 - Capabilities: `content:read`, `content:revisions:read`, `content:write` (to set `early_access_at`), `schema:read` and `email:send` (alerts).
 - Members-only drafts that existed before the plugin was installed are picked up the next time they are saved.
+- Early windows stored before `openAt` existed get it the next time the entry is saved, or from `rebuild`; until then `gated/opened` doesn't list them.
 
 ## License
 

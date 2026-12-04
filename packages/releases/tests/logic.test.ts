@@ -5,7 +5,7 @@ import { onHiatus, readDays, readTimestamp, selectCollections } from "../src/fie
 import { describeSchedule, nextSlots, parseSchedule, zonedTime } from "../src/schedule.js";
 import { seriesReleaseFrom } from "../src/series-cache.js";
 import { DEFAULT_SETTINGS, parseSettings, parseTier } from "../src/settings.js";
-import { decideWindow, type EntryState, isOpen, type Window } from "../src/windows.js";
+import { decideWindow, type EntryState, isOpen, openTime, type Window } from "../src/windows.js";
 
 const DAY = 86_400_000;
 const NOW = new Date("2027-01-10T12:00:00.000Z");
@@ -333,5 +333,41 @@ describe("hiatus and buffers", () => {
 				{ key: "alertEmail", value: "not an email" },
 			]),
 		).toMatchObject({ timeZone: "UTC", bufferThreshold: 2, alertEmail: null });
+	});
+});
+
+describe("openTime", () => {
+	const now = new Date("2030-06-10T12:00:00.000Z");
+	const early = (fields: Partial<Window>): Window => ({
+		kind: "early",
+		collection: "episodes",
+		id: "e1",
+		slug: "e1",
+		series: null,
+		title: null,
+		earlyAccessAt: "2030-06-01T00:00:00.000Z",
+		releaseAt: "2030-06-20T00:00:00.000Z",
+		tier: null,
+		computed: null,
+		updatedAt: "2030-06-05T00:00:00.000Z",
+		...fields,
+	});
+
+	it("is the early-access time, or now when that has already passed", () => {
+		expect(openTime("2030-06-15T00:00:00.000Z", null, now)).toBe("2030-06-15T00:00:00.000Z");
+		expect(openTime("2030-06-01T00:00:00.000Z", null, now)).toBe(now.toISOString());
+	});
+
+	it("keeps the stored time while the early-access time is unchanged", () => {
+		const previous = early({ openAt: "2030-06-05T00:00:00.000Z" });
+		expect(openTime("2030-06-01T00:00:00.000Z", previous, now)).toBe("2030-06-05T00:00:00.000Z");
+		// A new early-access time opens it again.
+		expect(openTime("2030-06-02T00:00:00.000Z", previous, now)).toBe(now.toISOString());
+	});
+
+	it("uses the last store time for windows saved before open times existed", () => {
+		expect(openTime("2030-06-01T00:00:00.000Z", early({}), now)).toBe("2030-06-05T00:00:00.000Z");
+		const notYet = early({ earlyAccessAt: "2030-06-15T00:00:00.000Z" });
+		expect(openTime("2030-06-15T00:00:00.000Z", notYet, now)).toBe("2030-06-15T00:00:00.000Z");
 	});
 });
