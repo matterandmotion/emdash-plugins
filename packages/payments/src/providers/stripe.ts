@@ -11,7 +11,10 @@ import {
 	toHex,
 	utf8,
 } from "@matterandmotion/emdash-plugin-toolkit";
+import { RENEWAL_LEEWAY_MS } from "../access.js";
 import type { GrantStatus } from "../ledger.js";
+
+export { RENEWAL_LEEWAY_MS };
 
 export const STRIPE_API = "https://api.stripe.com/v1";
 /** Subscription billing periods live on subscription items from this version on. */
@@ -19,8 +22,6 @@ export const STRIPE_VERSION = "2025-03-31.basil";
 /** Stripe's own default tolerance for signature timestamps. */
 const TOLERANCE_SECONDS = 5 * 60;
 const DAY = 86_400_000;
-/** Extra access after a paid period, so a late renewal webhook never cuts a supporter off. */
-export const RENEWAL_LEEWAY_MS = 2 * DAY;
 
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,200}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,200}$/;

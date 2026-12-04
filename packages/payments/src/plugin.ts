@@ -1,15 +1,26 @@
-import {
-	guardAfterHook,
-	type LimitDoc,
-	pruneExpired,
-	typedStore,
-	withinLimit,
-} from "@matterandmotion/emdash-plugin-toolkit";
+import { guardAfterHook, pruneExpired, withinLimit } from "@matterandmotion/emdash-plugin-toolkit";
 import type { CronEvent, PluginContext, SandboxedPlugin } from "emdash/plugin";
-import { pluginResponse } from "emdash/plugin";
 import { decideAccess, heldTiers, isActive, tiersOf } from "./access.js";
 import {
-	type Customer,
+	absoluteUrl,
+	allTiers,
+	errorMessage,
+	isRecord,
+	type ReaderLedger,
+	readerFrom,
+	readerLedger,
+	stores,
+	text,
+} from "./context.js";
+import {
+	accountEmails,
+	confirmLink,
+	listEmails,
+	pruneLinkRequests,
+	requestLink,
+	unlinkEmail,
+} from "./emails.js";
+import {
 	customerChanges,
 	customerKey,
 	type EventRecord,
@@ -24,6 +35,17 @@ import {
 	writeGrant,
 } from "./ledger.js";
 import {
+	listCampaigns,
+	patreonWebhook,
+	RECONCILE_NEXT_TASK,
+	RECONCILE_SCHEDULE,
+	RECONCILE_TASK,
+	readReconcileState,
+	runReconcile,
+	startReconcile,
+} from "./patreon-sync.js";
+import { PATREON_WEBHOOK_EVENTS } from "./providers/patreon.js";
+import {
 	isCustomerId,
 	isSubscriptionId,
 	readStripeEvent,
@@ -35,15 +57,14 @@ import {
 	subscriptionAccess,
 	verifyStripeSignature,
 } from "./providers/stripe.js";
-import { loadSettings, type PaymentsSettings, settingsProblems, stripeMode } from "./settings.js";
 import {
-	parseTierInput,
-	parseTierSlug,
-	sortTiers,
-	stripePrices,
-	type Tier,
-	tierProblems,
-} from "./tiers.js";
+	loadSettings,
+	type PaymentsSettings,
+	patreonReady,
+	settingsProblems,
+	stripeMode,
+} from "./settings.js";
+import { parseTierInput, parseTierSlug, stripePrices, type Tier, tierProblems } from "./tiers.js";
 
 /** The hourly housekeeping task. */
 const SWEEP_TASK = "sweep";
@@ -53,9 +74,6 @@ const EVENT_RETENTION_MS = 90 * 86_400_000;
 const SWEEP_GRANTS = 15;
 /** Stripe calls (checkouts, portal sessions) one reader may start per hour. */
 const STRIPE_CALLS_PER_HOUR = 20;
-/** Customers and grants read for one reader. */
-const MAX_CUSTOMERS = 50;
-const MAX_GRANTS = 100;
 
 /** Events to send to the webhook endpoint (shown in the overview and README). */
 export const STRIPE_WEBHOOK_EVENTS = [
@@ -70,101 +88,19 @@ export const STRIPE_WEBHOOK_EVENTS = [
 	"customer.updated",
 ];
 
-function stores(ctx: PluginContext) {
-	return {
-		events: typedStore<EventRecord>(ctx.storage.events),
-		customers: typedStore<Customer>(ctx.storage.customers),
-		grants: typedStore<Grant>(ctx.storage.grants),
-		tiers: typedStore<Tier>(ctx.storage.tiers),
-		limits: typedStore<LimitDoc>(ctx.storage.limits),
-	};
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function text(status: number, body: string) {
-	return pluginResponse({
-		status,
-		headers: { "content-type": "text/plain; charset=utf-8" },
-		body: { kind: "text", value: body },
-	});
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-function absoluteUrl(ctx: PluginContext, pathOrUrl: string): string {
-	return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : ctx.url(pathOrUrl);
-}
-
 function stripe(ctx: PluginContext, settings: PaymentsSettings): StripeClient | null {
 	if (!settings.stripeSecretKey || !ctx.http) return null;
 	return stripeClient(ctx.http, settings.stripeSecretKey);
 }
 
-async function allTiers(ctx: PluginContext): Promise<Tier[]> {
-	const { items } = await stores(ctx).tiers.query({ limit: 100 });
-	return sortTiers(items.map((item) => ({ ...item.data, slug: item.id })));
-}
-
 // ---------------------------------------------------------------------------
 // A reader's ledger
-
-interface ReaderLedger {
-	customers: Array<{ id: string; data: Customer }>;
-	grants: Grant[];
-}
-
-/**
- * A reader's customers and grants: customers linked to their user ID, and
- * customers with their (proven) email that aren't linked to another user.
- */
-async function readerLedger(
-	ctx: PluginContext,
-	reader: { userId: string | null; email: string | null },
-): Promise<ReaderLedger> {
-	const { customers, grants } = stores(ctx);
-	const [byUser, byEmail] = await Promise.all([
-		reader.userId
-			? customers.query({ where: { userId: reader.userId }, limit: MAX_CUSTOMERS })
-			: null,
-		reader.email ? customers.query({ where: { email: reader.email }, limit: MAX_CUSTOMERS }) : null,
-	]);
-	const found = new Map<string, Customer>();
-	for (const item of byUser?.items ?? []) found.set(item.id, item.data);
-	for (const item of byEmail?.items ?? []) {
-		if (item.data.userId === null || item.data.userId === reader.userId) {
-			found.set(item.id, item.data);
-		}
-	}
-	const ids = [...found.keys()];
-	const granted =
-		ids.length > 0
-			? await grants.query({ where: { customer: { in: ids } }, limit: MAX_GRANTS })
-			: { items: [] };
-	return {
-		customers: [...found].map(([id, data]) => ({ id, data })),
-		grants: granted.items.map((item) => item.data),
-	};
-}
 
 /** The reader's Stripe customer ID: the one linked to them, else one with their email. */
 function stripeCustomerOf(ledger: ReaderLedger, userId: string | null): string | null {
 	const stripeCustomers = ledger.customers.filter((c) => c.data.provider === "stripe");
 	const linked = stripeCustomers.find((c) => userId !== null && c.data.userId === userId);
 	return (linked ?? stripeCustomers[0])?.data.providerId ?? null;
-}
-
-function readerFrom(input: Record<string, unknown>): {
-	userId: string | null;
-	email: string | null;
-} {
-	const userId =
-		typeof input.userId === "string" && input.userId.trim() !== "" ? input.userId.trim() : null;
-	return { userId, email: normalizeEmail(input.email) };
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +336,9 @@ async function openPortal(user: RouteUser, ctx: PluginContext) {
 	return { ok: true, url: session.data.url };
 }
 
+/** Provider statuses of memberships that renew by themselves. */
+const RENEWING_STATUSES = new Set(["active", "trialing", "active_patron"]);
+
 /** A grant as the reader sees it. */
 function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 	const active = isActive(grant, now);
@@ -414,7 +353,8 @@ function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 		renews:
 			active &&
 			!grant.cancelAtPeriodEnd &&
-			(grant.providerStatus === "active" || grant.providerStatus === "trialing"),
+			RENEWING_STATUSES.has(grant.providerStatus) &&
+			grant.periodEnd !== null,
 	};
 }
 
@@ -457,8 +397,9 @@ async function checkAccess(input: Record<string, unknown>, ctx: PluginContext) {
 
 /**
  * Account deletion: cancels the reader's live Stripe subscriptions, then
- * deletes their customers and grants. Nothing is deleted if a cancellation
- * fails, so the caller can retry.
+ * deletes their customers, grants and linked emails. Nothing is deleted if a
+ * cancellation fails, so the caller can retry. Patreon pledges aren't
+ * touched: patrons manage them on Patreon.
  */
 async function purgeAccount(input: Record<string, unknown>, ctx: PluginContext) {
 	const reader = readerFrom(input);
@@ -484,12 +425,70 @@ async function purgeAccount(input: Record<string, unknown>, ctx: PluginContext) 
 			cancelled++;
 		}
 	}
-	const { customers, grants } = stores(ctx);
+	const { customers, grants, linkedEmails } = stores(ctx);
+	const emails = await accountEmails(ctx, reader.userId);
 	const grantIds = ledger.grants.map((grant) => grantKey(grant.provider, grant.sourceId));
 	const deletedGrants = grantIds.length > 0 ? await grants.deleteMany(grantIds) : 0;
 	const customerIds = ledger.customers.map((customer) => customer.id);
 	const deletedCustomers = customerIds.length > 0 ? await customers.deleteMany(customerIds) : 0;
-	return { ok: true, cancelled, deleted: { customers: deletedCustomers, grants: deletedGrants } };
+	const emailIds = [...new Set([...emails.confirmed, ...emails.pending].map((item) => item.id))];
+	const deletedEmails = emailIds.length > 0 ? await linkedEmails.deleteMany(emailIds) : 0;
+	return {
+		ok: true,
+		cancelled,
+		deleted: { customers: deletedCustomers, grants: deletedGrants, linked_emails: deletedEmails },
+	};
+}
+
+/**
+ * Account export: what the plugin holds about the reader (customers, grants
+ * and linked emails), without provider secrets or link tokens.
+ */
+async function exportAccount(input: Record<string, unknown>, ctx: PluginContext) {
+	const reader = readerFrom(input);
+	if (!reader.userId) return { ok: false, error: "no-user" };
+	const [ledger, emails] = await Promise.all([
+		readerLedger(ctx, reader),
+		accountEmails(ctx, reader.userId),
+	]);
+	return {
+		ok: true,
+		data: {
+			customers: ledger.customers.map(({ data }) => ({
+				provider: data.provider,
+				customerId: data.providerId,
+				email: data.email,
+				linkedToAccount: data.userId === reader.userId,
+				createdAt: data.createdAt,
+				updatedAt: data.updatedAt,
+			})),
+			memberships: ledger.grants.map((grant) => ({
+				provider: grant.provider,
+				id: grant.sourceId,
+				refs: grant.refs,
+				status: grant.status,
+				providerStatus: grant.providerStatus,
+				validUntil: grant.validUntil,
+				periodEnd: grant.periodEnd,
+				createdAt: grant.createdAt,
+				updatedAt: grant.updatedAt,
+			})),
+			linkedEmails: [
+				...emails.confirmed.map(({ data }) => ({
+					email: data.email,
+					status: data.status,
+					requestedAt: data.requestedAt,
+					confirmedAt: data.confirmedAt,
+				})),
+				...emails.pending.map(({ data }) => ({
+					email: data.email,
+					status: data.status,
+					requestedAt: data.requestedAt,
+					confirmedAt: data.confirmedAt,
+				})),
+			],
+		},
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -556,24 +555,36 @@ async function overview(ctx: PluginContext) {
 	const settings = await loadSettings({ list: async () => entries });
 	const { events, customers, grants } = stores(ctx);
 	const now = new Date();
-	const [tiers, recent, pending, customerCount, activeCount] = await Promise.all([
+	const [tiers, recent, pending, customerCount, activeCount, reconcile] = await Promise.all([
 		allTiers(ctx),
 		events.query({ orderBy: { receivedAt: "desc" }, limit: 10 }),
 		events.query({ where: { state: "received" }, orderBy: { receivedAt: "desc" }, limit: 20 }),
 		customers.count(),
 		grants.count({ status: "active", validUntil: { gt: now.toISOString() } }),
+		readReconcileState(ctx),
 	]);
 	const failing = pending.items.filter((item) => item.data.lastError);
 	const problems = [...settingsProblems(entries), ...tierProblems(tiers)];
 	if (failing.length > 0) {
 		problems.push(
-			`${failing.length} webhook ${failing.length === 1 ? "event hasn't" : "events haven't"} applied yet; Stripe retries them. Latest error: ${failing[0]?.data.lastError}`,
+			`${failing.length} webhook ${failing.length === 1 ? "event hasn't" : "events haven't"} applied yet; the provider retries them. Latest error: ${failing[0]?.data.lastError}`,
 		);
 	}
+	if (patreonReady(settings) && reconcile.lastRun?.error) {
+		problems.push(`The nightly Patreon check stopped: ${reconcile.lastRun.error}`);
+	}
+	const route = (path: string) => ctx.url(`/_emdash/api/plugins/${ctx.plugin.id}/${path}`);
 	return {
 		mode: stripeMode(settings.stripeSecretKey),
-		webhookUrl: ctx.url(`/_emdash/api/plugins/${ctx.plugin.id}/webhooks/stripe`),
+		webhookUrl: route("webhooks/stripe"),
 		webhookEvents: STRIPE_WEBHOOK_EVENTS,
+		patreon: {
+			configured: patreonReady(settings),
+			campaignId: settings.patreonCampaignId,
+			webhookUrl: route("webhooks/patreon"),
+			webhookEvents: PATREON_WEBHOOK_EVENTS,
+			reconcile,
+		},
 		problems,
 		counts: { tiers: tiers.length, customers: customerCount, activeMemberships: activeCount },
 		tiers,
@@ -603,6 +614,7 @@ async function sweep(ctx: PluginContext) {
 	const old = await events.query({ where: { receivedAt: { lt: cutoff } }, limit: 100 });
 	if (old.items.length > 0) await events.deleteMany(old.items.map((item) => item.id));
 	await pruneExpired(limits, now.getTime());
+	await pruneLinkRequests(ctx, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -618,14 +630,17 @@ const plugin: SandboxedPlugin = {
 			handler: guardAfterHook("payments activation", async (_event, ctx: PluginContext) => {
 				for (const problem of settingsProblems(await ctx.settings.list())) ctx.log.warn(problem);
 				await ctx.cron?.schedule(SWEEP_TASK, { schedule: "20 * * * *" });
+				await ctx.cron?.schedule(RECONCILE_TASK, { schedule: RECONCILE_SCHEDULE });
 			}),
 		},
 
 		cron: {
 			timeout: 15_000,
 			errorPolicy: "continue",
-			handler: guardAfterHook("payments sweep", async (event: CronEvent, ctx: PluginContext) => {
+			handler: guardAfterHook("payments cron", async (event: CronEvent, ctx: PluginContext) => {
 				if (event.name === SWEEP_TASK) await sweep(ctx);
+				else if (event.name === RECONCILE_TASK) await runReconcile(ctx, "nightly");
+				else if (event.name === RECONCILE_NEXT_TASK) await runReconcile(ctx, "continue");
 			}),
 		},
 	},
@@ -639,6 +654,23 @@ const plugin: SandboxedPlugin = {
 			response: "raw",
 			handler: (routeCtx, ctx) =>
 				stripeWebhook(routeCtx.input, routeCtx.request.headers["stripe-signature"], ctx),
+		},
+
+		/** Patreon webhook endpoint (signed; raw body). */
+		"webhooks/patreon": {
+			public: true,
+			methods: ["POST"],
+			request: { body: "bytes", headers: ["x-patreon-signature", "x-patreon-event"] },
+			response: "raw",
+			handler: (routeCtx, ctx) =>
+				patreonWebhook(
+					routeCtx.input,
+					{
+						signature: routeCtx.request.headers["x-patreon-signature"],
+						event: routeCtx.request.headers["x-patreon-event"],
+					},
+					ctx,
+				),
 		},
 
 		/** Signed-in readers: starts a Stripe Checkout for `{ tier, price? }`; returns `{ url }`. */
@@ -672,11 +704,49 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => checkAccess(inputOf(routeCtx), ctx),
 		},
 
-		/** Hub-only: account deletion. Cancels live subscriptions, then deletes the reader's records. */
+		/** Signed-in readers: `{ email }` emails a link that adds the address to their account. */
+		"emails/link": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => requestLink(inputOf(routeCtx), routeCtx.user, ctx),
+		},
+
+		/** Signed-in readers: `{ token }` from the link confirms the address. */
+		"emails/confirm": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => confirmLink(inputOf(routeCtx), routeCtx.user, ctx),
+		},
+
+		/** Signed-in readers: `{ email }` removes a linked address or cancels a request. */
+		"emails/unlink": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => unlinkEmail(inputOf(routeCtx), routeCtx.user, ctx),
+		},
+
+		/** Signed-in readers: their linked addresses and open requests. */
+		"emails/list": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => listEmails(routeCtx.user, ctx),
+		},
+
+		/**
+		 * Hub-only: account deletion. Cancels live Stripe subscriptions, then
+		 * deletes the reader's customers, grants and linked emails.
+		 */
 		"account/purge": {
 			permission: "plugins:manage",
 			methods: ["POST"],
 			handler: (routeCtx, ctx) => purgeAccount(inputOf(routeCtx), ctx),
+		},
+
+		/** Hub-only: what the plugin holds about a reader `{ userId, email? }`. */
+		"account/export": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => exportAccount(inputOf(routeCtx), ctx),
 		},
 
 		/** Hub-only and admin: the tiers, highest first. */
@@ -686,7 +756,10 @@ const plugin: SandboxedPlugin = {
 			handler: async (_routeCtx, ctx) => ({ tiers: await allTiers(ctx) }),
 		},
 
-		/** Admin: creates or replaces a tier `{ slug, name, rank, description?, stripePrices? }`. */
+		/**
+		 * Admin: creates or replaces a tier
+		 * `{ slug, name, rank, description?, stripePrices?, patreonTiers? }`.
+		 */
 		"tiers/save": {
 			permission: "plugins:manage",
 			methods: ["POST"],
@@ -707,7 +780,21 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => listEvents(inputOf(routeCtx), ctx),
 		},
 
-		/** Admin: setup problems, the webhook URL to give Stripe, counts and recent events. */
+		/** Admin: the creator's Patreon campaigns and tiers, with their IDs. */
+		"patreon/campaigns": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (_routeCtx, ctx) => listCampaigns(ctx),
+		},
+
+		/** Admin: starts the Patreon reconcile now instead of tonight (the first import). */
+		"patreon/sync": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (_routeCtx, ctx) => startReconcile(ctx),
+		},
+
+		/** Admin: setup problems, the webhook URLs to give the providers, counts and recent events. */
 		overview: {
 			permission: "plugins:manage",
 			methods: ["POST"],

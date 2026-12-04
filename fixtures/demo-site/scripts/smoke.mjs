@@ -82,6 +82,7 @@ const checks = [
 	// readers can't call the hub-only access check.
 	["/support", 200, /data-testid="support-no-tiers"[\s\S]*data-testid="support-sign-in"/],
 	["/_emdash/api/plugins/mm-payments/webhooks/stripe", 503, /isn't set up/, { method: "POST" }],
+	["/_emdash/api/plugins/mm-payments/webhooks/patreon", 503, /isn't set up/, { method: "POST" }],
 	["/_emdash/api/plugins/mm-payments/access/check", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],

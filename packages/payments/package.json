@@ -2,7 +2,7 @@
 	"name": "@matterandmotion/emdash-payments",
 	"version": "0.0.0",
 	"private": true,
-	"description": "Supporter tiers and access for any EmDash site: Stripe subscriptions today, a ledger that records who supports at which tier, and one access check for gated pages.",
+	"description": "Supporter tiers and access for any EmDash site: Stripe subscriptions and Patreon memberships, a ledger that records who supports at which tier, and one access check for gated pages.",
 	"license": "MIT",
 	"type": "module",
 	"exports": {
@@ -33,6 +33,7 @@
 		"emdash-plugin",
 		"payments",
 		"stripe",
+		"patreon",
 		"membership"
 	],
 	"repository": {

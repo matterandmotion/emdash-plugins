@@ -6,7 +6,7 @@
  */
 import type { TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
 
-export type Provider = "stripe";
+export type Provider = "stripe" | "patreon";
 
 export type EventState = "received" | "applied" | "ignored";
 
@@ -42,17 +42,24 @@ export interface Customer {
 
 export type GrantStatus = "active" | "ended";
 
-/** What a customer pays for (`grants` collection), keyed `<provider>:<subscription id>`. */
+/**
+ * What a customer pays for (`grants` collection), keyed `<provider>:<source id>`:
+ * a Stripe subscription (`stripe:sub_…`) or a Patreon membership
+ * (`patreon:<member id>`).
+ */
 export interface Grant {
 	provider: Provider;
-	kind: "subscription";
+	kind: "subscription" | "membership";
 	sourceId: string;
 	/** The customer document's key. */
 	customer: string;
-	/** Provider references (such as `stripe:price_123`); tiers map them to access. */
+	/**
+	 * Provider references (such as `stripe:price_123` or `patreon:<tier id>`);
+	 * tiers map them to access.
+	 */
 	refs: string[];
 	status: GrantStatus;
-	/** The provider's own status, such as `active`, `past_due` or `canceled`. */
+	/** The provider's own status, such as `active`, `past_due`, `canceled` or `active_patron`. */
 	providerStatus: string;
 	/** Access ends at this time; null never ends. */
 	validUntil: string | null;

@@ -616,7 +616,11 @@ describe("account deletion", () => {
 			json({ id: "sub_A", status: "canceled" }),
 		);
 		const purged = await asAdmin("account/purge", { userId: reader.id, email: reader.email });
-		expect(purged.body).toEqual({ ok: true, cancelled: 1, deleted: { customers: 1, grants: 1 } });
+		expect(purged.body).toEqual({
+			ok: true,
+			cancelled: 1,
+			deleted: { customers: 1, grants: 1, linked_emails: 0 },
+		});
 		expect(stripeRequests("/subscriptions/sub_A").at(-1)?.method).toBe("DELETE");
 		expect(await host.inspect.storage.list("customers")).toEqual([]);
 		expect(await host.inspect.storage.list("grants")).toEqual([]);

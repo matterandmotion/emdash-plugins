@@ -39,6 +39,8 @@ export interface PublicTier {
 	description: string | null;
 	/** Stripe price IDs that give the tier, for a monthly/yearly choice. */
 	stripePrices: string[];
+	/** Patreon tier IDs that give the tier, for "join on Patreon" links. */
+	patreonTiers: string[];
 }
 
 type RouteHandler = (
@@ -98,8 +100,9 @@ export function noStore(astro: AstroLike): void {
 /**
  * Whether the signed-in reader holds `tier` (or a higher-ranked one). Without
  * a tier, whether they hold any. Memberships are found by the reader's user
- * ID and by their account email, so pass `email: null` when the site's
- * accounts don't prove their email addresses.
+ * ID, by their account email and by the addresses they linked and confirmed
+ * (`emails/link`), so pass `email: null` when the site's accounts don't prove
+ * their email addresses.
  *
  * ```astro
  * ---
@@ -151,6 +154,11 @@ export function tierCheck(
 	};
 }
 
+function refsOf(refs: string[], provider: string): string[] {
+	const prefix = `${provider}:`;
+	return refs.filter((ref) => ref.startsWith(prefix)).map((ref) => ref.slice(prefix.length));
+}
+
 /** The site's tiers, highest first, for a support page. Empty when unavailable. */
 export async function getTiers(
 	astro: AstroLike,
@@ -170,8 +178,7 @@ export async function getTiers(
 		name: tier.name,
 		rank: tier.rank,
 		description: tier.description,
-		stripePrices: tier.refs
-			.filter((ref) => ref.startsWith("stripe:"))
-			.map((ref) => ref.slice("stripe:".length)),
+		stripePrices: refsOf(tier.refs, "stripe"),
+		patreonTiers: refsOf(tier.refs, "patreon"),
 	}));
 }

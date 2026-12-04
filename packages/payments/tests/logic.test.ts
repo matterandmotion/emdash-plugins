@@ -150,7 +150,7 @@ describe("tiers", () => {
 		expect(stripePrices(TIERS[0] as Tier)).toEqual(["price_basic"]);
 		expect(tierProblems([])).toEqual(["Add at least one supporter tier."]);
 		expect(tierProblems([tier("free", 1, [])])).toEqual([
-			'Tier "Free" has no Stripe price, so nobody can get it yet.',
+			'Tier "Free" has no Stripe price or Patreon tier, so nobody can get it yet.',
 		]);
 	});
 });

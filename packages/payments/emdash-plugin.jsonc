@@ -8,30 +8,38 @@
 	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
 
 	"name": "Payments",
-	"description": "Supporter tiers and access: Stripe subscriptions, a ledger of who supports at which tier, and one access check for gated pages.",
-	"keywords": ["payments", "stripe", "membership", "subscriptions", "supporters"],
+	"description": "Supporter tiers and access: Stripe and Patreon memberships in one ledger, and one access check for gated pages.",
+	"keywords": ["payments", "stripe", "patreon", "membership", "supporters"],
 	"license": "MIT",
 	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
 	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
 	"repo": "https://github.com/matterandmotion/emdash-plugins",
 
 	// network:request: the Stripe API (re-reading subscriptions, starting
-	// checkouts, opening the billing portal, cancelling on account deletion).
-	"capabilities": ["network:request"],
-	"allowedHosts": ["api.stripe.com"],
+	// checkouts, opening the billing portal, cancelling on account deletion)
+	// and the Patreon API (re-reading members, the nightly reconcile).
+	// email:send: confirmation links for linked email addresses, through the
+	// site's own email (EmDash's email settings, such as SMTP).
+	"capabilities": ["network:request", "email:send"],
+	"allowedHosts": ["api.stripe.com", "www.patreon.com"],
 	"storage": {
 		// One document per provider webhook event, keyed <provider>:<event id>,
 		// so a retried or repeated delivery is applied once.
 		"events": { "indexes": ["state", "receivedAt", ["state", "receivedAt"]] },
-		// One document per provider customer, keyed <provider>:<customer id>.
+		// One document per provider customer, keyed <provider>:<customer id>
+		// (stripe:cus_… or patreon:<user id>).
 		"customers": { "indexes": ["userId", "email", ["provider", "userId"], ["provider", "email"]] },
-		// What each customer pays for: one document per subscription, keyed
-		// <provider>:<subscription id>. Tiers decide what it unlocks.
+		// What each customer pays for: one document per subscription or
+		// membership, keyed <provider>:<id> (stripe:sub_… or patreon:<member id>).
+		// Tiers decide what it unlocks.
 		"grants": { "indexes": ["customer", "status", ["status", "validUntil"]] },
-		// Supporter tiers, keyed by slug, with the provider prices that give each one.
+		// Supporter tiers, keyed by slug, with the Stripe prices and Patreon tiers that give each one.
 		"tiers": { "indexes": ["rank"] },
-		// Short-lived rate-limit counters for starting checkouts.
-		"limits": { "indexes": ["expiresAt"] }
+		// Short-lived rate-limit counters for checkouts and linked-email requests.
+		"limits": { "indexes": ["expiresAt"] },
+		// Other addresses readers pay with, keyed by the SHA-256 of the
+		// normalised address: waiting for confirmation, or confirmed for one user.
+		"linked_emails": { "indexes": ["userId", "requestedBy", ["status", "expiresAt"]] }
 	},
 
 	"admin": {
@@ -67,8 +75,29 @@
 			"graceDays": {
 				"type": "number",
 				"label": "Grace period (days)",
-				"description": "How long a supporter keeps access after a renewal payment fails, while Stripe retries it. 0 ends access at once.",
+				"description": "How long a supporter keeps access after a renewal payment fails, while Stripe or Patreon retries it. 0 ends access at once.",
 				"default": 3
+			},
+			"patreonAccessToken": {
+				"type": "secret",
+				"label": "Patreon creator access token",
+				"description": "The Creator's Access Token of your Patreon API client (patreon.com/portal/registration/register-clients). It reads your campaign's members."
+			},
+			"patreonWebhookSecret": {
+				"type": "secret",
+				"label": "Patreon webhook secret",
+				"description": "The secret of the Patreon webhook that points at this site (see the plugin's README for the URL and triggers)."
+			},
+			"patreonCampaignId": {
+				"type": "string",
+				"label": "Patreon campaign ID",
+				"description": "Your campaign's numeric ID. The patreon/campaigns admin route lists it once the access token is saved."
+			},
+			"linkConfirmPath": {
+				"type": "string",
+				"label": "Linked email confirmation page",
+				"description": "The site page that confirmation links open, with ?token=…. It calls the emails/confirm route for the signed-in reader.",
+				"default": "/account/emails/confirm"
 			}
 		}
 	},

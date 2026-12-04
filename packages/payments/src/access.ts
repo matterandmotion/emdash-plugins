@@ -5,6 +5,9 @@
 import type { Grant } from "./ledger.js";
 import type { Tier } from "./tiers.js";
 
+/** Extra access after a paid period, so a late renewal never cuts a supporter off. */
+export const RENEWAL_LEEWAY_MS = 2 * 86_400_000;
+
 /** True while a grant gives access. */
 export function isActive(grant: Pick<Grant, "status" | "validUntil">, now: Date): boolean {
 	if (grant.status !== "active") return false;
