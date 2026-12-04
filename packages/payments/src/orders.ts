@@ -101,11 +101,11 @@ export function revokedStub(
 	};
 }
 
-/** Parses a grant key from the admin (`stripe:sub_…`, `patreon:<id>`, `kofi:<id>`). */
+/** Parses a grant key from the admin (`stripe:sub_…`, `patreon:<id>`, `kofi:<id>`, `manual:<id>`). */
 export function parseGrantKey(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const key = value.trim();
-	return /^(stripe|patreon|kofi):[A-Za-z0-9_.:-]{1,200}$/.test(key) ? key : null;
+	return /^(stripe|patreon|kofi|manual):[A-Za-z0-9_.:-]{1,200}$/.test(key) ? key : null;
 }
 
 /** An order as `account/export` and the admin show it. */

@@ -13,7 +13,21 @@ export interface Tier {
 	description: string | null;
 	/** Provider references, such as `stripe:price_123`, `patreon:4567` or `kofi:gold`. */
 	refs: string[];
+	/**
+	 * The tier's Stripe prices as Stripe had them when the tier was saved, by
+	 * price ID (prices can't change their amount), for the admin's revenue
+	 * figures. Missing when Stripe couldn't be read.
+	 */
+	prices?: Record<string, TierPrice>;
 	updatedAt: string;
+}
+
+export interface TierPrice {
+	/** In the currency's smallest unit; null for tiered or customer-chosen amounts. */
+	amount: number | null;
+	currency: string | null;
+	interval: "day" | "week" | "month" | "year" | null;
+	intervalCount: number | null;
 }
 
 export const MAX_TIERS = 50;

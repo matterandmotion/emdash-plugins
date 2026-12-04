@@ -1,7 +1,7 @@
 import { createPluginRuntimeTestHost, type PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
 import { hmacSha256, toHex, utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { STRIPE_API, STRIPE_VERSION, subscriptionUrl } from "../src/providers/stripe.js";
+import { priceUrl, STRIPE_API, STRIPE_VERSION, subscriptionUrl } from "../src/providers/stripe.js";
 
 /**
  * End to end through EmDash's runtime: signed sample Stripe events go through
@@ -563,8 +563,29 @@ describe("readers", () => {
 	});
 });
 
+/** A recurring Stripe price, as `GET /v1/prices/:id` answers. */
+function recurringPrice(id: string, amount: number, interval: string) {
+	return {
+		id,
+		object: "price",
+		active: true,
+		type: "recurring",
+		currency: "usd",
+		unit_amount: amount,
+		recurring: { interval, interval_count: 1, usage_type: "licensed" },
+	};
+}
+
 describe("tiers", () => {
 	it("saves, lists and deletes tiers", async () => {
+		await host.http.respond(
+			priceUrl("price_1GoldMonth"),
+			json(recurringPrice("price_1GoldMonth", 900, "month")),
+		);
+		await host.http.respond(
+			priceUrl("price_1GoldYear"),
+			json(recurringPrice("price_1GoldYear", 9000, "year")),
+		);
 		const saved = await asAdmin("tiers/save", {
 			slug: "gold",
 			name: "Gold",
@@ -572,7 +593,17 @@ describe("tiers", () => {
 			description: "Everything, early.",
 			stripePrices: ["price_1GoldMonth", "price_1GoldYear"],
 		});
-		expect(saved.body).toMatchObject({ ok: true, tier: { slug: "gold", rank: 3 } });
+		expect(saved.body).toMatchObject({
+			ok: true,
+			tier: {
+				slug: "gold",
+				rank: 3,
+				prices: {
+					price_1GoldMonth: { amount: 900, currency: "usd", interval: "month", intervalCount: 1 },
+					price_1GoldYear: { amount: 9000, currency: "usd", interval: "year", intervalCount: 1 },
+				},
+			},
+		});
 		expect(
 			(
 				await asAdmin("tiers/save", {
@@ -598,6 +629,11 @@ describe("tiers", () => {
 		await stripeHas({ price: "price_new" });
 		await deliver(checkoutCompleted());
 		expect(await check(null)).toMatchObject({ allowed: false });
+		await host.http.respond(
+			priceUrl("price_basic"),
+			json(recurringPrice("price_basic", 500, "month")),
+		);
+		await host.http.respond(priceUrl("price_new"), json(recurringPrice("price_new", 500, "month")));
 		await asAdmin("tiers/save", {
 			slug: "supporter",
 			name: "Supporter",

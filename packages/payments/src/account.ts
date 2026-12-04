@@ -23,6 +23,7 @@ import {
 } from "./context.js";
 import { accountEmails } from "./emails.js";
 import { type Grant, grantKey, normalizeEmail, type Order } from "./ledger.js";
+import { NO_END } from "./manual.js";
 import { anonymisedOrder, anonymousKey, orderView } from "./orders.js";
 import { parseProductSlug } from "./products.js";
 import { isSubscriptionId } from "./providers/stripe.js";
@@ -36,6 +37,11 @@ const MAX_ORDERS = 100;
 /** Provider statuses of memberships that renew by themselves. */
 const RENEWING_STATUSES = new Set(["active", "trialing", "active_patron"]);
 
+/** When a grant's access ends; null when it never does (manual grants store a far-off end). */
+function endOf(grant: Grant): string | null {
+	return grant.validUntil === NO_END ? null : grant.validUntil;
+}
+
 /** A grant as the reader sees it. */
 function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 	const active = isActive(grant, now);
@@ -44,8 +50,8 @@ function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 		tiers: tiersOf(grant, tiers).map((tier) => ({ slug: tier.slug, name: tier.name })),
 		active,
 		status: grant.providerStatus,
-		/** Access ends then (or is renewed before it). */
-		validUntil: grant.validUntil,
+		/** Access ends then (or is renewed before it); null never ends. */
+		validUntil: endOf(grant),
 		periodEnd: grant.periodEnd,
 		renews:
 			active &&
@@ -236,9 +242,10 @@ export async function exportAccount(input: Record<string, unknown>, ctx: PluginC
 				refs: grant.refs,
 				status: grant.status,
 				providerStatus: grant.providerStatus,
-				validUntil: grant.validUntil,
+				validUntil: endOf(grant),
 				periodEnd: grant.periodEnd,
 				revokedReason: grant.revokedReason ?? null,
+				...(grant.provider === "manual" ? { note: grant.note ?? null } : {}),
 				createdAt: grant.createdAt,
 				updatedAt: grant.updatedAt,
 			})),

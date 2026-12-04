@@ -19,9 +19,25 @@ export function isActive(
 	return grant.validUntil === null || Date.parse(grant.validUntil) > now.getTime();
 }
 
-/** The tiers a grant's references give. */
+/** The reference a manual grant of a tier holds: `tier:<slug>`. */
+export function tierRef(slug: string): string {
+	return `tier:${slug}`;
+}
+
+/** The reference a manual grant of a product holds: `product:<slug>`. */
+export function productRef(slug: string): string {
+	return `product:${slug}`;
+}
+
+/**
+ * The tiers a grant's references give: tiers mapped to one of its provider
+ * references, or named directly (a manual grant's `tier:<slug>`).
+ */
 export function tiersOf(grant: Pick<Grant, "refs">, tiers: readonly Tier[]): Tier[] {
-	return tiers.filter((tier) => tier.refs.some((ref) => grant.refs.includes(ref)));
+	return tiers.filter(
+		(tier) =>
+			grant.refs.includes(tierRef(tier.slug)) || tier.refs.some((ref) => grant.refs.includes(ref)),
+	);
 }
 
 /** Every tier the reader holds now, highest rank first. */
@@ -34,9 +50,13 @@ export function heldTiers(grants: readonly Grant[], tiers: readonly Tier[], now:
 	return [...held.values()].sort((a, b) => b.rank - a.rank || a.slug.localeCompare(b.slug));
 }
 
-/** The products a grant's references give. */
+/** The products a grant's references give (or names, for a manual grant's `product:<slug>`). */
 export function productsOf(grant: Pick<Grant, "refs">, products: readonly Product[]): Product[] {
-	return products.filter((product) => product.refs.some((ref) => grant.refs.includes(ref)));
+	return products.filter(
+		(product) =>
+			grant.refs.includes(productRef(product.slug)) ||
+			product.refs.some((ref) => grant.refs.includes(ref)),
+	);
 }
 
 /** Every product the reader holds now, by slug. */

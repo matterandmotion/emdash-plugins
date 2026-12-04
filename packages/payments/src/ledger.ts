@@ -6,7 +6,8 @@
  */
 import type { TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
 
-export type Provider = "stripe" | "patreon" | "kofi";
+/** Payment providers, plus `manual` for access an admin grants by hand. */
+export type Provider = "stripe" | "patreon" | "kofi" | "manual";
 
 export type EventState = "received" | "applied" | "ignored";
 
@@ -31,7 +32,9 @@ export interface EventRecord {
 /**
  * A provider customer (`customers` collection), keyed `<provider>:<customer id>`.
  * Ko-fi has no customer IDs: its supporters are `kofi:<first 32 hex digits of
- * the SHA-256 of their email>`.
+ * the SHA-256 of their email>`. Readers an admin grants access by hand are
+ * `manual:user-<user id>` or `manual:email-<first 32 hex digits of the SHA-256
+ * of the email>`.
  */
 export interface Customer {
 	provider: Provider;
@@ -50,8 +53,9 @@ export type GrantStatus = "active" | "ended";
  * What a customer pays for (`grants` collection), keyed `<provider>:<source id>`:
  * a Stripe subscription (`stripe:sub_…`), a Stripe one-off purchase
  * (`stripe:pi_…`), a Patreon membership (`patreon:<member id>`), a Ko-fi
- * membership (`kofi:member-<email hash>`) or a Ko-fi shop order
- * (`kofi:<transaction id>`).
+ * membership (`kofi:member-<email hash>`), a Ko-fi shop order
+ * (`kofi:<transaction id>`), or access an admin granted by hand
+ * (`manual:<customer id>.tier-<slug>` or `.product-<slug>`).
  */
 export interface Grant {
 	provider: Provider;
@@ -61,7 +65,8 @@ export interface Grant {
 	customer: string;
 	/**
 	 * Provider references (such as `stripe:price_123` or `patreon:<tier id>`);
-	 * tiers map them to access.
+	 * tiers map them to access. A manual grant names its tier or product
+	 * directly (`tier:<slug>`, `product:<slug>`).
 	 */
 	refs: string[];
 	status: GrantStatus;
@@ -82,6 +87,9 @@ export interface Grant {
 	 */
 	revokedReason?: string | null;
 	revokedAt?: string | null;
+	/** Manual grants: the admin's note, and the admin who granted it. */
+	note?: string | null;
+	grantedBy?: string | null;
 	createdAt: string;
 	updatedAt: string;
 }

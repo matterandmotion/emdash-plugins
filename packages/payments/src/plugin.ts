@@ -13,10 +13,12 @@ import {
 	saveProduct,
 	saveTier,
 } from "./admin.js";
+import { adminRoute } from "./admin-ui.js";
 import { guestCheckout, openPortal, startCheckout, startProduct, startTip } from "./checkout.js";
 import { allProducts, allTiers, isRecord, stores } from "./context.js";
 import { confirmLink, listEmails, pruneLinkRequests, requestLink, unlinkEmail } from "./emails.js";
 import { kofiWebhook } from "./kofi-sync.js";
+import { grantManually } from "./manual.js";
 import {
 	listCampaigns,
 	patreonWebhook,
@@ -27,6 +29,7 @@ import {
 	startReconcile,
 } from "./patreon-sync.js";
 import { settingsProblems } from "./settings.js";
+import { runStats, STATS_NEXT_TASK, STATS_SCHEDULE, STATS_TASK } from "./stats.js";
 import { stripeWebhook } from "./stripe-sync.js";
 import { emailPreferences, supportersList, supporterWall } from "./supporters.js";
 
@@ -78,6 +81,7 @@ const plugin: SandboxedPlugin = {
 				for (const problem of settingsProblems(await ctx.settings.list())) ctx.log.warn(problem);
 				await ctx.cron?.schedule(SWEEP_TASK, { schedule: "20 * * * *" });
 				await ctx.cron?.schedule(RECONCILE_TASK, { schedule: RECONCILE_SCHEDULE });
+				await ctx.cron?.schedule(STATS_TASK, { schedule: STATS_SCHEDULE });
 			}),
 		},
 
@@ -88,6 +92,8 @@ const plugin: SandboxedPlugin = {
 				if (event.name === SWEEP_TASK) await sweep(ctx);
 				else if (event.name === RECONCILE_TASK) await runReconcile(ctx, "nightly");
 				else if (event.name === RECONCILE_NEXT_TASK) await runReconcile(ctx, "continue");
+				else if (event.name === STATS_TASK) await runStats(ctx, "hourly");
+				else if (event.name === STATS_NEXT_TASK) await runStats(ctx, "continue");
 			}),
 		},
 	},
@@ -319,6 +325,16 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => revokeGrantRoute(inputOf(routeCtx), ctx),
 		},
 
+		/**
+		 * Admin: grants access by hand, `{ userId? | email?, tier? | product?, endsOn?, note? }`
+		 * (`endsOn` is a `YYYY-MM-DD` day; access lasts to its end, UTC).
+		 */
+		"grants/manual": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => grantManually(inputOf(routeCtx), routeCtx.user, ctx),
+		},
+
 		/** Admin: `{ grant }` clears a revocation (after a refund or dispute, or an admin's). */
 		"grants/clear-revocation": {
 			permission: "plugins:manage",
@@ -326,7 +342,7 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => clearRevocation(inputOf(routeCtx), ctx),
 		},
 
-		/** Admin: the webhook log, newest first `{ state?, cursor? }`. */
+		/** Admin: the webhook log, newest first `{ provider?, state?, cursor? }`. */
 		events: {
 			permission: "plugins:manage",
 			methods: ["POST"],
@@ -352,6 +368,13 @@ const plugin: SandboxedPlugin = {
 			permission: "plugins:manage",
 			methods: ["POST"],
 			handler: (_routeCtx, ctx) => overview(ctx),
+		},
+
+		/** Admin: the Block Kit admin pages and the dashboard widget (EmDash's admin calls it). */
+		admin: {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => adminRoute(routeCtx, ctx),
 		},
 	},
 };

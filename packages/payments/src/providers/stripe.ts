@@ -359,6 +359,59 @@ export function subscriptionAccess(
 }
 
 // ---------------------------------------------------------------------------
+// Prices
+
+export function isPriceId(value: unknown): value is string {
+	return typeof value === "string" && PRICE_ID.test(value);
+}
+
+export type PriceInterval = "day" | "week" | "month" | "year";
+
+/** What the admin keeps of a Stripe price: its amount and billing interval. */
+export interface StripePrice {
+	id: string;
+	/** `recurring` or `one_time`. */
+	type: string;
+	active: boolean;
+	/** In the smallest currency unit; null for tiered or customer-chosen amounts. */
+	amount: number | null;
+	currency: string | null;
+	interval: PriceInterval | null;
+	intervalCount: number | null;
+}
+
+const INTERVALS = new Set(["day", "week", "month", "year"]);
+
+/** Reads a Price object (`GET /v1/prices/:id`). */
+export function readPrice(value: unknown): StripePrice | null {
+	const object = record(value);
+	if (!object || !isPriceId(object.id) || typeof object.type !== "string") return null;
+	const recurring = record(object.recurring);
+	const interval =
+		typeof recurring?.interval === "string" && INTERVALS.has(recurring.interval)
+			? (recurring.interval as PriceInterval)
+			: null;
+	const count = recurring?.interval_count;
+	return {
+		id: object.id,
+		type: object.type,
+		active: object.active !== false,
+		amount:
+			typeof object.unit_amount === "number" && Number.isInteger(object.unit_amount)
+				? object.unit_amount
+				: null,
+		currency: currencyOf(object.currency),
+		interval,
+		intervalCount:
+			typeof count === "number" && Number.isInteger(count) && count > 0 && count <= 1000
+				? count
+				: interval
+					? 1
+					: null,
+	};
+}
+
+// ---------------------------------------------------------------------------
 // One-off payments, refunds and disputes
 
 export interface StripeCharge {
@@ -560,6 +613,10 @@ export function invoicePaymentsUrl(paymentIntentId: string): string {
 	})}`;
 }
 
+export function priceUrl(id: string): string {
+	return `${STRIPE_API}/prices/${id}`;
+}
+
 export function invoiceUrl(id: string): string {
 	return `${STRIPE_API}/invoices/${id}`;
 }
@@ -714,6 +771,8 @@ export function stripeClient(http: Fetcher, key: string) {
 			call<Record<string, unknown>>("GET", invoicePaymentsUrl(paymentIntentId)),
 		getInvoice: (id: string) => call<Record<string, unknown>>("GET", invoiceUrl(id)),
 		getCharge: (id: string) => call<Record<string, unknown>>("GET", chargeUrl(id)),
+		/** A price, to check a tier's prices and keep their amounts. */
+		getPrice: (id: string) => call<Record<string, unknown>>("GET", priceUrl(id)),
 		createPortalSession: (customerId: string, returnUrl: string) =>
 			call<{ url: string }>("POST", `${STRIPE_API}/billing_portal/sessions`, {
 				customer: customerId,

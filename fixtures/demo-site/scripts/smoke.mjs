@@ -92,6 +92,8 @@ const checks = [
 		{ method: "POST" },
 	],
 	["/_emdash/api/plugins/mm-payments/access/check", 401, null, { method: "POST" }],
+	// The Block Kit admin pages' route is for signed-in admins only.
+	["/_emdash/api/plugins/mm-payments/admin", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 	// Bookmarks, progress and follows (emdash-bookmarks): the episode page carries

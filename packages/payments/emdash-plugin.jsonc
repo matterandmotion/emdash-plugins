@@ -27,19 +27,44 @@
 	"storage": {
 		// One document per provider webhook event, keyed <provider>:<event id>,
 		// so a retried or repeated delivery is applied once.
-		"events": { "indexes": ["state", "receivedAt", ["state", "receivedAt"]] },
+		"events": {
+			"indexes": [
+				"state",
+				"receivedAt",
+				["state", "receivedAt"],
+				["provider", "receivedAt"],
+				["provider", "state", "receivedAt"]
+			]
+		},
 		// One document per provider customer, keyed <provider>:<customer id>
 		// (stripe:cus_… or patreon:<user id>).
 		"customers": { "indexes": ["userId", "email", ["provider", "userId"], ["provider", "email"]] },
 		// What each customer pays for: one document per subscription, membership
 		// or purchase, keyed <provider>:<id> (stripe:sub_…, stripe:pi_…,
 		// patreon:<member id>, kofi:member-<email hash>, kofi:<transaction id>).
-		// Tiers and products decide what it unlocks.
-		"grants": { "indexes": ["customer", "status", ["status", "validUntil"]] },
+		// Tiers and products decide what it unlocks. Admins grant access by hand
+		// as manual:<customer id>.tier-<slug> (or .product-<slug>).
+		"grants": {
+			"indexes": [
+				"customer",
+				"status",
+				["status", "validUntil"],
+				"revokedAt",
+				["status", "createdAt"],
+				["provider", "status", "createdAt"]
+			]
+		},
 		// One-off payments (tips, purchases, Ko-fi donations and shop orders),
 		// keyed <provider>:<payment id>; account deletion keeps anonymised totals.
 		"orders": {
-			"indexes": ["customer", "email", "paidAt", ["visibility", "paidAt"]]
+			"indexes": [
+				"customer",
+				"email",
+				"paidAt",
+				["visibility", "paidAt"],
+				["kind", "paidAt"],
+				["status", "paidAt"]
+			]
 		},
 		// Products bought once, keyed by slug, with the Stripe prices and Ko-fi shop items that give each one.
 		"products": { "indexes": [] },
@@ -55,6 +80,17 @@
 	},
 
 	"admin": {
+		// Block Kit pages and the dashboard widget, served by the "admin" route.
+		"pages": [
+			{ "path": "/overview", "label": "Payments overview", "icon": "chart", "group": "Payments" },
+			{ "path": "/tiers", "label": "Tiers", "icon": "star", "group": "Payments" },
+			{ "path": "/products", "label": "Products", "icon": "tag", "group": "Payments" },
+			{ "path": "/supporters", "label": "Supporters", "icon": "users", "group": "Payments" },
+			{ "path": "/orders", "label": "Orders", "icon": "receipt", "group": "Payments" },
+			{ "path": "/linked-emails", "label": "Linked emails", "icon": "link", "group": "Payments" },
+			{ "path": "/webhooks", "label": "Webhook log", "icon": "history", "group": "Payments" }
+		],
+		"widgets": [{ "id": "supporters", "title": "Supporters", "size": "half" }],
 		"settingsSchema": {
 			"stripeSecretKey": {
 				"type": "secret",

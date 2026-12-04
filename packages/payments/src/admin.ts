@@ -9,8 +9,23 @@ import { parseGrantKey, revokeGrant } from "./orders.js";
 import { readReconcileState } from "./patreon-sync.js";
 import { parseProductInput, parseProductSlug, productPrices } from "./products.js";
 import { PATREON_WEBHOOK_EVENTS } from "./providers/patreon.js";
-import { loadSettings, patreonReady, settingsProblems, stripeMode } from "./settings.js";
-import { parseTierInput, parseTierSlug, tierProblems } from "./tiers.js";
+import { readPrice } from "./providers/stripe.js";
+import {
+	loadSettings,
+	type PaymentsSettings,
+	patreonReady,
+	settingsProblems,
+	stripeMode,
+} from "./settings.js";
+import { stripe } from "./stripe-sync.js";
+import {
+	parseTierInput,
+	parseTierSlug,
+	stripePrices,
+	type Tier,
+	type TierPrice,
+	tierProblems,
+} from "./tiers.js";
 
 /** Events to send to the Stripe webhook endpoint (shown in the overview and README). */
 export const STRIPE_WEBHOOK_EVENTS = [
@@ -31,13 +46,100 @@ export const STRIPE_WEBHOOK_EVENTS = [
 // ---------------------------------------------------------------------------
 // Tiers and products
 
+/** At most this many Stripe prices are read on one save; the rest stay unread (amount unknown). */
+const PRICE_READS = 12;
+
+type PriceCheck =
+	| { ok: true; prices: Record<string, TierPrice>; unread: string[]; message: string | null }
+	| { ok: false; error: "unknown-price" | "not-recurring"; detail: string };
+
+/**
+ * Reads a tier's new Stripe prices (prices already read stay as they were:
+ * Stripe doesn't change a price's amount): a price Stripe doesn't have, or a
+ * one-time price, is refused; one that can't be read (no key, a missing
+ * permission, Stripe down) is saved with its amount unknown.
+ */
+async function checkPrices(
+	ctx: PluginContext,
+	settings: PaymentsSettings,
+	ids: string[],
+	known: Record<string, TierPrice>,
+): Promise<PriceCheck> {
+	const prices: Record<string, TierPrice> = {};
+	for (const id of ids) if (known[id]) prices[id] = known[id];
+	const missing = ids.filter((id) => !known[id]);
+	const reading = missing.slice(0, PRICE_READS);
+	const unread = missing.slice(PRICE_READS);
+	const client = stripe(ctx, settings);
+	if (!client || reading.length === 0) {
+		return {
+			ok: true,
+			prices,
+			unread: missing,
+			message: missing.length > 0 && !client ? "no Stripe API key" : null,
+		};
+	}
+	let message: string | null = null;
+	const results = await Promise.all(reading.map((id) => client.getPrice(id)));
+	for (const [index, result] of results.entries()) {
+		const id = reading[index] as string;
+		if (!result.ok) {
+			if (result.status === 404 || result.code === "resource_missing") {
+				return { ok: false, error: "unknown-price", detail: id };
+			}
+			unread.push(id);
+			message ??= result.message;
+			continue;
+		}
+		const price = readPrice(result.data);
+		if (!price) {
+			unread.push(id);
+			continue;
+		}
+		if (price.type !== "recurring") return { ok: false, error: "not-recurring", detail: id };
+		prices[id] = {
+			amount: price.amount,
+			currency: price.currency,
+			interval: price.interval,
+			intervalCount: price.intervalCount,
+		};
+	}
+	return { ok: true, prices, unread, message };
+}
+
+/**
+ * Creates or replaces a tier. Its new Stripe prices are read from Stripe, to
+ * refuse unknown and one-time prices and keep the amounts for the revenue
+ * figures; `warning: "prices-unread"` lists the ones Stripe couldn't answer.
+ */
 export async function saveTier(input: Record<string, unknown>, ctx: PluginContext) {
-	const [tiers, products] = await Promise.all([allTiers(ctx), allProducts(ctx)]);
+	const [tiers, products, settings] = await Promise.all([
+		allTiers(ctx),
+		allProducts(ctx),
+		loadSettings(ctx.settings),
+	]);
 	const parsed = parseTierInput(input, tiers, new Date(), products);
 	if (!parsed.ok) return parsed;
+	const previous = tiers.find((tier) => tier.slug === parsed.tier.slug);
+	const checked = await checkPrices(
+		ctx,
+		settings,
+		stripePrices(parsed.tier),
+		previous?.prices ?? {},
+	);
+	if (!checked.ok) return checked;
 	const { slug, ...data } = parsed.tier;
-	await stores(ctx).tiers.put(slug, { slug, ...data });
-	return { ok: true, tier: parsed.tier };
+	const tier: Tier = { slug, ...data, prices: checked.prices };
+	await stores(ctx).tiers.put(slug, tier);
+	return checked.unread.length > 0
+		? {
+				ok: true,
+				tier,
+				warning: "prices-unread",
+				unread: checked.unread,
+				message: checked.message,
+			}
+		: { ok: true, tier };
 }
 
 export async function deleteTier(input: Record<string, unknown>, ctx: PluginContext) {
@@ -158,18 +260,23 @@ export function eventView(item: { id: string; data: EventRecord }) {
 	};
 }
 
+const PROVIDERS = new Set(["stripe", "patreon", "kofi"]);
+const EVENT_STATES = new Set(["received", "applied", "ignored"]);
+
+/** The webhook log, newest first: `{ provider?, state?, cursor? }`. */
 export async function listEvents(input: Record<string, unknown>, ctx: PluginContext) {
-	const state =
-		input.state === "received" || input.state === "applied" || input.state === "ignored"
-			? input.state
-			: undefined;
+	const where: Record<string, string> = {};
+	if (typeof input.provider === "string" && PROVIDERS.has(input.provider)) {
+		where.provider = input.provider;
+	}
+	if (typeof input.state === "string" && EVENT_STATES.has(input.state)) where.state = input.state;
 	const page = await stores(ctx).events.query({
-		...(state ? { where: { state } } : {}),
-		...(typeof input.cursor === "string" ? { cursor: input.cursor } : {}),
+		...(Object.keys(where).length > 0 ? { where } : {}),
+		...(typeof input.cursor === "string" && input.cursor !== "" ? { cursor: input.cursor } : {}),
 		orderBy: { receivedAt: "desc" },
 		limit: 50,
 	});
-	return { events: page.items.map(eventView), cursor: page.hasMore ? page.cursor : null };
+	return { events: page.items.map(eventView), cursor: page.hasMore ? (page.cursor ?? null) : null };
 }
 
 export async function overview(ctx: PluginContext) {
@@ -222,5 +329,7 @@ export async function overview(ctx: PluginContext) {
 		},
 		tiers,
 		recentEvents: recent.items.map(eventView),
+		/** Deliveries that failed and wait for the provider's retry, newest first. */
+		failedEvents: failing.map(eventView),
 	};
 }
