@@ -1,6 +1,6 @@
 # Demo site
 
-A neutral EmDash site for testing this repo's packages with no site kit. It's the stock EmDash blog template (1.6.0) with three changes:
+A neutral EmDash site for testing this repo's packages with no site kit. It's the stock EmDash blog template (1.6.0, with the 1.7.0 Worker entry) with three changes:
 - A serial content model: a `series` collection, a `chapters` collection, and an `episodes` collection with the serial and release profile fields.
 - Plain episode pages that build previous/next links from indexed-field queries.
 - System fonts, so builds never depend on a font download.
@@ -29,7 +29,7 @@ The smoke test does five things:
 
 ## Cloudflare build
 
-`EMDASH_TARGET=cloudflare pnpm --filter @matterandmotion/emdash-demo-site build:cloudflare` builds for Workers (D1, R2, Worker Loader). Fill in `database_id` in `wrangler.jsonc` before deploying.
+`EMDASH_TARGET=cloudflare pnpm --filter @matterandmotion/emdash-demo-site build:cloudflare` builds for Workers (D1, R2, Worker Loader). Fill in `database_id` in `wrangler.jsonc` before deploying. The Worker's default export is EmDash's `EmDashWorker` (`src/worker.ts`), which runs EmDash's scheduled tasks on the cron trigger and can purge Workers Cache after a scheduled publish.
 
 ## License
 

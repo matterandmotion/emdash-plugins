@@ -63,9 +63,9 @@
 		}
 	},
 	"devDependencies": {
-		"@emdash-cms/plugin-cli": "0.13.7",
-		"@emdash-cms/plugin-test": "0.2.13",
+		"@emdash-cms/plugin-cli": "0.13.8",
+		"@emdash-cms/plugin-test": "0.2.14",
 		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
-		"emdash": "1.6.0"
+		"emdash": "1.7.0"
 	}
 }

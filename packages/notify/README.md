@@ -35,7 +35,7 @@ The site's own email suits a small list. Gmail and Yahoo require one-click unsub
 
 1. **Email.** Either:
    - **Resend:** create an account, verify your sending domain, and create an API key with sending access; or
-   - **the site's own email:** set up EmDash's email settings so the site can send email itself, for example over SMTP on port 587 or 465. On Cloudflare Workers, redeploy afterwards: EmDash's running instances read the selected email provider when they start, and saving the settings only updates the instance that handled the save (EmDash 1.6).
+   - **the site's own email:** set up EmDash's email settings so the site can send email itself, for example over SMTP on port 587 or 465. On Cloudflare Workers, redeploy afterwards: EmDash's running instances read the selected email provider when they start, and saving the settings only updates the instance that handled the save (EmDash 1.6 and 1.7).
 2. **Encryption key.** Secrets saved in the admin (the Resend API key, or an SMTP password) are encrypted with `EMDASH_ENCRYPTION_KEY`. Set that environment variable (a Worker secret on Cloudflare) before saving, and keep it with your backups.
 3. **Settings** (admin → Plugins → Notify): the collections to announce, and for Resend the API key and a from address on your verified domain. Nothing is sent until these are set.
 4. **Pages.** Add a subscribe form, a confirmation page and a manage page to your site (see below).

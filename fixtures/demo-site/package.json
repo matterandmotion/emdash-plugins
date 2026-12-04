@@ -17,7 +17,7 @@
 		"@astrojs/cloudflare": "14.4.9",
 		"@astrojs/node": "11.1.14",
 		"@astrojs/react": "7.1.9",
-		"@emdash-cms/cloudflare": "1.6.0",
+		"@emdash-cms/cloudflare": "1.7.0",
 		"@matterandmotion/emdash-engagement": "workspace:*",
 		"@matterandmotion/emdash-feeds": "workspace:*",
 		"@matterandmotion/emdash-notify": "workspace:*",
@@ -25,7 +25,7 @@
 		"@matterandmotion/emdash-releases": "workspace:*",
 		"@matterandmotion/emdash-series": "workspace:*",
 		"astro": "7.4.13",
-		"emdash": "1.6.0",
+		"emdash": "1.7.0",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"
 	},
