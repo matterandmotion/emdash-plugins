@@ -1,0 +1,29 @@
+---
+// What supporters can read now (emdash-releases). Signed-in users only in this
+// demo; never cached.
+import { listEarlyAccess, noStore } from "@matterandmotion/emdash-releases/astro";
+import Base from "../../layouts/Base.astro";
+
+noStore(Astro);
+const signedIn = Boolean(Astro.locals.user);
+const items = signedIn ? await listEarlyAccess(Astro, { collection: "episodes" }) : [];
+---
+
+<Base title="Early access" description="Episodes supporters can read now">
+	<main class="frame">
+		<h1>Early access</h1>
+		{!signedIn && <p data-testid="early-sign-in">Sign in to see what supporters can read now.</p>}
+		{
+			signedIn && (
+				<ul data-testid="early-list">
+					{items.map((item) => (
+						<li>
+							<a href={`/early/${item.slug}`}>{item.title ?? item.slug}</a>
+							{item.kind === "members" ? " (supporters only)" : ""}
+						</li>
+					))}
+				</ul>
+			)
+		}
+	</main>
+</Base>

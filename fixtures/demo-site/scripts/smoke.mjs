@@ -64,6 +64,11 @@ const checks = [
 	["/_emdash/api/plugins/mm-notify/unsubscribe?token=bad", 400, null, { method: "POST" }],
 	// The like button and view count (emdash-engagement) render; counting is checked below.
 	["/episodes/episode-3", 200, /data-mm-engagement/],
+	// Early access (emdash-releases): the pages reach the plugin's hub routes
+	// in-process for anonymous visitors, and readers can't call those routes.
+	["/early/no-such-episode", 404, null],
+	["/early", 200, /data-testid="early-sign-in"/],
+	["/_emdash/api/plugins/mm-releases/gated/list", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];

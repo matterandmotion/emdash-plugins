@@ -1,0 +1,362 @@
+import { createPluginRuntimeTestHost, type PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+/**
+ * End-to-end tests through EmDash's runtime: real schedules fire the schedule
+ * hooks, the scheduler's sweep publishes, and routes go through the host's
+ * authorization and the sandbox bridge.
+ */
+
+let host: PluginRuntimeTestHost;
+const DAY = 86_400_000;
+
+beforeEach(async () => {
+	host = await createPluginRuntimeTestHost({ site: { name: "Test", url: "https://example.com" } });
+	await host.fixtures.collection({
+		slug: "series",
+		label: "Series",
+		urlPattern: "/{slug}",
+		fields: [
+			{ slug: "title", label: "Title", type: "string" },
+			{ slug: "early_access_days", label: "Early access (days)", type: "integer" },
+			{ slug: "early_access_tier", label: "Early access tier", type: "string" },
+		],
+	});
+	await host.fixtures.collection({
+		slug: "episodes",
+		label: "Episodes",
+		urlPattern: "/episodes/{slug}",
+		fields: [
+			{ slug: "title", label: "Title", type: "string" },
+			{ slug: "series", label: "Series", type: "string", indexed: true },
+			{ slug: "early_access_at", label: "Early access from", type: "datetime", indexed: true },
+			{ slug: "access_tier", label: "Access tier", type: "string" },
+			{ slug: "members_only", label: "Members only", type: "boolean" },
+		],
+	});
+	// No early-access field: not managed.
+	await host.fixtures.collection({
+		slug: "pages",
+		label: "Pages",
+		fields: [{ slug: "title", label: "Title", type: "string" }],
+	});
+});
+
+afterEach(async () => {
+	await host.dispose();
+});
+
+type Result = { success: boolean; data?: { item: Item }; error?: unknown };
+type Item = { id: string; slug: string; status: string; data: Record<string, unknown> };
+
+function unwrap(result: unknown): Item {
+	const r = result as Result;
+	if (!r.success || !r.data) throw new Error(`content action failed: ${JSON.stringify(r.error)}`);
+	return r.data.item;
+}
+
+async function create(collection: string, data: Record<string, unknown>, slug: string) {
+	return unwrap(await host.actions.content.create(collection, { data, slug }));
+}
+
+async function publishSeries(slug: string, data: Record<string, unknown>) {
+	const item = await create("series", { title: slug, ...data }, slug);
+	unwrap(await host.actions.content.publish("series", item.id));
+	await host.waitForDeferredTasks();
+	return item;
+}
+
+async function schedule(id: string, at: Date) {
+	unwrap(await host.actions.content.schedule("episodes", id, at.toISOString()));
+	await host.waitForDeferredTasks();
+}
+
+async function edit(id: string, data: Record<string, unknown>) {
+	unwrap(await host.actions.content.update("episodes", id, { data }));
+	await host.waitForDeferredTasks();
+}
+
+const ADMIN = { name: null, role: 50, createdAt: new Date(0).toISOString() };
+let adminUser: { id: string; email: string } | undefined;
+
+async function route(name: string, body: unknown = {}, asAdmin = true) {
+	adminUser ??= await host.fixtures.user({ email: "admin@example.com", role: "admin" });
+	const response = await host.actions.routes.request(name, {
+		method: "POST",
+		body,
+		headers: { "X-EmDash-Request": "1" },
+		...(asAdmin ? { user: { ...ADMIN, id: adminUser.id, email: adminUser.email } } : {}),
+	});
+	const json = (await response.json()) as { data?: Record<string, unknown> };
+	return { status: response.status, body: json.data ?? {} };
+}
+
+/** The entry's latest field values, as the admin sees them (draft revision included). */
+async function draftData(id: string): Promise<Record<string, unknown>> {
+	const result = (await route("gated/entry", { collection: "episodes", id })).body;
+	if (result.state === "open" || result.state === "not-yet") {
+		return (result.data as Record<string, unknown>) ?? {};
+	}
+	return {};
+}
+
+beforeEach(() => {
+	adminUser = undefined;
+});
+
+/** Stored records that give access (dormant `none` records don't). */
+async function openWindows() {
+	const all = await host.inspect.storage.list<{ kind: string }>("windows");
+	return all.filter((entry) => entry.data?.kind !== "none");
+}
+
+describe("scheduled entries", () => {
+	it("opens to supporters early_access_days before release", async () => {
+		await publishSeries("alpha", { early_access_days: 3, early_access_tier: "supporter" });
+		const episode = await create("episodes", { title: "Part One", series: "alpha" }, "part-one");
+		const releaseAt = new Date(Date.now() + 2 * DAY);
+		await schedule(episode.id, releaseAt);
+
+		const window = await host.inspect.storage.get<Record<string, unknown>>(
+			"windows",
+			`episodes:${episode.id}`,
+		);
+		const expected = new Date(releaseAt.getTime() - 3 * DAY).toISOString();
+		expect(window).toMatchObject({
+			kind: "early",
+			slug: "part-one",
+			series: "alpha",
+			tier: "supporter",
+			earlyAccessAt: expected,
+			releaseAt: releaseAt.toISOString(),
+			computed: expected,
+		});
+
+		const entry = await route("gated/entry", { collection: "episodes", slug: "part-one" });
+		expect(entry.body).toMatchObject({
+			state: "open",
+			kind: "early",
+			tier: "supporter",
+			earlyAccessAt: expected,
+			data: { title: "Part One", early_access_at: expected },
+		});
+	});
+
+	it("isn't open before early access starts", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const episode = await create("episodes", { title: "Later", series: "alpha" }, "later");
+		await schedule(episode.id, new Date(Date.now() + 10 * DAY));
+		const entry = await route("gated/entry", { collection: "episodes", slug: "later" });
+		expect(entry.body.state).toBe("not-yet");
+		expect(entry.body).not.toHaveProperty("data");
+	});
+
+	it("keeps a date the editor typed in, and recomputes its own on reschedule", async () => {
+		await publishSeries("alpha", { early_access_days: 2 });
+		const typed = new Date(Date.now() - DAY).toISOString();
+		const manual = await create(
+			"episodes",
+			{ title: "Manual", series: "alpha", early_access_at: typed },
+			"manual",
+		);
+		const computed = await create("episodes", { title: "Computed", series: "alpha" }, "computed");
+		const first = new Date(Date.now() + 5 * DAY);
+		await schedule(manual.id, first);
+		await schedule(computed.id, first);
+
+		const second = new Date(Date.now() + 6 * DAY);
+		unwrap(await host.actions.content.unschedule("episodes", computed.id));
+		unwrap(await host.actions.content.unschedule("episodes", manual.id));
+		await schedule(manual.id, second);
+		await schedule(computed.id, second);
+
+		expect(await host.inspect.storage.get("windows", `episodes:${manual.id}`)).toMatchObject({
+			earlyAccessAt: typed,
+			computed: null,
+		});
+		expect(await host.inspect.storage.get("windows", `episodes:${computed.id}`)).toMatchObject({
+			earlyAccessAt: new Date(second.getTime() - 2 * DAY).toISOString(),
+		});
+	});
+
+	it("gives no early access when the series has none", async () => {
+		await publishSeries("plain", {});
+		const episode = await create("episodes", { title: "Plain", series: "plain" }, "plain-one");
+		await schedule(episode.id, new Date(Date.now() + DAY));
+		expect(await host.inspect.storage.list("windows")).toHaveLength(0);
+		expect(
+			(await route("gated/entry", { collection: "episodes", slug: "plain-one" })).body,
+		).toEqual({ state: "not-found" });
+	});
+
+	it("uses the entry's own tier over the series'", async () => {
+		await publishSeries("alpha", { early_access_days: 3, early_access_tier: "supporter" });
+		const episode = await create(
+			"episodes",
+			{ title: "Gold", series: "alpha", access_tier: "Gold" },
+			"gold",
+		);
+		await schedule(episode.id, new Date(Date.now() + DAY));
+		expect(
+			(await route("gated/entry", { collection: "episodes", slug: "gold" })).body,
+		).toMatchObject({ state: "open", tier: "gold" });
+	});
+
+	it("serves the latest edits, not the text it was scheduled with", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const episode = await create("episodes", { title: "First draft", series: "alpha" }, "edited");
+		await schedule(episode.id, new Date(Date.now() + DAY));
+		await edit(episode.id, { title: "Final text", series: "alpha" });
+		expect(await draftData(episode.id)).toMatchObject({ title: "Final text" });
+	});
+});
+
+describe("release", () => {
+	it("drops the window when the scheduler publishes, and points to the public page", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const episode = await create("episodes", { title: "Out now", series: "alpha" }, "out-now");
+		const releaseAt = new Date(Date.now() + DAY);
+		await schedule(episode.id, releaseAt);
+		const early = new Date(releaseAt.getTime() - 3 * DAY).toISOString();
+
+		host.scheduled.setTime(new Date(releaseAt.getTime() + 60_000));
+		const run = await host.scheduled.run();
+		await host.waitForDeferredTasks();
+		expect(run.published).toEqual([{ collection: "episodes", id: episode.id }]);
+
+		expect(await openWindows()).toHaveLength(0);
+		const published = await host.inspect.content.get("episodes", episode.id);
+		expect(published?.data.early_access_at).toBe(early);
+		// An old early-access link sends readers on to the public page.
+		expect((await route("gated/entry", { collection: "episodes", slug: "out-now" })).body).toEqual({
+			state: "released",
+			url: "https://example.com/episodes/out-now",
+		});
+		expect(await openWindows()).toHaveLength(0);
+	});
+
+	it("drops the window when an entry is unscheduled or trashed", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const a = await create("episodes", { title: "A", series: "alpha" }, "a");
+		const b = await create("episodes", { title: "B", series: "alpha" }, "b");
+		await schedule(a.id, new Date(Date.now() + DAY));
+		await schedule(b.id, new Date(Date.now() + DAY));
+		expect(await openWindows()).toHaveLength(2);
+
+		unwrap(await host.actions.content.unschedule("episodes", a.id));
+		await host.actions.content.trash("episodes", b.id);
+		await host.waitForDeferredTasks();
+		expect(await openWindows()).toHaveLength(0);
+		expect((await route("gated/entry", { collection: "episodes", slug: "a" })).body).toEqual({
+			state: "not-found",
+		});
+	});
+});
+
+describe("members-only drafts", () => {
+	it("serves a draft marked members_only, and stops when it's unmarked", async () => {
+		const draft = await create(
+			"episodes",
+			{ title: "Bonus", series: "alpha", members_only: true },
+			"bonus",
+		);
+		await edit(draft.id, { title: "Bonus", series: "alpha", members_only: true });
+		const open = await route("gated/entry", { collection: "episodes", slug: "bonus" });
+		expect(open.body).toMatchObject({ state: "open", kind: "members", data: { title: "Bonus" } });
+
+		await edit(draft.id, { title: "Bonus", series: "alpha", members_only: false });
+		expect((await route("gated/entry", { collection: "episodes", slug: "bonus" })).body).toEqual({
+			state: "not-found",
+		});
+	});
+
+	it("never serves a plain draft", async () => {
+		const draft = await create("episodes", { title: "WIP", series: "alpha" }, "wip");
+		await edit(draft.id, { title: "WIP, still", series: "alpha" });
+		expect(await host.inspect.storage.list("windows")).toHaveLength(0);
+		expect((await route("gated/entry", { collection: "episodes", slug: "wip" })).body).toEqual({
+			state: "not-found",
+		});
+	});
+});
+
+describe("routes", () => {
+	it("lists what readers with access can open now", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const open = await create("episodes", { title: "Open", series: "alpha" }, "open");
+		const later = await create("episodes", { title: "Later", series: "alpha" }, "later");
+		const bonus = await create(
+			"episodes",
+			{ title: "Bonus", series: "alpha", members_only: true },
+			"bonus",
+		);
+		await schedule(open.id, new Date(Date.now() + DAY));
+		await schedule(later.id, new Date(Date.now() + 10 * DAY));
+		await edit(bonus.id, { title: "Bonus", series: "alpha", members_only: true });
+
+		const list = await route("gated/list", { collection: "episodes" });
+		const items = list.body.items as Array<{ slug: string; kind: string }>;
+		expect(items.map((item) => [item.slug, item.kind])).toEqual([
+			["open", "early"],
+			["bonus", "members"],
+		]);
+		expect(items[0]).not.toHaveProperty("data");
+	});
+
+	it("keeps the gated routes away from readers", async () => {
+		const response = await host.actions.routes.request("gated/entry", {
+			method: "POST",
+			body: { collection: "episodes", slug: "anything" },
+			headers: { "X-EmDash-Request": "1" },
+			user: {
+				id: "reader",
+				email: "reader@example.com",
+				name: null,
+				role: 10,
+				createdAt: new Date(0).toISOString(),
+			},
+		});
+		expect(response.status).toBe(403);
+		const anonymous = await host.actions.routes.request("gated/list", {
+			method: "POST",
+			body: {},
+			headers: { "X-EmDash-Request": "1" },
+		});
+		expect(anonymous.status).toBe(401);
+	});
+
+	it("rebuilds windows for entries scheduled before their series had early access", async () => {
+		const series = await create("series", { title: "alpha" }, "alpha");
+		unwrap(await host.actions.content.publish("series", series.id));
+		const episodes = [];
+		for (const slug of ["one", "two", "three", "four", "five", "six", "seven"]) {
+			const episode = await create("episodes", { title: slug, series: "alpha" }, slug);
+			await schedule(episode.id, new Date(Date.now() + DAY));
+			episodes.push(episode);
+		}
+		expect(await host.inspect.storage.list("windows")).toHaveLength(0);
+
+		unwrap(
+			await host.actions.content.update("series", series.id, { data: { early_access_days: 3 } }),
+		);
+		unwrap(await host.actions.content.publish("series", series.id));
+		await host.waitForDeferredTasks();
+
+		// Five entries per call; the second call finishes.
+		const first = await route("rebuild", {});
+		expect(first.body).toMatchObject({ done: 5 });
+		expect(first.body.next).not.toBeNull();
+		const second = await route("rebuild", { next: first.body.next });
+		expect(second.body).toMatchObject({ done: 2, next: null });
+		expect(await openWindows()).toHaveLength(episodes.length);
+	});
+
+	it("reports setup problems and counts", async () => {
+		const overview = await route("overview");
+		expect(overview.body).toMatchObject({
+			collections: ["episodes"],
+			problems: [],
+			counts: { early: 0, members: 0 },
+		});
+	});
+});

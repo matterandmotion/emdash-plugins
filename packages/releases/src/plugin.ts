@@ -1,0 +1,585 @@
+import {
+	type CollectionInfo,
+	checkCollection,
+	describeProblem,
+	guardAfterHook,
+	TimeBudget,
+	type TypedStore,
+	typedStore,
+} from "@matterandmotion/emdash-plugin-toolkit";
+import type {
+	ContentDeleteEvent,
+	ContentHookEvent,
+	PluginContext,
+	SandboxedPlugin,
+} from "emdash/plugin";
+import {
+	ACCESS_TIER,
+	EARLY_ACCESS_AT,
+	isManaged,
+	MEMBERS_ONLY,
+	NO_SERIES_RELEASE,
+	readSeriesRelease,
+	readSeriesSlug,
+	readTimestamp,
+	requirementsFor,
+	type SeriesRelease,
+	selectCollections,
+} from "./fields.js";
+import {
+	readItem,
+	readSeriesCache,
+	type SeriesCache,
+	seriesReleaseFrom,
+	updateSeriesCache,
+} from "./series-cache.js";
+import { loadSettings, parseTier, type ReleasesSettings } from "./settings.js";
+import {
+	decideWindow,
+	type EntryState,
+	isOpen,
+	type Window,
+	type WindowKind,
+	windowKey,
+} from "./windows.js";
+
+/** Pages of 100 series the cache rebuild reads. */
+const SERIES_PAGES = 3;
+/**
+ * Entries the rebuild route handles per call. Each costs up to four bridge
+ * calls (revision, stored window, write, early_access_at), and sandboxed
+ * plugins get 30 per invocation.
+ */
+const REBUILD_ENTRIES = 5;
+const SLUG = /^[a-z][a-z0-9_]*$/;
+const MAX_LIST = 100;
+
+type StateEvent = { content: Record<string, unknown>; collection: string };
+
+function windowsStore(ctx: PluginContext): TypedStore<Window> {
+	return typedStore<Window>(ctx.storage.windows);
+}
+
+function text(value: unknown, max = 200): string | null {
+	return typeof value === "string" && value !== "" && value.length <= max ? value : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ── Series settings ───────────────────────────────────────────────────────
+
+/**
+ * Rebuilds the series cache from the published series. `remember` is a series
+ * slug to record even if it isn't published, so an entry naming an unknown
+ * series doesn't trigger a rebuild every time; publishing that series later
+ * overwrites it.
+ */
+async function rebuildSeriesCache(
+	ctx: PluginContext,
+	settings: ReleasesSettings,
+	budget: TimeBudget,
+	remember?: string | null,
+): Promise<{ cache: SeriesCache; complete: boolean }> {
+	if (!ctx.content) return { cache: {}, complete: false };
+	// Before the site has a series collection (a fresh install), there's nothing to read.
+	if (ctx.schema && !(await ctx.schema.getCollection(settings.seriesCollection))) {
+		return { cache: {}, complete: false };
+	}
+	const cache: SeriesCache = {};
+	let complete = false;
+	let cursor: string | undefined;
+	for (let page = 0; page < SERIES_PAGES && !budget.exhausted(1000); page++) {
+		const result = await ctx.content.list(settings.seriesCollection, {
+			limit: 100,
+			where: { status: "published" },
+			...(cursor === undefined ? {} : { cursor }),
+		});
+		for (const item of result.items) {
+			if (item.slug) cache[item.slug] = readSeriesRelease(item.data);
+		}
+		if (!result.hasMore || !result.cursor) {
+			complete = true;
+			break;
+		}
+		cursor = result.cursor;
+	}
+	if (remember && !(remember in cache)) cache[remember] = { ...NO_SERIES_RELEASE };
+	// A complete read replaces the cache; a partial one merges without dropping the rest.
+	await updateSeriesCache(ctx.kv, (current) => (complete ? cache : { ...current, ...cache }));
+	return { cache, complete };
+}
+
+async function seriesRelease(
+	ctx: PluginContext,
+	settings: ReleasesSettings,
+	slug: string | null,
+): Promise<SeriesRelease> {
+	if (!slug) return NO_SERIES_RELEASE;
+	let cache = await readSeriesCache(ctx.kv);
+	if (cache === null || !(slug in cache)) {
+		cache = (await rebuildSeriesCache(ctx, settings, new TimeBudget(3000), slug)).cache;
+	}
+	return seriesReleaseFrom(cache, slug);
+}
+
+async function cacheSeries(event: StateEvent, ctx: PluginContext, published: boolean) {
+	const { slug, data } = readItem(event.content);
+	if (!slug) return;
+	await updateSeriesCache(ctx.kv, (cache) => {
+		if (published) return { ...cache, [slug]: readSeriesRelease(data) };
+		// Unpublished: keep a placeholder so lookups don't rebuild the cache.
+		return { ...cache, [slug]: { ...NO_SERIES_RELEASE } };
+	});
+}
+
+// ── Windows ────────────────────────────────────────────────────────────────
+
+/** The entry's row plus its latest field values (the draft revision, when there is one). */
+async function loadEntry(
+	ctx: PluginContext,
+	collection: string,
+	content: Record<string, unknown>,
+	settings: ReleasesSettings,
+): Promise<EntryState | null> {
+	const item = readItem(content);
+	if (!item.id || !ctx.content) return null;
+	let status = item.status;
+	let slug = item.slug;
+	let scheduledAt = text(content.scheduledAt);
+	let draftRevisionId = text(content.draftRevisionId);
+	let data = item.data;
+	if (status === null || !("draftRevisionId" in content)) {
+		const current = await ctx.content.get(collection, item.id);
+		if (!current) return null;
+		status = current.status;
+		slug = current.slug;
+		scheduledAt = current.scheduledAt ?? null;
+		draftRevisionId = current.draftRevisionId ?? null;
+		data = current.data;
+	}
+	if (draftRevisionId && ctx.content.getRevision) {
+		const revision = await ctx.content.getRevision(collection, item.id, draftRevisionId);
+		if (revision) data = revision.data;
+	}
+	return {
+		collection,
+		id: item.id,
+		slug,
+		status,
+		scheduledAt,
+		data,
+		series: readSeriesSlug(data[settings.seriesField]),
+	};
+}
+
+/** Stores, replaces or deletes the entry's window. `recompute` re-derives early_access_at. */
+async function refreshWindow(
+	ctx: PluginContext,
+	settings: ReleasesSettings,
+	entry: EntryState,
+	recompute: boolean,
+): Promise<Window | null> {
+	const store = windowsStore(ctx);
+	const key = windowKey(entry.collection, entry.id);
+	const previous = await store.get(key);
+	const gated = entry.status === "scheduled" || entry.status === "draft";
+	const release = gated ? await seriesRelease(ctx, settings, entry.series) : NO_SERIES_RELEASE;
+	const decision = decideWindow(entry, release, previous, {
+		defaultTier: settings.defaultTier,
+		now: new Date(),
+		recompute,
+	});
+	if (decision.write !== undefined && ctx.content?.update) {
+		// The flat input form: `{ data: {...} }` throws. On an unpublished entry
+		// the value lands in its draft revision, which core publishes on schedule.
+		await ctx.content.update(entry.collection, entry.id, { [EARLY_ACCESS_AT]: decision.write });
+	}
+	if (decision.window) await store.put(key, decision.window);
+	else if (previous) await store.deleteMany([key]);
+	return decision.window;
+}
+
+async function onStateChange(event: StateEvent, ctx: PluginContext, recompute: boolean) {
+	const settings = await loadSettings(ctx.settings);
+	if (!(await isManaged(event.collection, settings, ctx.schema))) return;
+	const entry = await loadEntry(ctx, event.collection, event.content, settings);
+	if (entry) await refreshWindow(ctx, settings, entry, recompute);
+}
+
+async function dropWindow(collection: string, id: string | null, ctx: PluginContext) {
+	if (!id) return;
+	await windowsStore(ctx).deleteMany([windowKey(collection, id)]);
+}
+
+/**
+ * Released or trashed: no more access, but keep a dormant record, so an old
+ * early-access link can send readers on to the public page, and a reschedule
+ * can recompute the early_access_at we wrote (see `WindowKind`).
+ */
+async function closeWindow(collection: string, id: string | null, ctx: PluginContext) {
+	if (!id) return;
+	const store = windowsStore(ctx);
+	const key = windowKey(collection, id);
+	const previous = await store.get(key);
+	if (!previous || previous.kind === "none") return;
+	await store.put(key, {
+		...previous,
+		kind: "none",
+		earlyAccessAt: null,
+		releaseAt: null,
+		tier: null,
+		updatedAt: new Date().toISOString(),
+	});
+}
+
+// ── Gated reads ────────────────────────────────────────────────────────────
+
+/**
+ * Where a published entry lives. EmDash's `getPublicUrl` needs the site's
+ * address, so fall back to the collection's URL pattern (`{slug}` and `{id}`).
+ */
+async function publicUrl(
+	ctx: PluginContext,
+	collection: string,
+	item: { id: string; slug: string | null },
+): Promise<string | null> {
+	const url = await ctx.content?.getPublicUrl?.(collection, item.id);
+	if (url) return url;
+	const pattern = (await ctx.schema?.getCollection(collection))?.urlPattern;
+	if (!pattern || !item.slug) return null;
+	const path = pattern
+		.replaceAll("{slug}", encodeURIComponent(item.slug))
+		.replaceAll("{id}", encodeURIComponent(item.id));
+	return path.includes("{") ? null : path;
+}
+
+interface GatedSummary {
+	kind: WindowKind;
+	collection: string;
+	id: string;
+	slug: string | null;
+	series: string | null;
+	title: string | null;
+	tier: string | null;
+	earlyAccessAt: string | null;
+	releaseAt: string | null;
+}
+
+function summarize(window: Window): GatedSummary {
+	return {
+		kind: window.kind,
+		collection: window.collection,
+		id: window.id,
+		slug: window.slug,
+		series: window.series,
+		title: window.title,
+		tier: window.tier,
+		earlyAccessAt: window.earlyAccessAt,
+		releaseAt: window.releaseAt,
+	};
+}
+
+export type GatedEntryResult =
+	| { state: "not-found" }
+	| { state: "released"; url: string | null }
+	| ({ state: "not-yet" } & GatedSummary)
+	| ({ state: "open"; data: Record<string, unknown> } & GatedSummary);
+
+async function findWindow(
+	store: TypedStore<Window>,
+	collection: string,
+	input: Record<string, unknown>,
+): Promise<Window | null> {
+	const id = text(input.id);
+	if (id) return store.get(windowKey(collection, id));
+	const slug = text(input.slug);
+	if (!slug) return null;
+	const found = await store.query({ where: { collection, slug }, limit: 1 });
+	return found.items[0]?.data ?? null;
+}
+
+/**
+ * The entry behind an early-access or members-only page. Checks the live row,
+ * so an entry that was published, unscheduled or trashed since its window was
+ * stored is never served. Data comes back only once the window is open; the
+ * caller still decides whether the reader has the tier.
+ */
+async function gatedEntry(
+	input: Record<string, unknown>,
+	ctx: PluginContext,
+): Promise<GatedEntryResult> {
+	const collection = text(input.collection, 64);
+	if (!collection || !SLUG.test(collection) || !ctx.content) return { state: "not-found" };
+	const settings = await loadSettings(ctx.settings);
+	if (!(await isManaged(collection, settings, ctx.schema))) return { state: "not-found" };
+
+	const store = windowsStore(ctx);
+	const window = await findWindow(store, collection, input);
+	if (!window) return { state: "not-found" };
+
+	const item = await ctx.content.get(collection, window.id);
+	if (window.kind === "none") {
+		// A closed window: only useful to send readers of an old link to the public page.
+		if (item?.status !== "published") return { state: "not-found" };
+		return { state: "released", url: await publicUrl(ctx, collection, item) };
+	}
+	if (!item) {
+		await store.deleteMany([windowKey(collection, window.id)]);
+		return { state: "not-found" };
+	}
+	if (item.status === "published") {
+		await closeWindow(collection, window.id, ctx);
+		return { state: "released", url: await publicUrl(ctx, collection, item) };
+	}
+	if (item.status !== (window.kind === "early" ? "scheduled" : "draft"))
+		return { state: "not-found" };
+
+	const revision =
+		item.draftRevisionId && ctx.content.getRevision
+			? await ctx.content.getRevision(collection, item.id, item.draftRevisionId)
+			: null;
+	const data = revision?.data ?? item.data;
+	if (window.kind === "members" && data[MEMBERS_ONLY] !== true) return { state: "not-found" };
+
+	const summary: GatedSummary = {
+		...summarize(window),
+		slug: item.slug,
+		tier: parseTier(data[ACCESS_TIER]) ?? window.tier,
+		earlyAccessAt:
+			window.kind === "early"
+				? (readTimestamp(data[EARLY_ACCESS_AT]) ?? window.earlyAccessAt)
+				: null,
+		releaseAt: window.kind === "early" ? (item.scheduledAt ?? window.releaseAt) : null,
+	};
+	if (!isOpen(summary, new Date())) return { state: "not-yet", ...summary };
+	return { state: "open", ...summary, data };
+}
+
+/** Entries readers with access can open now (no content), newest first. */
+async function gatedList(input: Record<string, unknown>, ctx: PluginContext) {
+	const collection = text(input.collection, 64);
+	const series = text(input.series);
+	const limit = Math.min(
+		Math.max(Number.isInteger(input.limit) ? Number(input.limit) : 20, 1),
+		MAX_LIST,
+	);
+	const store = windowsStore(ctx);
+	const now = new Date().toISOString();
+	const [early, members] = await Promise.all([
+		store.query({
+			where: { kind: "early", earlyAccessAt: { lte: now } },
+			orderBy: { earlyAccessAt: "desc" },
+			limit: MAX_LIST,
+		}),
+		input.membersOnly === false
+			? Promise.resolve({ items: [] as Array<{ id: string; data: Window }> })
+			: store.query({ where: { kind: "members" }, limit: MAX_LIST }),
+	]);
+	const items = [...early.items, ...members.items]
+		.map((item) => item.data)
+		.filter(
+			(window) =>
+				(!collection || window.collection === collection) && (!series || window.series === series),
+		)
+		.slice(0, limit)
+		.map(summarize);
+	return { items };
+}
+
+// ── Rebuild ────────────────────────────────────────────────────────────────
+
+/**
+ * Re-reads scheduled entries (for example ones scheduled before the plugin was
+ * installed) and stores their windows, a few per call. Call again with the
+ * returned `next` until it is null. Members-only drafts are picked up the next
+ * time they are saved.
+ */
+async function rebuild(input: Record<string, unknown>, ctx: PluginContext) {
+	const settings = await loadSettings(ctx.settings);
+	if (!ctx.content || !ctx.schema)
+		return { done: 0, next: null, problems: ["Content access is unavailable."] };
+	const budget = new TimeBudget(8000);
+	const collections = selectCollections(await ctx.schema.listCollections(), settings);
+	const start = isRecord(input.next) ? input.next : {};
+	let index = Math.max(collections.indexOf(String(start.collection ?? collections[0])), 0);
+	let cursor = typeof start.cursor === "string" ? start.cursor : undefined;
+	if (index === 0 && cursor === undefined) await rebuildSeriesCache(ctx, settings, budget);
+
+	let done = 0;
+	while (index < collections.length && done < REBUILD_ENTRIES && !budget.exhausted(2000)) {
+		const collection = collections[index] as string;
+		const page = await ctx.content.list(collection, {
+			limit: REBUILD_ENTRIES - done,
+			where: { status: "scheduled" },
+			...(cursor === undefined ? {} : { cursor }),
+		});
+		for (const item of page.items) {
+			const entry = await loadEntry(
+				ctx,
+				collection,
+				item as unknown as Record<string, unknown>,
+				settings,
+			);
+			if (entry) await refreshWindow(ctx, settings, entry, true);
+			done += 1;
+		}
+		if (page.hasMore && page.cursor) {
+			cursor = page.cursor;
+		} else {
+			index += 1;
+			cursor = undefined;
+		}
+	}
+	const next =
+		index < collections.length ? { collection: collections[index], cursor: cursor ?? null } : null;
+	return { done, next };
+}
+
+// ── Setup checks ───────────────────────────────────────────────────────────
+
+function setupProblems(schema: readonly CollectionInfo[], settings: ReleasesSettings): string[] {
+	const collections = selectCollections(schema, settings);
+	const bySlug = new Map(schema.map((info) => [info.slug, info]));
+	const problems = requirementsFor(collections, settings).flatMap((requirement) =>
+		checkCollection(bySlug.get(requirement.collection) ?? null, requirement).map(describeProblem),
+	);
+	if (collections.length === 0) {
+		problems.unshift(
+			"No collection has an early_access_at date field, so nothing gets early access. Add the release fields (see the plugin's README).",
+		);
+	}
+	return problems;
+}
+
+// ── Plugin ─────────────────────────────────────────────────────────────────
+
+const plugin: SandboxedPlugin = {
+	hooks: {
+		"plugin:activate": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("releases activation", async (_event, ctx: PluginContext) => {
+				const settings = await loadSettings(ctx.settings);
+				if (!ctx.schema) return;
+				for (const problem of setupProblems(await ctx.schema.listCollections(), settings)) {
+					ctx.log.warn(problem);
+				}
+				await rebuildSeriesCache(ctx, settings, new TimeBudget(3000));
+			}),
+		},
+
+		"content:afterSchedule": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("early-access window", (event: StateEvent, ctx: PluginContext) =>
+				onStateChange(event, ctx, true),
+			),
+		},
+		"content:afterUnschedule": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("early-access window", (event: StateEvent, ctx: PluginContext) =>
+				onStateChange(event, ctx, false),
+			),
+		},
+		"content:afterSave": {
+			errorPolicy: "continue",
+			handler: guardAfterHook(
+				"early-access window",
+				(event: ContentHookEvent, ctx: PluginContext) => onStateChange(event, ctx, false),
+			),
+		},
+		"content:afterRestore": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("early-access window", (event: StateEvent, ctx: PluginContext) =>
+				onStateChange(event, ctx, false),
+			),
+		},
+		"content:afterPublish": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("release", async (event: StateEvent, ctx: PluginContext) => {
+				const settings = await loadSettings(ctx.settings);
+				if (event.collection === settings.seriesCollection) {
+					await cacheSeries(event, ctx, true);
+					return;
+				}
+				// Released: it is public now, so its window closes.
+				await closeWindow(event.collection, readItem(event.content).id, ctx);
+			}),
+		},
+		"content:afterUnpublish": {
+			errorPolicy: "continue",
+			handler: guardAfterHook("release", async (event: StateEvent, ctx: PluginContext) => {
+				const settings = await loadSettings(ctx.settings);
+				if (event.collection === settings.seriesCollection) {
+					await cacheSeries(event, ctx, false);
+					return;
+				}
+				await onStateChange(event, ctx, false);
+			}),
+		},
+		"content:afterDelete": {
+			errorPolicy: "continue",
+			handler: guardAfterHook(
+				"early-access window",
+				(event: ContentDeleteEvent, ctx: PluginContext) =>
+					// Trash can be undone, so remember our early_access_at until it's gone for good.
+					event.permanent
+						? dropWindow(event.collection, event.id, ctx)
+						: closeWindow(event.collection, event.id, ctx),
+			),
+		},
+	},
+
+	routes: {
+		/**
+		 * Hub-only (the site calls it in-process; readers can't): the entry behind
+		 * an early-access or members-only page, by `{ collection, slug }` or
+		 * `{ collection, id }`. See `GatedEntryResult`.
+		 */
+		"gated/entry": {
+			permission: "plugins:manage",
+			handler: (routeCtx, ctx) => gatedEntry(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+		},
+
+		/** Hub-only: entries readers with access can open now, without content. */
+		"gated/list": {
+			permission: "plugins:manage",
+			handler: (routeCtx, ctx) => gatedList(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+		},
+
+		/** Admin: setup problems and what is in early access or members-only. */
+		overview: {
+			permission: "plugins:manage",
+			handler: async (_routeCtx, ctx) => {
+				const settings = await loadSettings(ctx.settings);
+				const schema = (await ctx.schema?.listCollections()) ?? [];
+				const store = windowsStore(ctx);
+				const [early, members] = await Promise.all([
+					store.count({ kind: "early" }),
+					store.count({ kind: "members" }),
+				]);
+				const upcoming = await store.query({
+					where: { kind: "early" },
+					orderBy: { earlyAccessAt: "asc" },
+					limit: 20,
+				});
+				return {
+					settings,
+					collections: selectCollections(schema, settings),
+					problems: setupProblems(schema, settings),
+					counts: { early, members },
+					early: upcoming.items.map((item) => summarize(item.data)),
+				};
+			},
+		},
+
+		/** Admin: re-reads scheduled entries and the series settings. Repeat with `next`. */
+		rebuild: {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => rebuild(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+		},
+	},
+};
+
+export default plugin;

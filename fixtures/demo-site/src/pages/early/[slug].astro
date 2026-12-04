@@ -1,0 +1,66 @@
+---
+// Early access and members-only episodes (emdash-releases). The page varies by
+// reader, so it is never cached. In this demo any signed-in user counts as a
+// supporter; a real site checks the reader's tier (emdash-payments).
+import { getEarlyEntry, noStore } from "@matterandmotion/emdash-releases/astro";
+import { decodeSlug } from "emdash";
+import { PortableText } from "emdash/ui";
+import Base from "../../layouts/Base.astro";
+
+noStore(Astro);
+const slug = decodeSlug(Astro.params.slug);
+if (!slug) return Astro.rewrite("/404");
+
+const result = await getEarlyEntry(Astro, {
+	collection: "episodes",
+	slug,
+	canRead: () => Boolean(Astro.locals.user),
+});
+if (result.state === "released" && result.url) return Astro.redirect(result.url, 302);
+if (result.state === "not-found" || result.state === "released") return Astro.rewrite("/404");
+if (result.state === "unavailable") {
+	Astro.response.status = 503;
+}
+const when = (value: string | null) =>
+	value ? new Date(value).toUTCString().replace(" GMT", " UTC") : "";
+const title = "title" in result && result.title ? result.title : "Early access";
+---
+
+<Base title={title} description="Early access">
+	<main class="frame" data-testid="early" data-state={result.state}>
+		{result.state === "unavailable" && <p>Early access isn't available right now.</p>}
+		{
+			result.state === "not-yet" && (
+				<p>
+					<strong>{title}</strong> opens to supporters on {when(result.earlyAccessAt)}.
+				</p>
+			)
+		}
+		{
+			result.state === "locked" && (
+				<>
+					<h1>{title}</h1>
+					<p>
+						{result.kind === "members"
+							? "This episode is for supporters only."
+							: `Supporters can read this now; everyone else on ${when(result.releaseAt)}.`}{" "}
+						<a href="/_emdash/admin">Sign in</a>
+					</p>
+				</>
+			)
+		}
+		{
+			result.state === "open" && (
+				<article>
+					<p>
+						{result.kind === "members"
+							? "Supporters only"
+							: `Early access · public on ${when(result.releaseAt)}`}
+					</p>
+					<h1>{result.data.title}</h1>
+					<PortableText value={result.data.content} />
+				</article>
+			)
+		}
+	</main>
+</Base>

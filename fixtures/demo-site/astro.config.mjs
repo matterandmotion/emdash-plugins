@@ -6,6 +6,7 @@
 import react from "@astrojs/react";
 import engagement from "@matterandmotion/emdash-engagement";
 import notify from "@matterandmotion/emdash-notify";
+import releases from "@matterandmotion/emdash-releases";
 import series from "@matterandmotion/emdash-series";
 import { defineConfig } from "astro/config";
 import emdash, { local } from "emdash/astro";
@@ -53,6 +54,9 @@ export default defineConfig({
 	},
 	// Plugins run in-process (`plugins`) on both targets; CI also runs each
 	// package's tests through the Cloudflare sandbox.
-	integrations: [react(), emdash({ database, storage, plugins: [series, notify, engagement] })],
+	integrations: [
+		react(),
+		emdash({ database, storage, plugins: [series, releases, notify, engagement] }),
+	],
 	devToolbar: { enabled: false },
 });

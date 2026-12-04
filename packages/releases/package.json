@@ -1,0 +1,70 @@
+{
+	"name": "@matterandmotion/emdash-releases",
+	"version": "0.0.0",
+	"description": "Release schedules and early access for any EmDash collection: supporters read scheduled entries early, and members-only entries never go public.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		},
+		"./sandbox": "./dist/plugin.mjs",
+		"./astro": "./astro/index.ts",
+		"./profile": {
+			"types": "./profile/index.d.mts",
+			"default": "./profile/index.mjs"
+		}
+	},
+	"files": [
+		"dist/*.mjs",
+		"dist/*.d.mts",
+		"dist/manifest.json",
+		"astro",
+		"profile",
+		"emdash-plugin.jsonc",
+		"README.md"
+	],
+	"scripts": {
+		"validate": "emdash-plugin validate",
+		"build": "emdash-plugin build",
+		"bundle": "emdash-plugin bundle",
+		"typecheck": "tsc --noEmit",
+		"test": "emdash-plugin validate && vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"early-access",
+		"scheduling",
+		"members"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/releases"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/releases#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"astro": ">=6.0.0",
+		"emdash": "^1.6.0"
+	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@emdash-cms/plugin-cli": "0.13.7",
+		"@emdash-cms/plugin-test": "0.2.13",
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
+		"emdash": "1.6.0"
+	}
+}

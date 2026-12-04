@@ -1,0 +1,71 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-releases/...).
+	"slug": "mm-releases",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Releases",
+	"description": "Release schedules and early access: supporters read scheduled entries early, and members-only entries never go public.",
+	"keywords": ["early-access", "scheduling", "members", "releases", "serial"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// content:read: entries and series settings; content:revisions:read: the
+	// latest edits of unpublished entries (their drafts); content:write: sets
+	// early_access_at when an entry is scheduled; schema:read: finds the
+	// collections that hold early-access fields.
+	"capabilities": ["content:read", "content:revisions:read", "content:write", "schema:read"],
+	"allowedHosts": [],
+	"storage": {
+		// One document per entry readers can open before its public release:
+		// scheduled entries with an early-access time, and members-only drafts.
+		"windows": {
+			"indexes": [
+				"collection",
+				"kind",
+				"series",
+				"earlyAccessAt",
+				["collection", "slug"],
+				["kind", "earlyAccessAt"]
+			]
+		}
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"collections": {
+				"type": "string",
+				"label": "Collections",
+				"description": "Comma-separated collection slugs. Leave empty to use every collection with an early_access_at date field.",
+				"default": ""
+			},
+			"seriesField": {
+				"type": "string",
+				"label": "Series field",
+				"description": "The entry field naming its series (a series slug).",
+				"default": "series"
+			},
+			"seriesCollection": {
+				"type": "string",
+				"label": "Series collection",
+				"description": "Collection holding one entry per series, with early_access_days and early_access_tier.",
+				"default": "series"
+			},
+			"defaultTier": {
+				"type": "string",
+				"label": "Default tier",
+				"description": "The supporter tier needed when neither the entry nor its series names one. Leave empty to let the site decide.",
+				"default": ""
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

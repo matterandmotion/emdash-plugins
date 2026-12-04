@@ -21,6 +21,7 @@
 		"@matterandmotion/emdash-engagement": "workspace:*",
 		"@matterandmotion/emdash-feeds": "workspace:*",
 		"@matterandmotion/emdash-notify": "workspace:*",
+		"@matterandmotion/emdash-releases": "workspace:*",
 		"@matterandmotion/emdash-series": "workspace:*",
 		"astro": "7.4.13",
 		"emdash": "1.6.0",

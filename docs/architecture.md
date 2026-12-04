@@ -182,6 +182,14 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 **Purpose.** Decides when installments come out and who sees them first: release schedules, early access and members-only content.
 
+**Status (phase 2, step 1 of 2, built):** the early-access window, members-only drafts, the hub-only `gated/entry` and `gated/list` routes, the `/astro` helpers (`getEarlyEntry`, `listEarlyAccess`, `noStore`) and the profile. Checked end to end on the demo site's dev server: a scheduled episode and a members-only draft stayed out of listings, feeds, search and the REST API, opened only for a signed-in reader, and the early link redirected after release. Cadence, buffer alerts and hiatus mode are step 2. What changed from the design below:
+- **A `windows` index in plugin storage.** For unpublished entries the content table keeps the create-time values, so a field filter on `early_access_at` can't find what is open. The hooks keep one document per entry instead, and `gated/entry` re-checks the live row before serving anything.
+- **Closed records stay.** Publishing or trashing keeps a dormant record, so an old early-access link redirects to the public page, and a reschedule can tell the `early_access_at` the plugin wrote from one an editor typed (only the plugin's own value is recomputed).
+- **Members-only is per entry.** Only an entry's own `members_only` gates a draft. A series-wide flag would expose every unfinished draft in the series, so the series has no `members_only` field.
+- **Series settings come from a KV cache** (`ctx.content.get()` looks entries up by ID only), refreshed when a series is published.
+- **The site calls the hub routes** through `locals.emdash.handlePluginApiRoute`, or `withEmDashRuntime()` on anonymous requests, whose `locals.emdash` lacks it. `getEarlyEntry()` calls the site's `canRead(tier)` and returns content only when it says yes.
+- **A `rebuild` route** stores windows for entries scheduled before the plugin was installed, five per call.
+
 - **Cadence.** Rules per series, such as "Mon & Thu 09:00 America/New_York". The private route `slots/reserve?n=` **reserves** the next free slots, using `compareAndSet` on slot keys so concurrent reservations can't collide.
 - **Buffer alerts.** It counts the scheduled entries still waiting. Below a threshold it sends an admin alert (one `ctx.email`) and shows a dashboard warning.
 - **Hiatus mode.** Pauses slot reservations. A public `status` route feeds the template's banner and countdown.
@@ -340,7 +348,7 @@ A seed that uses one is rejected at setup. The toolkit's `findReservedSlugs()` c
 
 ### 6.2 Release profile (`emdash-releases`)
 
-**Series fields:** `early_access_days` (integer), `early_access_tier` (string), `members_only` (boolean, default false).
+**Series fields:** `early_access_days` (integer), `early_access_tier` (string). (A series-wide `members_only` was dropped; see §5.3.)
 
 **Installment fields:**
 
