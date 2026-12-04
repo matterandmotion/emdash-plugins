@@ -27,6 +27,14 @@ const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,200}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,200}$/;
 const EVENT_ID = /^evt_[A-Za-z0-9]{1,200}$/;
 const USER_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SESSION_ID = /^cs_[A-Za-z0-9_]{1,255}$/;
+const PAYMENT_INTENT_ID = /^pi_[A-Za-z0-9]{1,200}$/;
+const CHARGE_ID = /^(ch|py)_[A-Za-z0-9]{1,200}$/;
+const INVOICE_ID = /^in_[A-Za-z0-9]{1,200}$/;
+const PRICE_ID = /^price_[A-Za-z0-9]{1,200}$/;
+const CURRENCY = /^[a-z]{3}$/;
+/** The longest access a price's `access_days` metadata may give (100 years). */
+const MAX_ACCESS_DAYS = 36_500;
 
 export function isSubscriptionId(value: unknown): value is string {
 	return typeof value === "string" && SUBSCRIPTION_ID.test(value);
@@ -34,6 +42,18 @@ export function isSubscriptionId(value: unknown): value is string {
 
 export function isCustomerId(value: unknown): value is string {
 	return typeof value === "string" && CUSTOMER_ID.test(value);
+}
+
+export function isPaymentIntentId(value: unknown): value is string {
+	return typeof value === "string" && PAYMENT_INTENT_ID.test(value);
+}
+
+export function isChargeId(value: unknown): value is string {
+	return typeof value === "string" && CHARGE_ID.test(value);
+}
+
+export function isSessionId(value: unknown): value is string {
+	return typeof value === "string" && SESSION_ID.test(value);
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -55,6 +75,16 @@ function userIdOf(value: unknown): string | null {
 
 function emailOf(value: unknown): string | null {
 	return typeof value === "string" && value.includes("@") ? value.trim().toLowerCase() : null;
+}
+
+function amountOf(value: unknown): number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function currencyOf(value: unknown): string | null {
+	return typeof value === "string" && CURRENCY.test(value.toLowerCase())
+		? value.toLowerCase()
+		: null;
 }
 
 function seconds(value: unknown): number | null {
@@ -136,6 +166,12 @@ export type StripeAction =
 			email: string | null;
 			subscriptionId: string | null;
 	  }
+	/** A finished one-off payment checkout: re-read the session, then record the order. */
+	| { kind: "payment"; sessionId: string }
+	/** A charge was refunded, in full or in part. */
+	| { kind: "refund"; charge: StripeCharge }
+	/** A charge was disputed (a chargeback). */
+	| { kind: "dispute"; disputeId: string; chargeId: string | null; paymentIntentId: string | null }
 	/** Something changed on a subscription: re-read it. */
 	| { kind: "subscription"; subscriptionId: string }
 	/** A customer's details changed. */
@@ -177,8 +213,14 @@ export function stripeAction(event: StripeEvent): StripeAction {
 		event.type === "checkout.session.completed" ||
 		event.type === "checkout.session.async_payment_succeeded"
 	) {
+		if (object.mode === "payment") {
+			const id = idOf(object.id);
+			return isSessionId(id)
+				? { kind: "payment", sessionId: id }
+				: { kind: "ignore", note: "No checkout session ID." };
+		}
 		if (object.mode !== "subscription") {
-			return { kind: "ignore", note: "One-off payments don't give tiers yet." };
+			return { kind: "ignore", note: `Checkout mode ${String(object.mode)} isn't used.` };
 		}
 		const customerId = idOf(object.customer);
 		if (!isCustomerId(customerId)) return { kind: "ignore", note: "Checkout without a customer." };
@@ -202,6 +244,24 @@ export function stripeAction(event: StripeEvent): StripeAction {
 		return isSubscriptionId(id)
 			? { kind: "subscription", subscriptionId: id }
 			: { kind: "ignore", note: "Not a subscription invoice." };
+	}
+	if (event.type === "charge.refunded") {
+		const charge = readCharge(object);
+		return charge ? { kind: "refund", charge } : { kind: "ignore", note: "Unreadable charge." };
+	}
+	if (event.type === "charge.dispute.created") {
+		const disputeId = idOf(object.id);
+		const chargeId = idOf(object.charge);
+		const paymentIntentId = idOf(object.payment_intent);
+		if (!disputeId || (!isChargeId(chargeId) && !isPaymentIntentId(paymentIntentId))) {
+			return { kind: "ignore", note: "Unreadable dispute." };
+		}
+		return {
+			kind: "dispute",
+			disputeId,
+			chargeId: isChargeId(chargeId) ? chargeId : null,
+			paymentIntentId: isPaymentIntentId(paymentIntentId) ? paymentIntentId : null,
+		};
 	}
 	if (event.type === "customer.updated") {
 		const id = idOf(object.id);
@@ -299,6 +359,153 @@ export function subscriptionAccess(
 }
 
 // ---------------------------------------------------------------------------
+// One-off payments, refunds and disputes
+
+export interface StripeCharge {
+	id: string;
+	paymentIntentId: string | null;
+	/** Only in webhook payloads of API versions before basil (2025-03-31). */
+	invoiceId: string | null;
+	amount: number;
+	amountRefunded: number;
+	/** True once the whole charge is refunded. */
+	refunded: boolean;
+	disputed: boolean;
+}
+
+/** Reads a Charge (in any API version). */
+export function readCharge(value: unknown): StripeCharge | null {
+	const object = record(value);
+	const id = idOf(object?.id);
+	if (!object || !isChargeId(id)) return null;
+	const paymentIntentId = idOf(object.payment_intent);
+	const invoiceId = idOf(object.invoice);
+	return {
+		id,
+		paymentIntentId: isPaymentIntentId(paymentIntentId) ? paymentIntentId : null,
+		invoiceId: typeof invoiceId === "string" && INVOICE_ID.test(invoiceId) ? invoiceId : null,
+		amount: amountOf(object.amount),
+		amountRefunded: amountOf(object.amount_refunded),
+		refunded: object.refunded === true,
+		disputed: object.disputed === true,
+	};
+}
+
+/** What a charge's refunds and disputes mean for the payment's order and grant. */
+export function chargeOutcome(
+	charge: Pick<StripeCharge, "refunded" | "amountRefunded" | "disputed">,
+): { status: "paid" | "partially_refunded" | "refunded" | "disputed"; revoke: string | null } {
+	if (charge.disputed) return { status: "disputed", revoke: "disputed" };
+	if (charge.refunded) return { status: "refunded", revoke: "refunded" };
+	if (charge.amountRefunded > 0) return { status: "partially_refunded", revoke: null };
+	return { status: "paid", revoke: null };
+}
+
+export interface StripePayment {
+	sessionId: string;
+	/** `paid`, `unpaid` (a delayed payment method still processing) or `no_payment_required`. */
+	paymentStatus: string;
+	paymentIntentId: string | null;
+	customerId: string | null;
+	email: string | null;
+	/** The site user who started the checkout (`client_reference_id`). */
+	userId: string | null;
+	/** `tip` for tips; anything else bought through checkout is a product. */
+	kind: "tip" | "product";
+	amount: number;
+	currency: string | null;
+	/** Prices bought, with the access a price's `access_days` metadata limits it to. */
+	prices: Array<{ id: string; accessDays: number | null }>;
+	/** The payment's charge, when the payment intent and its latest charge were expanded. */
+	charge: StripeCharge | null;
+	/** When the session was created, in milliseconds. */
+	created: number | null;
+}
+
+function accessDays(price: Record<string, unknown>): number | null {
+	const value = record(price.metadata)?.access_days;
+	const days = typeof value === "string" && /^\d{1,6}$/.test(value.trim()) ? Number(value) : value;
+	return typeof days === "number" && Number.isInteger(days) && days > 0 && days <= MAX_ACCESS_DAYS
+		? days
+		: null;
+}
+
+/**
+ * Reads a Checkout Session in payment mode, as `GET /v1/checkout/sessions/:id`
+ * returns it with `line_items` and `payment_intent.latest_charge` expanded.
+ */
+export function readPaymentSession(value: unknown): StripePayment | null {
+	const object = record(value);
+	if (!object || !isSessionId(object.id) || object.mode !== "payment") return null;
+	const lineItems = record(object.line_items)?.data;
+	const prices: StripePayment["prices"] = [];
+	for (const item of Array.isArray(lineItems) ? lineItems : []) {
+		const price = record(record(item)?.price);
+		const id = idOf(price);
+		if (price && typeof id === "string" && PRICE_ID.test(id) && !prices.some((p) => p.id === id)) {
+			prices.push({ id, accessDays: accessDays(price) });
+		}
+	}
+	const intent = record(object.payment_intent);
+	const paymentIntentId = idOf(object.payment_intent);
+	const metadata = record(object.metadata);
+	const customerId = idOf(object.customer);
+	return {
+		sessionId: object.id,
+		paymentStatus: typeof object.payment_status === "string" ? object.payment_status : "unpaid",
+		paymentIntentId: isPaymentIntentId(paymentIntentId) ? paymentIntentId : null,
+		customerId: isCustomerId(customerId) ? customerId : null,
+		email: emailOf(record(object.customer_details)?.email) ?? emailOf(object.customer_email),
+		userId: userIdOf(object.client_reference_id),
+		kind: metadata?.kind === "tip" ? "tip" : "product",
+		amount: amountOf(object.amount_total),
+		currency: currencyOf(object.currency),
+		prices,
+		charge: intent ? readCharge(intent.latest_charge) : null,
+		created: seconds(object.created),
+	};
+}
+
+/**
+ * The subscription and customer behind a charge, from
+ * `GET /v1/invoice_payments?payment[payment_intent]=…&expand[]=data.invoice`
+ * (basil and later: charges no longer name their invoice).
+ */
+export function readInvoicePayments(
+	body: unknown,
+): { invoiceId: string; subscriptionId: string | null; customerId: string | null } | null {
+	const data = record(body)?.data;
+	if (!Array.isArray(data)) return null;
+	for (const item of data) {
+		const invoice = record(record(item)?.invoice);
+		const invoiceId = idOf(record(item)?.invoice);
+		if (!invoice || typeof invoiceId !== "string" || !INVOICE_ID.test(invoiceId)) continue;
+		const subscriptionId = invoiceSubscription(invoice);
+		const customerId = idOf(invoice.customer);
+		return {
+			invoiceId,
+			subscriptionId: isSubscriptionId(subscriptionId) ? subscriptionId : null,
+			customerId: isCustomerId(customerId) ? customerId : null,
+		};
+	}
+	return null;
+}
+
+/** The subscription and customer of an invoice (`GET /v1/invoices/:id`). */
+export function readInvoice(
+	body: unknown,
+): { subscriptionId: string | null; customerId: string | null } | null {
+	const invoice = record(body);
+	if (!invoice || typeof invoice.id !== "string" || !INVOICE_ID.test(invoice.id)) return null;
+	const subscriptionId = invoiceSubscription(invoice);
+	const customerId = idOf(invoice.customer);
+	return {
+		subscriptionId: isSubscriptionId(subscriptionId) ? subscriptionId : null,
+		customerId: isCustomerId(customerId) ? customerId : null,
+	};
+}
+
+// ---------------------------------------------------------------------------
 // API
 
 export type FormValue =
@@ -339,9 +546,32 @@ export function subscriptionUrl(id: string): string {
 	return `${STRIPE_API}/subscriptions/${id}?${formEncode({ expand: ["customer"] })}`;
 }
 
+export function checkoutSessionUrl(id: string): string {
+	return `${STRIPE_API}/checkout/sessions/${id}?${formEncode({
+		expand: ["line_items", "payment_intent.latest_charge"],
+	})}`;
+}
+
+export function invoicePaymentsUrl(paymentIntentId: string): string {
+	return `${STRIPE_API}/invoice_payments?${formEncode({
+		payment: { type: "payment_intent", payment_intent: paymentIntentId },
+		expand: ["data.invoice"],
+		limit: 10,
+	})}`;
+}
+
+export function invoiceUrl(id: string): string {
+	return `${STRIPE_API}/invoices/${id}`;
+}
+
+export function chargeUrl(id: string): string {
+	return `${STRIPE_API}/charges/${id}`;
+}
+
 export interface CheckoutInput {
 	priceId: string;
-	userId: string;
+	/** Null for a guest checkout: the payment is matched to an account later, by email. */
+	userId: string | null;
 	tier: string;
 	successUrl: string;
 	cancelUrl: string;
@@ -352,17 +582,68 @@ export interface CheckoutInput {
 }
 
 export function checkoutParams(input: CheckoutInput): Record<string, FormValue> {
-	const metadata = { userId: input.userId, tier: input.tier };
+	const metadata = { userId: input.userId ?? undefined, tier: input.tier };
 	return {
 		mode: "subscription",
 		line_items: [{ price: input.priceId, quantity: 1 }],
 		success_url: input.successUrl,
 		cancel_url: input.cancelUrl,
-		client_reference_id: input.userId,
+		client_reference_id: input.userId ?? undefined,
 		customer: input.customerId ?? undefined,
 		customer_email: input.customerId ? undefined : (input.email ?? undefined),
 		metadata,
 		subscription_data: { metadata },
+	};
+}
+
+export interface PaymentInput {
+	/** A price (a product) or an amount (a tip). */
+	item:
+		| { kind: "product"; priceId: string; product: string }
+		| { kind: "tip"; amount: number; currency: string; label: string };
+	/** Null for a guest checkout. */
+	userId: string | null;
+	successUrl: string;
+	cancelUrl: string;
+	customerId: string | null;
+	email: string | null;
+}
+
+/**
+ * A one-off Checkout Session (`mode=payment`). It always creates (or reuses)
+ * a Stripe customer, so purchases and tips belong to a customer the ledger
+ * can match by user or email like subscriptions. Tips use `price_data`, an
+ * amount set at checkout, with the donate button.
+ */
+export function paymentParams(input: PaymentInput): Record<string, FormValue> {
+	const { item } = input;
+	const metadata =
+		item.kind === "tip"
+			? { userId: input.userId ?? undefined, kind: "tip" }
+			: { userId: input.userId ?? undefined, kind: "product", product: item.product };
+	return {
+		mode: "payment",
+		line_items: [
+			item.kind === "tip"
+				? {
+						price_data: {
+							currency: item.currency,
+							unit_amount: item.amount,
+							product_data: { name: item.label },
+						},
+						quantity: 1,
+					}
+				: { price: item.priceId, quantity: 1 },
+		],
+		submit_type: item.kind === "tip" ? "donate" : undefined,
+		success_url: input.successUrl,
+		cancel_url: input.cancelUrl,
+		client_reference_id: input.userId ?? undefined,
+		customer: input.customerId ?? undefined,
+		customer_creation: input.customerId ? undefined : "always",
+		customer_email: input.customerId ? undefined : (input.email ?? undefined),
+		metadata,
+		payment_intent_data: { metadata },
 	};
 }
 
@@ -419,6 +700,20 @@ export function stripeClient(http: Fetcher, key: string) {
 				`${STRIPE_API}/checkout/sessions`,
 				checkoutParams(input),
 			),
+		createPaymentSession: (input: PaymentInput) =>
+			call<{ id: string; url: string }>(
+				"POST",
+				`${STRIPE_API}/checkout/sessions`,
+				paymentParams(input),
+			),
+		/** A payment-mode session with its line items and the payment's latest charge. */
+		getCheckoutSession: (id: string) =>
+			call<Record<string, unknown>>("GET", checkoutSessionUrl(id)),
+		/** The invoice payments of a payment intent, with their invoices. */
+		listInvoicePayments: (paymentIntentId: string) =>
+			call<Record<string, unknown>>("GET", invoicePaymentsUrl(paymentIntentId)),
+		getInvoice: (id: string) => call<Record<string, unknown>>("GET", invoiceUrl(id)),
+		getCharge: (id: string) => call<Record<string, unknown>>("GET", chargeUrl(id)),
 		createPortalSession: (customerId: string, returnUrl: string) =>
 			call<{ url: string }>("POST", `${STRIPE_API}/billing_portal/sessions`, {
 				customer: customerId,

@@ -412,12 +412,12 @@ describe("Stripe webhooks", () => {
 			object: "payment_intent",
 		});
 		expect(await deliver(unused)).toEqual({ status: 200, text: "Ignored." });
-		const oneOff = stripeEvent("checkout.session.completed", {
+		const setup = stripeEvent("checkout.session.completed", {
 			id: "cs_2",
-			mode: "payment",
+			mode: "setup",
 			customer: "cus_B",
 		});
-		expect((await deliver(oneOff)).text).toBe("Ignored.");
+		expect((await deliver(setup)).text).toBe("Ignored.");
 		expect(await host.inspect.storage.get("events", `stripe:${unused.id}`)).toMatchObject({
 			state: "ignored",
 			note: "Not used: payment_intent.succeeded.",
@@ -548,6 +548,7 @@ describe("readers", () => {
 		expect((await asReader("access/me")).body).toEqual({
 			signedIn: true,
 			tiers: [],
+			products: [],
 			memberships: [],
 			canManage: false,
 		});
@@ -619,7 +620,8 @@ describe("account deletion", () => {
 		expect(purged.body).toEqual({
 			ok: true,
 			cancelled: 1,
-			deleted: { customers: 1, grants: 1, linked_emails: 0 },
+			deleted: { customers: 1, grants: 1, linked_emails: 0, orders: 0, preferences: 0 },
+			anonymised: { orders: 0 },
 		});
 		expect(stripeRequests("/subscriptions/sub_A").at(-1)?.method).toBe("DELETE");
 		expect(await host.inspect.storage.list("customers")).toEqual([]);

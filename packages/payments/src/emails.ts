@@ -6,7 +6,7 @@
  */
 import { withinLimit } from "@matterandmotion/emdash-plugin-toolkit";
 import type { PluginContext } from "emdash/plugin";
-import { absoluteUrl, stores } from "./context.js";
+import { absoluteUrl, siteName, stores } from "./context.js";
 import { normalizeEmail } from "./ledger.js";
 import {
 	LINK_TTL_MS,
@@ -27,15 +27,6 @@ type RouteUser = { id: string; email: string } | undefined;
 const LINK_REQUESTS_PER_HOUR = 5;
 /** Confirmation emails one address may get an hour; more requests are dropped silently. */
 const LINK_EMAILS_PER_ADDRESS_PER_HOUR = 3;
-
-function siteName(ctx: PluginContext): string {
-	if (ctx.site.name?.trim()) return ctx.site.name.trim();
-	try {
-		return new URL(ctx.site.url).host;
-	} catch {
-		return "this site";
-	}
-}
 
 /**
  * `{ email }`: emails a confirmation link to the address. Addresses already

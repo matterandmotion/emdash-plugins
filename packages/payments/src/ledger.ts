@@ -6,7 +6,7 @@
  */
 import type { TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
 
-export type Provider = "stripe" | "patreon";
+export type Provider = "stripe" | "patreon" | "kofi";
 
 export type EventState = "received" | "applied" | "ignored";
 
@@ -28,7 +28,11 @@ export interface EventRecord {
 	lastError: string | null;
 }
 
-/** A provider customer (`customers` collection), keyed `<provider>:<customer id>`. */
+/**
+ * A provider customer (`customers` collection), keyed `<provider>:<customer id>`.
+ * Ko-fi has no customer IDs: its supporters are `kofi:<first 32 hex digits of
+ * the SHA-256 of their email>`.
+ */
 export interface Customer {
 	provider: Provider;
 	providerId: string;
@@ -44,12 +48,14 @@ export type GrantStatus = "active" | "ended";
 
 /**
  * What a customer pays for (`grants` collection), keyed `<provider>:<source id>`:
- * a Stripe subscription (`stripe:sub_…`) or a Patreon membership
- * (`patreon:<member id>`).
+ * a Stripe subscription (`stripe:sub_…`), a Stripe one-off purchase
+ * (`stripe:pi_…`), a Patreon membership (`patreon:<member id>`), a Ko-fi
+ * membership (`kofi:member-<email hash>`) or a Ko-fi shop order
+ * (`kofi:<transaction id>`).
  */
 export interface Grant {
 	provider: Provider;
-	kind: "subscription" | "membership";
+	kind: "subscription" | "membership" | "product";
 	sourceId: string;
 	/** The customer document's key. */
 	customer: string;
@@ -69,8 +75,57 @@ export interface Grant {
 	cancelAtPeriodEnd: boolean;
 	/** When the provider state was read (ms); older state never overwrites newer. */
 	sourceUpdatedAt: number;
+	/**
+	 * Why access was taken away (`refunded`, `disputed`, or an admin's reason).
+	 * Sticky: provider events and the reconcile never write it, so only an
+	 * admin clears it (`grants/clear-revocation`). Absent or null: not revoked.
+	 */
+	revokedReason?: string | null;
+	revokedAt?: string | null;
 	createdAt: string;
 	updatedAt: string;
+}
+
+export type OrderKind = "tip" | "product" | "donation" | "shop" | "commission";
+
+export type OrderStatus = "paid" | "partially_refunded" | "refunded" | "disputed";
+
+/**
+ * One completed one-off payment (`orders` collection), keyed
+ * `<provider>:<payment id>` (`stripe:pi_…`, `kofi:<transaction id>`). No card
+ * or address data. `account/purge` replaces a reader's orders with anonymised
+ * totals keyed `anon:<random>`.
+ */
+export interface Order {
+	provider: Provider;
+	/** The provider's payment ID; null once anonymised. */
+	paymentId: string | null;
+	kind: OrderKind;
+	/** In the currency's smallest unit (cents). */
+	amount: number;
+	/** Lowercase ISO 4217 code. */
+	currency: string;
+	status: OrderStatus;
+	/** Refunded so far, in the smallest unit. */
+	amountRefunded: number;
+	/** What was bought (`stripe:price_…`, `kofi:shop:<code>`); empty for tips and donations. */
+	refs: string[];
+	/** The customer document's key, the site user and the email, when known. */
+	customer: string | null;
+	userId: string | null;
+	email: string | null;
+	/**
+	 * `public` when the supporter made the payment public (Ko-fi's `is_public`):
+	 * the opt-in supporter wall lists those, with name and message.
+	 */
+	visibility: "public" | "private";
+	name: string | null;
+	message: string | null;
+	paidAt: string;
+	createdAt: string;
+	updatedAt: string;
+	/** True for the anonymised totals `account/purge` keeps. */
+	anonymised?: boolean;
 }
 
 export function eventKey(provider: Provider, eventId: string): string {
@@ -83,6 +138,10 @@ export function customerKey(provider: Provider, customerId: string): string {
 
 export function grantKey(provider: Provider, sourceId: string): string {
 	return `${provider}:${sourceId}`;
+}
+
+export function orderKey(provider: Provider, paymentId: string): string {
+	return `${provider}:${paymentId}`;
 }
 
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -176,16 +235,22 @@ export function customerChanges(
 	return set;
 }
 
+/** A grant's fields a provider sync may write: never `createdAt` or a revocation. */
+export function grantChanges(grant: Grant): Partial<Grant> {
+	const { createdAt: _createdAt, revokedReason: _reason, revokedAt: _at, ...changes } = grant;
+	return changes;
+}
+
 /**
  * Writes a grant unless the stored one was read from the provider later.
- * Returns what happened.
+ * A revocation on the stored grant stays. Returns what happened.
  */
 export async function writeGrant(
 	grants: TypedStore<Grant>,
 	key: string,
 	grant: Grant,
 ): Promise<"created" | "updated" | "stale"> {
-	const { createdAt: _createdAt, ...changes } = grant;
+	const changes = grantChanges(grant);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const updated = await grants.updateIf(key, {
 			where: { sourceUpdatedAt: { lt: grant.sourceUpdatedAt } },

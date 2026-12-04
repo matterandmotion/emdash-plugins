@@ -1,7 +1,8 @@
 /**
  * Site-side helpers: ask the plugin, in-process, whether the signed-in reader
- * holds a tier, and list the tiers for a support page. They call hub-only
- * routes, which readers can't reach over HTTP.
+ * holds a tier or a product, list the tiers, products and tip options for a
+ * support page, and read the supporter wall. They call hub-only routes, which
+ * readers can't reach over HTTP.
  *
  * A page whose content depends on the reader must never be cached: call
  * `noStore(Astro)` and give it no route cache rule.
@@ -25,9 +26,17 @@ export interface Access {
 	allowed: boolean;
 	/**
 	 * `ok`, `no-tier` (no active membership that high), `unknown-tier`,
-	 * `signed-out`, or `unavailable` (the plugin couldn't be reached).
+	 * `no-product`, `unknown-product`, `signed-out`, or `unavailable` (the
+	 * plugin couldn't be reached).
 	 */
-	reason: "ok" | "no-tier" | "unknown-tier" | "signed-out" | "unavailable";
+	reason:
+		| "ok"
+		| "no-tier"
+		| "unknown-tier"
+		| "no-product"
+		| "unknown-product"
+		| "signed-out"
+		| "unavailable";
 	/** Slugs of the tiers the reader holds, highest first. */
 	tiers: string[];
 }
@@ -41,6 +50,25 @@ export interface PublicTier {
 	stripePrices: string[];
 	/** Patreon tier IDs that give the tier, for "join on Patreon" links. */
 	patreonTiers: string[];
+	/** Ko-fi membership tier names that give the tier (lowercased). */
+	kofiTiers: string[];
+}
+
+export interface CheckoutOptions {
+	/** False until the site saves a Stripe key. */
+	stripe: boolean;
+	/** Lowercase ISO 4217 code tips are paid in. */
+	currency: string;
+	/** Tip bounds and suggestions, in the currency's smallest unit. */
+	tip: { min: number; max: number; presets: number[] };
+	/** Whether readers who aren't signed in can pay, and whether they need a Turnstile token. */
+	guest: { enabled: boolean; turnstile: boolean };
+	products: Array<{
+		slug: string;
+		name: string;
+		description: string | null;
+		stripePrices: string[];
+	}>;
 }
 
 type RouteHandler = (
@@ -98,9 +126,10 @@ export function noStore(astro: AstroLike): void {
 }
 
 /**
- * Whether the signed-in reader holds `tier` (or a higher-ranked one). Without
- * a tier, whether they hold any. Memberships are found by the reader's user
- * ID, by their account email and by the addresses they linked and confirmed
+ * Whether the signed-in reader holds `tier` (or a higher-ranked one), or
+ * owns `product` (by slug). Without either, whether they hold any tier.
+ * Memberships and purchases are found by the reader's user ID, by their
+ * account email and by the addresses they linked and confirmed
  * (`emails/link`), so pass `email: null` when the site's accounts don't prove
  * their email addresses.
  *
@@ -114,7 +143,7 @@ export function noStore(astro: AstroLike): void {
  */
 export async function getAccess(
 	astro: AstroLike,
-	query: { tier?: string | null; email?: string | null } = {},
+	query: { tier?: string | null; product?: string; email?: string | null } = {},
 	options: PaymentsOptions = {},
 ): Promise<Access> {
 	const user = signedInUser(astro);
@@ -123,7 +152,12 @@ export async function getAccess(
 	const result = await hub<Omit<Access, "signedIn">>(
 		astro,
 		"access/check",
-		{ userId: user.id, email, tier: query.tier ?? null },
+		{
+			userId: user.id,
+			email,
+			tier: query.tier ?? null,
+			...(query.product ? { product: query.product } : {}),
+		},
 		options,
 	);
 	if (!result) return { signedIn: true, allowed: false, reason: "unavailable", tiers: [] };
@@ -180,5 +214,56 @@ export async function getTiers(
 		description: tier.description,
 		stripePrices: refsOf(tier.refs, "stripe"),
 		patreonTiers: refsOf(tier.refs, "patreon"),
+		kofiTiers: refsOf(tier.refs, "kofi").filter((name) => !name.startsWith("shop:")),
 	}));
+}
+
+/**
+ * The currency, tip bounds and presets, products and guest checkout, for a
+ * support page. Null when the plugin is unavailable.
+ */
+export async function getCheckoutOptions(
+	astro: AstroLike,
+	options: PaymentsOptions = {},
+): Promise<CheckoutOptions | null> {
+	return hub<CheckoutOptions>(astro, "checkout/options", {}, options);
+}
+
+/**
+ * The supporter wall: the newest public Ko-fi donations, names and messages
+ * only (escape them when rendering; Astro's `{…}` does). Empty unless the
+ * site turned the wall on.
+ */
+export async function getSupporterWall(
+	astro: AstroLike,
+	query: { limit?: number } = {},
+	options: PaymentsOptions = {},
+): Promise<Array<{ name: string; message: string | null }>> {
+	const pluginId = options.pluginId ?? DEFAULT_PLUGIN_ID;
+	const limit = query.limit ?? 20;
+	const path = "/supporters/wall";
+	const request = new Request(
+		`http://localhost/_emdash/api/plugins/${pluginId}${path}?limit=${encodeURIComponent(String(limit))}`,
+		{ method: "GET" },
+	);
+	try {
+		const direct = (astro.locals as { emdash?: { handlePluginApiRoute?: RouteHandler } }).emdash
+			?.handlePluginApiRoute;
+		let result: { success: boolean; data?: unknown };
+		if (direct) {
+			result = await direct(pluginId, "GET", path, request);
+		} else {
+			const { withEmDashRuntime } = await import("emdash/middleware");
+			result = (await withEmDashRuntime((runtime) =>
+				runtime.handlePluginApiRoute(pluginId, "GET", path, request),
+			)) as { success: boolean; data?: unknown };
+		}
+		const data = result.success
+			? (result.data as { supporters?: Array<{ name: string; message: string | null }> })
+			: null;
+		return data?.supporters ?? [];
+	} catch (error) {
+		console.error("[emdash-payments] supporters/wall failed:", error);
+		return [];
+	}
 }

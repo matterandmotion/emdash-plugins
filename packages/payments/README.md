@@ -1,8 +1,8 @@
 # @matterandmotion/emdash-payments
 
-Supporter tiers and access for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers subscribe through Stripe or pledge on Patreon, the plugin keeps a ledger of who supports at which tier, and the site asks it one question before showing anything gated: does this reader hold this tier?
+Supporter tiers and access for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers subscribe through Stripe, pledge on Patreon or join on Ko-fi, tip, or buy things once; the plugin keeps a ledger of who supports at which tier and who bought what, and the site asks it one question before showing anything gated: does this reader hold this tier, or own this product?
 
-> **Status: pre-release (0.x).** Stripe subscriptions, Patreon memberships and linked emails work. Ko-fi, one-off payments and the admin pages come next. Settings and routes may change between minor versions.
+> **Status: pre-release (0.x).** Stripe subscriptions, tips and purchases (also for guests), refunds and disputes, Patreon memberships, Ko-fi, linked emails and the supporters list work. The admin pages come next. Settings and routes may change between minor versions.
 
 ```
 pnpm add @matterandmotion/emdash-payments
@@ -19,13 +19,15 @@ It's a standard-format plugin, so it also runs sandboxed (`sandboxed: [payments]
 
 ## How it works
 
-- **Tiers** have a rank (higher ranks include lower ones) and the Stripe prices and Patreon tiers that give them. A reader holds a tier while one of their memberships pays for one of its prices or Patreon tiers.
-- **Webhooks keep the ledger.** Stripe and Patreon send signed events to the plugin. It checks the signature over the raw body, records each delivery once, re-reads the subscription or member from the provider (so events arriving late or out of order can't roll anything back), and updates the reader's membership.
+- **Tiers** have a rank (higher ranks include lower ones) and the Stripe prices, Patreon tiers and Ko-fi tiers that give them. A reader holds a tier while one of their memberships pays for one of them.
+- **Products** are things bought once (an ebook, a bundle, an archive pass): a slug with the Stripe prices and Ko-fi shop items that give it. They have no rank; a page asks for one by slug.
+- **Orders** record each one-off payment (a tip, a purchase, a Ko-fi donation or shop order): amount, currency, kind and status. No card or address data.
+- **Webhooks keep the ledger.** Stripe, Patreon and Ko-fi send events to the plugin. It checks the signature (Ko-fi: the verification token) over the raw body, records each delivery once, re-reads the subscription, member or checkout from the provider where it can (so events arriving late or out of order can't roll anything back), and updates the reader's membership, order or purchase.
 - **A nightly check catches what webhooks missed.** It pages through the Patreon campaign's members, a few pages a run, and closes memberships of patrons who left or stopped paying.
-- **Memberships belong to readers** through the site user who started a Stripe checkout, through the reader's account email, or through other addresses the reader proved they own (linked emails). Patrons are matched by the email Patreon has for them.
+- **Memberships and purchases belong to readers** through the site user who started a Stripe checkout, through the reader's account email, or through other addresses the reader proved they own (linked emails). Patrons, Ko-fi supporters and guests (who paid without signing in) are matched by the email they paid with.
 - **The site decides what is gated.** Pages ask `getAccess()` (or `emdash-releases`' `getEarlyEntry` with `tierCheck()`), and the plugin answers yes or no. Public plugin routes never decide access.
 
-Changing which prices or Patreon tiers give a tier applies to existing supporters at once, because memberships record what was paid for and tiers decide what that unlocks.
+Changing which prices or Patreon or Ko-fi tiers give a tier (or which items give a product) applies to existing supporters at once, because memberships and purchases record what was paid for, and tiers and products decide what that unlocks. A price or shop item belongs to one tier or one product, never both.
 
 ## Access rules
 
@@ -36,7 +38,7 @@ Changing which prices or Patreon tiers give a tier applies to existing supporter
 | `past_due` (a renewal failed; Stripe retries) | For `graceDays` after the unpaid period started (3 by default) |
 | `canceled`, `unpaid`, `paused`, `incomplete` | None |
 
-To take access away at once (a refund, a dispute), cancel the subscription immediately in Stripe.
+A refund or a dispute takes access away at once and keeps it away until an admin clears it (see "Refunds and disputes").
 
 | Patreon member (`patron_status`, last charge) | Access |
 |---|---|
@@ -49,22 +51,47 @@ To take access away at once (a refund, a dispute), cancel the subscription immed
 
 A patron holds the site tiers mapped to their `currently_entitled_tiers`, so a patron with no tier (a custom amount) holds none. Patrons who hide their email from creators can't be matched to a reader yet.
 
+| Ko-fi payment | Access |
+|---|---|
+| Membership payment (`is_subscription_payment`) with a `tier_name` | The site tier mapped to that Ko-fi tier name, until a month after the payment plus `graceDays`; each payment extends it |
+| Membership payment without a tier | None (Ko-fi sends no tier to map) |
+| Shop order | The products mapped to the items' direct link codes, with no end |
+| Donation, commission | None (an order, and a supporter wall entry when public) |
+
+Ko-fi sends no cancellations, so a membership lapses when its payments stop.
+
+| Purchase (Stripe one-off) | Access |
+|---|---|
+| A price mapped to a product | The product, with no end, unless the price's metadata sets `access_days` (then that many days from the payment) |
+| Refunded in full, or disputed | None, until an admin clears it |
+| Refunded in part | Unchanged (the order is marked) |
+
 ## Setting up Stripe
 
 Start in test mode; the steps are the same for live mode, with live keys.
 
 1. **Encryption key.** The Stripe keys are saved encrypted, so the site needs `EMDASH_ENCRYPTION_KEY` (`npx emdash secrets generate`; on Cloudflare, `wrangler secret put EMDASH_ENCRYPTION_KEY`). Keep a copy: losing it loses every saved secret.
-2. **API key.** In Stripe, create a restricted key with **Write** for Checkout Sessions, Customer portal and Subscriptions, and **Read** for Customers. Paste it into the plugin's settings as *Stripe API key*.
+2. **API key.** In Stripe, create a restricted key with:
+   - **Write** for Checkout Sessions (starting checkouts, and re-reading finished one-off checkouts), Customer portal and Subscriptions (cancelling on account deletion);
+   - **Read** for Customers (subscriptions are read with their customer), PaymentIntents and Charges (a finished one-off checkout is re-read with its payment and charge, to see refunds and disputes; a dispute that names only its charge is looked up), and Invoices (a refunded or disputed renewal is traced to its subscription through the invoice payments list, `GET /v1/invoice_payments`).
+
+   Paste it into the plugin's settings as *Stripe API key*. If a call lacks a permission, Stripe's error message (in the webhook log and the overview) names the one to add.
 3. **Webhook.** In Stripe's Workbench, add a webhook endpoint with a *snapshot* payload:
    - URL: `https://<your site>/_emdash/api/plugins/mm-payments/webhooks/stripe`
-   - Events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `customer.updated`
+   - Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `customer.updated`, `charge.refunded`, `charge.dispute.created`
 
-   Paste its signing secret (`whsec_…`) into the plugin's settings.
+   Paste its signing secret (`whsec_…`) into the plugin's settings. (`checkout.session.async_payment_succeeded` completes one-off payments made with a delayed payment method, such as a bank debit; `charge.refunded` and `charge.dispute.created` take access away.) If you set the endpoint up before, add the three new events to it.
 4. **Customer portal.** In Stripe's billing settings, save the customer portal settings once (cancellation, payment methods, and plan switching between your tiers' prices). Readers manage their membership there.
 5. **Tiers.** Create a product and a recurring price for each tier in Stripe, then save the tiers (an admin page comes later; for now, the `tiers/save` route):
 
    ```json
    { "slug": "supporter", "name": "Supporter", "rank": 1, "description": "Read new chapters early.", "stripePrices": ["price_1Abc…"] }
+   ```
+
+6. **Products and tips (optional).** For things sold once, create a product with a one-time price in Stripe, then save a site product with the `products/save` route. To limit how long a purchase gives access (an archive pass for a year, say), set the price's metadata `access_days` (here `365`). Tips need nothing in Stripe: set `currency`, `tipMin`, `tipMax` and `tipPresets` in the plugin's settings.
+
+   ```json
+   { "slug": "artbook", "name": "Artbook", "description": "Every sketch, as a PDF.", "stripePrices": ["price_1Def…"] }
    ```
 
 The `overview` route lists anything missing, the webhook URL to give Stripe, and webhook events that failed to apply.
@@ -93,6 +120,63 @@ The creator does these steps with their own Patreon account. Patreon has no test
 - If the access token stops working (it expired, or you refreshed it on the clients page), the overview says the nightly check stopped, and webhook events fail to apply. Paste the new token: Patreon retries failed webhooks for about a week, and the nightly check catches up.
 - After repeated failures Patreon may pause the webhook. Unpause it on the webhooks page; Patreon then resends what it queued.
 - Patrons manage their pledges on Patreon. Deleting an account on the site cancels nothing there.
+
+## Setting up Ko-fi
+
+The creator does these steps with their own Ko-fi account. Ko-fi has no test mode, but its webhooks page sends test payments.
+
+1. **Encryption key.** As for Stripe: the Ko-fi verification token is saved encrypted, so the site needs `EMDASH_ENCRYPTION_KEY`.
+2. **Webhook URL.** Signed in to Ko-fi, open the [webhooks page](https://ko-fi.com/manage/webhooks) (part of Ko-fi's API settings). Paste `https://<your site>/_emdash/api/plugins/mm-payments/webhooks/kofi` as the webhook URL and save it.
+3. **Verification token.** On the same page, open **Advanced** and copy the **Verification Token**. Paste it into the plugin's settings as *Ko-fi verification token*. Until it's set, the webhook answers 503.
+4. **Test.** Use the page's test buttons (a donation, a membership, a shop order). The `events` admin route lists each delivery with what it changed.
+5. **Tiers.** Map your Ko-fi membership tiers to site tiers by name (Ko-fi sends the tier's name; it's compared without regard to case or extra spaces):
+
+   ```json
+   { "slug": "supporter", "name": "Supporter", "rank": 1, "stripePrices": ["price_1Abc…"], "kofiTiers": ["Coffee Club"] }
+   ```
+
+6. **Shop items (optional).** Map shop items to products by their direct link code, the last part of the item's link (`ko-fi.com/s/<code>`):
+
+   ```json
+   { "slug": "artbook", "name": "Artbook", "stripePrices": ["price_1Def…"], "kofiShopItems": ["1a2b3c4d5e"] }
+   ```
+
+7. **Supporter wall (optional).** Turn on *Supporter wall* to list public donations (names and messages only) through `supporters/wall`.
+
+**How Ko-fi deliveries are handled.** Ko-fi has no API to read a payment back, so the delivery is all the plugin knows. Each delivery is recorded once by its `message_id`, and each payment once by its `kofi_transaction_id`, so a delivery sent again, or the same payment in a new delivery, changes nothing. A membership only moves forward: its grant is written with the payment's `timestamp`, so a payment delivered after a later one is recorded but ignored. Supporters are matched to readers by the email Ko-fi sends; payments without an email are recorded but can't give access. Anything but a 200 makes Ko-fi send the delivery again, "a reasonable number of times with the same message_id" (Ko-fi's help centre), so a payment the plugin fails to apply (answered 500, and listed in the overview) is applied on a retry, and a delivery answered 503 while the site's storage indexes are still being created (P23) is recorded on a retry too. Ko-fi sends no refunds: revoke access yourself with `grants/revoke`.
+
+## Tips, purchases and guest checkout
+
+Signed-in readers tip with `checkout/tip` `{ amount }` (in the currency's smallest unit, within `tipMin` and `tipMax` or one of `tipPresets`) and buy with `checkout/product` `{ product, price? }`. Both use Stripe Checkout in payment mode, reuse the reader's Stripe customer (or create one), and answer `{ ok, url }`. A finished checkout writes an order and, for a purchase, the reader's access to the product.
+
+Readers who aren't signed in pay with `checkout/guest`, a public route:
+
+```js
+const result = await fetch("/_emdash/api/plugins/mm-payments/checkout/guest", {
+	method: "POST",
+	headers: { "content-type": "application/json" },
+	body: JSON.stringify({ kind: "tier", tier: "supporter", email, turnstileToken }),
+	// or { kind: "product", product: "artbook" }, or { kind: "tip", amount: 500 }
+}).then((response) => response.json());
+if (result.data.ok) location.href = result.data.url;
+// result.data.error: "invalid-kind", "invalid-amount", "invalid-email", "unknown-tier", "unknown-product",
+// "no-price", "rate-limited", "turnstile-failed", "busy", "guest-checkout-off", "not-configured" or "stripe-error"
+```
+
+A guest's payment belongs to nobody until a reader signs in with the address they paid with, or links it (see "Linked emails"); then it counts like any other. Guest checkouts are limited to 5 an hour per client network (an IPv6 /64 counts as one client; the network is stored only as a keyed hash) and to `guestCheckoutsPerHour` for the whole site (30 by default; 0 turns guest checkout off). With a `turnstileSecretKey`, each guest checkout also needs a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) token from a widget on the support page (`turnstileToken`); failed checks don't use up the site's allowance.
+
+## Refunds and disputes
+
+- A **full refund** (`charge.refunded`) or a **dispute** (`charge.dispute.created`) marks the payment's order `refunded` or `disputed`, and takes away the access the payment gave: the purchase, or, for a subscription renewal, the subscription. A **partial refund** only marks the order (`partially_refunded`, with the amount refunded).
+- The revocation **sticks**: later subscription events and the nightly Patreon check never undo it. Refunding a renewal doesn't cancel the subscription, so cancel it in Stripe if you mean to end it. When you've settled it (a dispute won, say), clear it with `grants/clear-revocation` `{ grant }`; the grant's own dates apply again. `grants/list` `{ userId?, email? }` shows a reader's grants with their keys, and `grants/revoke` `{ grant, reason? }` takes access away by hand (for a Ko-fi refund, say).
+- **How a refunded renewal is found.** From API version `2025-03-31.basil`, which the plugin pins, a Charge no longer names its invoice. The plugin lists the payment intent's invoice payments (`GET /v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=pi_…`, with the invoice expanded) and takes the subscription from the invoice's `parent.subscription_details.subscription`. Webhook payloads from endpoints on older API versions still carry `charge.invoice`, which is read with `GET /v1/invoices/:id`. A refund for a subscription the plugin hasn't seen yet leaves a revoked placeholder, so the subscription stays revoked when it arrives.
+- A refund or dispute of a payment the plugin didn't make is recorded as ignored.
+
+## Supporter emails
+
+Site code can list a tier's current supporters to email them (for example about early access) with the hub-only `supporters/list` `{ tier?, cursor? }`: holders of the tier or a higher one (any tier without `tier`), 50 memberships a page, as `{ ok, supporters: [{ userId, email, tiers }], cursor }`. `email` is the address the supporter pays with; `userId` is the site user when the payment is linked to one (directly, or through a confirmed linked email). A reader with several memberships can appear on more than one page, so dedupe by user and address. Revoked memberships are left out.
+
+Readers opt out with `emails/preferences` `{ supporterEmails: false }` (and back in with `true`; without a value it returns the current choice). Opted-out readers are left out by user and by their account email. Turn *Supporter emails* off to refuse the route altogether (`{ ok: false, error: "disabled" }`).
 
 ## Linked emails
 
@@ -162,7 +246,22 @@ const portal = await call("portal");
 if (portal.ok) location.href = portal.url;
 ```
 
-`access/me` returns the reader's tiers and memberships (provider, active, status, when access ends, whether it renews), for an account page. Patreon memberships are managed on Patreon.
+`access/me` returns the reader's tiers, products and memberships (provider, active, status, when access ends, whether it renews), for an account page. Patreon and Ko-fi memberships are managed there.
+
+**Products, tips and the supporter wall.**
+
+```astro
+---
+import { getAccess, getCheckoutOptions, getSupporterWall, noStore } from "@matterandmotion/emdash-payments/astro";
+
+noStore(Astro);
+const owned = await getAccess(Astro, { product: "artbook" }); // reason "no-product" or "unknown-product" when not
+const options = await getCheckoutOptions(Astro); // currency, tip bounds and presets, products, guest checkout
+const wall = await getSupporterWall(Astro, { limit: 12 }); // [{ name, message }], empty unless turned on
+---
+```
+
+The wall's names and messages come from supporters: render them as text (Astro's `{…}` escapes them), never as HTML.
 
 ## Settings
 
@@ -178,6 +277,14 @@ if (portal.ok) location.href = portal.url;
 | `patreonWebhookSecret` | — | The Patreon webhook's secret. Secret. |
 | `patreonCampaignId` | — | The campaign's numeric ID (`patreon/campaigns` lists it). |
 | `linkConfirmPath` | `/account/emails/confirm` | The site page confirmation links open, with `?token=…`. |
+| `currency` | `usd` | The currency tips are paid in. |
+| `tipMin`, `tipMax` | `100`, `50000` | Tip bounds, in the currency's smallest unit. |
+| `tipPresets` | `300, 500, 1000` | Up to six suggested tips (accepted even outside the bounds). |
+| `guestCheckoutsPerHour` | `30` | Guest checkouts the whole site may start an hour; `0` turns guest checkout off. |
+| `turnstileSecretKey` | — | Optional Cloudflare Turnstile secret; guest checkouts then need a token. Secret. |
+| `kofiVerificationToken` | — | The Ko-fi webhook's verification token. Secret. |
+| `supporterWall` | off | List public Ko-fi donations on `supporters/wall`. |
+| `supporterEmails` | on | Allow `supporters/list`. |
 
 ## Routes
 
@@ -185,34 +292,49 @@ if (portal.ok) location.href = portal.url;
 |---|---|---|
 | `POST webhooks/stripe` | Public, signed | Stripe events. |
 | `POST webhooks/patreon` | Public, signed | Patreon `members:*` events (`X-Patreon-Signature`, HMAC-MD5). |
+| `POST webhooks/kofi` | Public, token | Ko-fi payments (form-encoded `data`, checked by its verification token). |
 | `POST checkout/create` | Signed-in readers | `{ tier, price? }`: a Stripe Checkout URL. |
+| `POST checkout/tip` | Signed-in readers | `{ amount }`: a tip checkout URL. |
+| `POST checkout/product` | Signed-in readers | `{ product, price? }`: a purchase checkout URL. |
+| `POST checkout/guest` | Public, rate limited | `{ kind, tier? \| product? \| amount?, price?, email?, turnstileToken? }`: a checkout URL for readers who aren't signed in. |
+| `GET supporters/wall` | Public | `?limit=`: public Ko-fi donations (names and messages), when turned on. |
 | `POST portal` | Signed-in readers | A Stripe billing portal URL. |
 | `POST access/me` | Signed-in readers | The reader's tiers and memberships. |
 | `POST emails/link` | Signed-in readers | `{ email }`: emails a confirmation link. |
 | `POST emails/confirm` | Signed-in readers | `{ token }`: confirms the address for the signed-in reader. |
 | `POST emails/unlink` | Signed-in readers | `{ email }`: removes a linked address or an open request. |
 | `POST emails/list` | Signed-in readers | The reader's linked addresses and open requests. |
-| `POST access/check` | Hub-only | `{ userId, email?, tier? }`: `{ allowed, reason, tiers }`. `email` must be one the reader has proven. |
-| `POST account/export` | Hub-only | `{ userId, email? }`: the reader's customers, memberships and linked emails. |
-| `POST account/purge` | Hub-only | `{ userId, email? }`: cancels the reader's live Stripe subscriptions, then deletes their customers, memberships and linked emails. Deletes nothing if a cancellation fails. Cancels nothing on Patreon. |
+| `POST emails/preferences` | Signed-in readers | `{ supporterEmails? }`: sets or reads the reader's choice of supporter emails. |
+| `POST access/check` | Hub-only | `{ userId, email?, tier?, product? }`: `{ allowed, reason, tiers }`. `email` must be one the reader has proven. |
+| `POST supporters/list` | Hub-only | `{ tier?, cursor? }`: current holders' user IDs and addresses, without readers who opted out. |
+| `POST checkout/options` | Hub-only | The currency, tip bounds and presets, products and guest checkout. |
+| `POST account/export` | Hub-only | `{ userId, email? }`: the reader's customers, memberships, orders, linked emails and preferences. |
+| `POST account/purge` | Hub-only | `{ userId, email? }`: cancels the reader's live Stripe subscriptions, then deletes their customers, memberships, linked emails and preferences, and replaces their orders with anonymised totals (amount, currency, kind, status and day). Deletes nothing if a cancellation fails. Cancels nothing on Patreon or Ko-fi. |
 | `POST tiers/list` | Hub-only, admins | The tiers, highest first. |
-| `POST tiers/save` | Admins | `{ slug, name, rank, description?, stripePrices?, patreonTiers? }`. A price or Patreon tier gives one tier only. |
+| `POST tiers/save` | Admins | `{ slug, name, rank, description?, stripePrices?, patreonTiers?, kofiTiers? }`. A price or Patreon or Ko-fi tier gives one tier only. |
 | `POST tiers/delete` | Admins | `{ slug }`. |
+| `POST products/list` | Hub-only, admins | The products. |
+| `POST products/save` | Admins | `{ slug, name, description?, stripePrices?, kofiShopItems? }`. A price or shop item gives one product only, and never a tier. |
+| `POST products/delete` | Admins | `{ slug }`. |
+| `POST grants/list` | Admins | `{ userId?, email? }`: a reader's grants, with their keys and revocations. |
+| `POST grants/revoke` | Admins | `{ grant, reason? }`: takes access away until cleared. |
+| `POST grants/clear-revocation` | Admins | `{ grant }`: clears a revocation (after a refund, a dispute or `grants/revoke`). |
 | `POST patreon/campaigns` | Admins | The creator's Patreon campaigns and tiers, with their IDs. |
 | `POST patreon/sync` | Admins | Starts the Patreon check now (the first import). |
 | `POST events` | Admins | The webhook log, newest first: `{ state?, cursor? }`. |
-| `POST overview` | Admins | Setup problems, the webhook URLs, the Patreon check's progress, counts and recent events. |
+| `POST overview` | Admins | Setup problems, the webhook URLs (Stripe, Patreon, Ko-fi), the Patreon check's progress, counts and recent events. |
 
 Hub-only routes need `plugins:manage`, which readers never have; site code calls them in-process.
 
 ## Data and limits
 
-- **Storage:** one `events` document per delivery (kept 90 days; Patreon sends no event ID, so a delivery is keyed by a hash of its trigger and body), one `customers` document per Stripe customer or Patreon user (email, and the site user when known), one `grants` document per subscription or Patreon membership, the `tiers`, and one `linked_emails` document per linked or requested address (keyed by the SHA-256 of the address; open requests are deleted once they expire).
+- **Storage:** one `events` document per delivery (kept 90 days; Patreon sends no event ID, so a delivery is keyed by a hash of its trigger and body; Ko-fi's by its `message_id`), one `customers` document per Stripe customer, Patreon user or Ko-fi supporter (email, and the site user when known; a Ko-fi supporter is keyed by a hash of their email), one `grants` document per subscription, membership or purchase, one `orders` document per one-off payment (no card or address data; names and messages only for public Ko-fi donations), the `tiers` and `products`, one `linked_emails` document per linked or requested address (keyed by the SHA-256 of the address; open requests are deleted once they expire), and one `preferences` document per reader who set a preference.
 - **Stripe API:** requests pin API version `2025-03-31.basil`; webhook payloads may use any version.
 - **Patreon API:** v2 (`www.patreon.com/api/oauth2/v2`): one member read per webhook, and pages of 100 members for the nightly check, which keeps its cursor in KV and reads up to five pages a run, a run a minute, until the campaign is done. It stays within a sandboxed plugin's 30 calls a run.
-- **Rate limits:** a reader can start 20 checkouts or portal sessions an hour, and make 5 link requests an hour.
+- **Rate limits:** a reader can start 20 checkouts (of any kind) or portal sessions an hour, and make 5 link requests an hour; guests 5 checkouts an hour per network, and `guestCheckoutsPerHour` site-wide.
+- **Sandbox budget:** every route and webhook stays within a sandboxed plugin's 30 bridge calls, counted in the tests, including retries after a concurrent write (the busiest, `account/purge`, uses 16 with one live subscription).
 - **Cron:** an hourly sweep marks lapsed memberships ended and deletes old events and expired link requests; the Patreon check runs nightly at 03:15 UTC.
-- Capabilities: `network:request` (`api.stripe.com` and `www.patreon.com` only) and `email:send` (confirmation links, through the site's email settings).
+- Capabilities: `network:request` (`api.stripe.com`, `www.patreon.com`, and `challenges.cloudflare.com` for Turnstile) and `email:send` (confirmation links, through the site's email settings). Ko-fi needs no API calls.
 
 ## License
 

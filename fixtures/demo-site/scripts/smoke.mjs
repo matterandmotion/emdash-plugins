@@ -83,6 +83,14 @@ const checks = [
 	["/support", 200, /data-testid="support-no-tiers"[\s\S]*data-testid="support-sign-in"/],
 	["/_emdash/api/plugins/mm-payments/webhooks/stripe", 503, /isn't set up/, { method: "POST" }],
 	["/_emdash/api/plugins/mm-payments/webhooks/patreon", 503, /isn't set up/, { method: "POST" }],
+	// Ko-fi isn't set up either, and guest checkout says Stripe isn't.
+	["/_emdash/api/plugins/mm-payments/webhooks/kofi", 503, /isn't set up/, { method: "POST" }],
+	[
+		"/_emdash/api/plugins/mm-payments/checkout/guest",
+		200,
+		/"ok":false,"error":"not-configured"/,
+		{ method: "POST" },
+	],
 	["/_emdash/api/plugins/mm-payments/access/check", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],

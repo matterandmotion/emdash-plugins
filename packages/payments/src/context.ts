@@ -5,8 +5,16 @@
 import { type LimitDoc, typedStore } from "@matterandmotion/emdash-plugin-toolkit";
 import type { PluginContext } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
-import { type Customer, type EventRecord, type Grant, normalizeEmail } from "./ledger.js";
+import {
+	type Customer,
+	type EventRecord,
+	type Grant,
+	normalizeEmail,
+	type Order,
+} from "./ledger.js";
 import { type LinkedEmail, MAX_LINKED_EMAILS } from "./links.js";
+import type { Product } from "./products.js";
+import type { Preference } from "./supporters.js";
 import { sortTiers, type Tier } from "./tiers.js";
 
 /** Customers and grants read for one reader. */
@@ -21,6 +29,9 @@ export function stores(ctx: PluginContext) {
 		tiers: typedStore<Tier>(ctx.storage.tiers),
 		limits: typedStore<LimitDoc>(ctx.storage.limits),
 		linkedEmails: typedStore<LinkedEmail>(ctx.storage.linked_emails),
+		orders: typedStore<Order>(ctx.storage.orders),
+		products: typedStore<Product>(ctx.storage.products),
+		preferences: typedStore<Preference>(ctx.storage.preferences),
 	};
 }
 
@@ -41,6 +52,15 @@ export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+export function siteName(ctx: PluginContext): string {
+	if (ctx.site.name?.trim()) return ctx.site.name.trim();
+	try {
+		return new URL(ctx.site.url).host;
+	} catch {
+		return "this site";
+	}
+}
+
 export function absoluteUrl(ctx: PluginContext, pathOrUrl: string): string {
 	return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : ctx.url(pathOrUrl);
 }
@@ -48,6 +68,13 @@ export function absoluteUrl(ctx: PluginContext, pathOrUrl: string): string {
 export async function allTiers(ctx: PluginContext): Promise<Tier[]> {
 	const { items } = await stores(ctx).tiers.query({ limit: 100 });
 	return sortTiers(items.map((item) => ({ ...item.data, slug: item.id })));
+}
+
+export async function allProducts(ctx: PluginContext): Promise<Product[]> {
+	const { items } = await stores(ctx).products.query({ limit: 100 });
+	return items
+		.map((item) => ({ ...item.data, slug: item.id }))
+		.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
 export interface Reader {
@@ -67,6 +94,8 @@ export interface ReaderLedger {
 	grants: Grant[];
 	/** The reader's confirmed linked addresses. */
 	linkedEmails: Array<{ id: string; data: LinkedEmail }>;
+	/** Every address the reader has proven: the account email and confirmed linked emails. */
+	emails: string[];
 }
 
 /**
@@ -120,5 +149,6 @@ export async function readerLedger(ctx: PluginContext, reader: Reader): Promise<
 		customers: [...found].map(([id, data]) => ({ id, data })),
 		grants: granted.items.map((item) => item.data),
 		linkedEmails: confirmed,
+		emails,
 	};
 }

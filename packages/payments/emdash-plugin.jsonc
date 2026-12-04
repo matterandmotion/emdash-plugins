@@ -8,20 +8,22 @@
 	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
 
 	"name": "Payments",
-	"description": "Supporter tiers and access: Stripe and Patreon memberships in one ledger, and one access check for gated pages.",
-	"keywords": ["payments", "stripe", "patreon", "membership", "supporters"],
+	"description": "Supporter tiers and access: Stripe, Patreon and Ko-fi memberships, purchases and tips in one ledger, and one access check for gated pages.",
+	"keywords": ["payments", "stripe", "patreon", "ko-fi", "membership"],
 	"license": "MIT",
 	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
 	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
 	"repo": "https://github.com/matterandmotion/emdash-plugins",
 
-	// network:request: the Stripe API (re-reading subscriptions, starting
-	// checkouts, opening the billing portal, cancelling on account deletion)
-	// and the Patreon API (re-reading members, the nightly reconcile).
+	// network:request: the Stripe API (re-reading subscriptions, checkout
+	// sessions and invoice payments, starting checkouts, opening the billing
+	// portal, cancelling on account deletion), the Patreon API (re-reading
+	// members, the nightly reconcile) and Cloudflare Turnstile (checking guest
+	// checkouts, when the site sets it up). Ko-fi needs no API calls.
 	// email:send: confirmation links for linked email addresses, through the
 	// site's own email (EmDash's email settings, such as SMTP).
 	"capabilities": ["network:request", "email:send"],
-	"allowedHosts": ["api.stripe.com", "www.patreon.com"],
+	"allowedHosts": ["api.stripe.com", "www.patreon.com", "challenges.cloudflare.com"],
 	"storage": {
 		// One document per provider webhook event, keyed <provider>:<event id>,
 		// so a retried or repeated delivery is applied once.
@@ -29,10 +31,20 @@
 		// One document per provider customer, keyed <provider>:<customer id>
 		// (stripe:cus_… or patreon:<user id>).
 		"customers": { "indexes": ["userId", "email", ["provider", "userId"], ["provider", "email"]] },
-		// What each customer pays for: one document per subscription or
-		// membership, keyed <provider>:<id> (stripe:sub_… or patreon:<member id>).
-		// Tiers decide what it unlocks.
+		// What each customer pays for: one document per subscription, membership
+		// or purchase, keyed <provider>:<id> (stripe:sub_…, stripe:pi_…,
+		// patreon:<member id>, kofi:member-<email hash>, kofi:<transaction id>).
+		// Tiers and products decide what it unlocks.
 		"grants": { "indexes": ["customer", "status", ["status", "validUntil"]] },
+		// One-off payments (tips, purchases, Ko-fi donations and shop orders),
+		// keyed <provider>:<payment id>; account deletion keeps anonymised totals.
+		"orders": {
+			"indexes": ["customer", "email", "paidAt", ["visibility", "paidAt"]]
+		},
+		// Products bought once, keyed by slug, with the Stripe prices and Ko-fi shop items that give each one.
+		"products": { "indexes": [] },
+		// Readers' choices (supporter emails), keyed by user ID.
+		"preferences": { "indexes": ["email"] },
 		// Supporter tiers, keyed by slug, with the Stripe prices and Patreon tiers that give each one.
 		"tiers": { "indexes": ["rank"] },
 		// Short-lived rate-limit counters for checkouts and linked-email requests.
@@ -98,6 +110,58 @@
 				"label": "Linked email confirmation page",
 				"description": "The site page that confirmation links open, with ?token=…. It calls the emails/confirm route for the signed-in reader.",
 				"default": "/account/emails/confirm"
+			},
+			"currency": {
+				"type": "string",
+				"label": "Tip currency",
+				"description": "The three-letter currency code tips are paid in, such as usd or eur.",
+				"default": "usd"
+			},
+			"tipMin": {
+				"type": "number",
+				"label": "Smallest tip",
+				"description": "In the currency's smallest unit: 100 is 1.00 in usd or eur, and 100 yen in jpy.",
+				"default": 100
+			},
+			"tipMax": {
+				"type": "number",
+				"label": "Largest tip",
+				"description": "In the currency's smallest unit.",
+				"default": 50000
+			},
+			"tipPresets": {
+				"type": "string",
+				"label": "Suggested tips",
+				"description": "Up to six amounts in the smallest unit, separated by commas, such as 300, 500, 1000.",
+				"default": "300, 500, 1000"
+			},
+			"guestCheckoutsPerHour": {
+				"type": "number",
+				"label": "Guest checkouts per hour",
+				"description": "How many checkouts readers who aren't signed in may start an hour, across the whole site (each network may start 5). 0 turns guest checkout off.",
+				"default": 30
+			},
+			"turnstileSecretKey": {
+				"type": "secret",
+				"label": "Turnstile secret key",
+				"description": "Optional. With a Cloudflare Turnstile secret key, guest checkouts need a Turnstile token from the support page's widget."
+			},
+			"kofiVerificationToken": {
+				"type": "secret",
+				"label": "Ko-fi verification token",
+				"description": "From Ko-fi's webhooks page (ko-fi.com/manage/webhooks, under Advanced). Ko-fi sends it with every payment."
+			},
+			"supporterWall": {
+				"type": "boolean",
+				"label": "Supporter wall",
+				"description": "List public Ko-fi donations (supporter names and messages only) on the supporters/wall route.",
+				"default": false
+			},
+			"supporterEmails": {
+				"type": "boolean",
+				"label": "Supporter emails",
+				"description": "Let site code list supporters' addresses (supporters/list), for example to email them about early access. Readers can opt out.",
+				"default": true
 			}
 		}
 	},

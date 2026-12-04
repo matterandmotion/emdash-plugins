@@ -24,6 +24,23 @@ export interface PaymentsSettings {
 	patreonCampaignId: string | null;
 	/** The site page that confirms a linked email (it calls `emails/confirm`). */
 	linkConfirmPath: string;
+	/** Checkout currency for tips (lowercase ISO 4217). */
+	currency: string;
+	/** Smallest and largest tip, in the currency's smallest unit (cents). */
+	tipMin: number;
+	tipMax: number;
+	/** Suggested tips, in the smallest unit; always accepted, even outside min and max. */
+	tipPresets: number[];
+	/** Guest checkouts the whole site may start an hour; 0 turns guest checkout off. */
+	guestCheckoutsPerHour: number;
+	/** Cloudflare Turnstile secret; when set, guest checkouts need a Turnstile token. */
+	turnstileSecretKey: string | null;
+	/** The Ko-fi webhook's verification token; null when unset or malformed. */
+	kofiVerificationToken: string | null;
+	/** Whether `supporters/wall` lists public Ko-fi donations (names and messages). */
+	supporterWall: boolean;
+	/** Whether `supporters/list` may list supporters' emails for site messages. */
+	supporterEmails: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
@@ -37,6 +54,15 @@ export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
 	patreonWebhookSecret: null,
 	patreonCampaignId: null,
 	linkConfirmPath: "/account/emails/confirm",
+	currency: "usd",
+	tipMin: 100,
+	tipMax: 50_000,
+	tipPresets: [300, 500, 1000],
+	guestCheckoutsPerHour: 30,
+	turnstileSecretKey: null,
+	kofiVerificationToken: null,
+	supporterWall: false,
+	supporterEmails: true,
 });
 
 const STRIPE_KEY = /^(sk|rk)_(test|live)_[A-Za-z0-9]+$/;
@@ -45,6 +71,13 @@ const MAX_GRACE_DAYS = 30;
 const PATREON_TOKEN = /^[A-Za-z0-9_\-.~+/=]{10,512}$/;
 const PATREON_SECRET = /^\S{8,256}$/;
 const PATREON_CAMPAIGN = /^\d{1,20}$/;
+const CURRENCY = /^[a-z]{3}$/;
+/** Stripe's largest amount is 99,999,999 in the smallest unit. */
+const MAX_AMOUNT = 99_999_999;
+const MAX_PRESETS = 6;
+const MAX_GUEST_CHECKOUTS = 10_000;
+const TURNSTILE_SECRET = /^[A-Za-z0-9_\-.]{10,256}$/;
+const KOFI_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 
 function matching(value: unknown, pattern: RegExp): string | null {
 	const text = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
@@ -79,6 +112,37 @@ export function pathSetting(value: unknown, fallback: string): string {
 		}
 	}
 	return fallback;
+}
+
+/** A whole number in [min, max], from a number or a numeric string; otherwise the fallback. */
+function intSetting(value: unknown, fallback: number, min: number, max: number): number {
+	const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+	if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) {
+		return fallback;
+	}
+	return number;
+}
+
+function booleanSetting(value: unknown, fallback: boolean): boolean {
+	if (typeof value === "boolean") return value;
+	if (value === "true" || value === 1) return true;
+	if (value === "false" || value === 0) return false;
+	return fallback;
+}
+
+/** Tip presets: whole amounts in the smallest unit, from a list or "300, 500, 1000". */
+function presetsSetting(value: unknown): number[] {
+	const items =
+		typeof value === "string" ? value.split(/[\s,]+/) : Array.isArray(value) ? value : null;
+	if (!items) return [...DEFAULT_SETTINGS.tipPresets];
+	const presets: number[] = [];
+	for (const item of items) {
+		if (item === "") continue;
+		const number = typeof item === "string" ? Number(item) : item;
+		if (typeof number !== "number" || !Number.isInteger(number) || number < 1) continue;
+		if (number <= MAX_AMOUNT && !presets.includes(number)) presets.push(number);
+	}
+	return presets.slice(0, MAX_PRESETS).sort((a, b) => a - b);
 }
 
 function graceSetting(value: unknown): number {
@@ -125,7 +189,41 @@ export function parseSettings(
 		patreonWebhookSecret: matching(raw.get("patreonWebhookSecret"), PATREON_SECRET),
 		patreonCampaignId: matching(raw.get("patreonCampaignId"), PATREON_CAMPAIGN),
 		linkConfirmPath: pathSetting(raw.get("linkConfirmPath"), DEFAULT_SETTINGS.linkConfirmPath),
+		...tipSettings(raw),
+		guestCheckoutsPerHour: intSetting(
+			raw.get("guestCheckoutsPerHour"),
+			DEFAULT_SETTINGS.guestCheckoutsPerHour,
+			0,
+			MAX_GUEST_CHECKOUTS,
+		),
+		turnstileSecretKey: matching(raw.get("turnstileSecretKey"), TURNSTILE_SECRET),
+		kofiVerificationToken: matching(raw.get("kofiVerificationToken"), KOFI_TOKEN),
+		supporterWall: booleanSetting(raw.get("supporterWall"), DEFAULT_SETTINGS.supporterWall),
+		supporterEmails: booleanSetting(raw.get("supporterEmails"), DEFAULT_SETTINGS.supporterEmails),
 	};
+}
+
+/** Currency, tip bounds and presets; bounds that cross fall back to the defaults. */
+function tipSettings(raw: Map<string, unknown>) {
+	const value = raw.get("currency");
+	const currency =
+		typeof value === "string" && CURRENCY.test(value.trim().toLowerCase())
+			? value.trim().toLowerCase()
+			: DEFAULT_SETTINGS.currency;
+	let tipMin = intSetting(raw.get("tipMin"), DEFAULT_SETTINGS.tipMin, 1, MAX_AMOUNT);
+	let tipMax = intSetting(raw.get("tipMax"), DEFAULT_SETTINGS.tipMax, 1, MAX_AMOUNT);
+	if (tipMin > tipMax) {
+		tipMin = DEFAULT_SETTINGS.tipMin;
+		tipMax = DEFAULT_SETTINGS.tipMax;
+	}
+	return { currency, tipMin, tipMax, tipPresets: presetsSetting(raw.get("tipPresets")) };
+}
+
+/** The tip amounts the settings allow: within min and max, or one of the presets. */
+export function tipAllowed(settings: PaymentsSettings, amount: unknown): amount is number {
+	if (typeof amount !== "number" || !Number.isInteger(amount)) return false;
+	if (settings.tipPresets.includes(amount)) return true;
+	return amount >= settings.tipMin && amount <= settings.tipMax;
 }
 
 /** True when Patreon webhooks can be checked and members read. */
@@ -161,7 +259,8 @@ export function settingsProblems(
 	const stripeStarted = isSet("stripeSecretKey") || isSet("stripeWebhookSecret");
 	const patreonStarted =
 		isSet("patreonAccessToken") || isSet("patreonWebhookSecret") || isSet("patreonCampaignId");
-	if (stripeStarted || !patreonStarted) {
+	const kofiStarted = isSet("kofiVerificationToken");
+	if (stripeStarted || !(patreonStarted || kofiStarted)) {
 		if (!settings.stripeSecretKey) {
 			problems.push(
 				isSet("stripeSecretKey")
@@ -199,6 +298,12 @@ export function settingsProblems(
 					: "Add the Patreon campaign ID, so the nightly check can list its members.",
 			);
 		}
+	}
+	if (kofiStarted && !settings.kofiVerificationToken) {
+		problems.push("The Ko-fi verification token doesn't look like one.");
+	}
+	if (isSet("turnstileSecretKey") && !settings.turnstileSecretKey) {
+		problems.push("The Turnstile secret key doesn't look like one.");
 	}
 	return problems;
 }

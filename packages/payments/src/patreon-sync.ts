@@ -17,6 +17,7 @@ import {
 	failEvent,
 	finishEvent,
 	type Grant,
+	grantChanges,
 	grantKey,
 	mergeDocument,
 	recordEvent,
@@ -353,10 +354,9 @@ async function applyPage(
 				applied = (await writeGrant(grants, item.key, item.desired)) !== "stale";
 			}
 		} else {
-			const { createdAt: _createdAt, ...changes } = item.desired;
 			const updated = await grants.updateIf(item.key, {
 				where: { sourceUpdatedAt: { lt: item.desired.sourceUpdatedAt } },
-				set: changes,
+				set: grantChanges(item.desired),
 			});
 			applied = updated.applied;
 		}
