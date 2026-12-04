@@ -669,8 +669,8 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | Phase | Packages | Done when |
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
-| **1** (in progress) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend or the site's own email, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
-| **2** | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
+| **1** (done, 4 December 2026) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend or the site's own email, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
+| **2** (next) | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |
 
