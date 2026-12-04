@@ -7,6 +7,7 @@ import react from "@astrojs/react";
 import bookmarks from "@matterandmotion/emdash-bookmarks";
 import engagement from "@matterandmotion/emdash-engagement";
 import notify from "@matterandmotion/emdash-notify";
+import { supporterEmails } from "@matterandmotion/emdash-notify/supporters";
 import payments from "@matterandmotion/emdash-payments";
 import readers from "@matterandmotion/emdash-readers";
 import releases from "@matterandmotion/emdash-releases";
@@ -51,6 +52,13 @@ const reader = readers({
 	purgeTargets: ["mm-bookmarks", "mm-payments", "mm-notify"],
 });
 
+// Supporter early-access emails (emdash-notify): when an episode opens to
+// supporters early, email the holders of its tier, once each. On Node, the
+// mm-supporter-emails plugin runs the task on EmDash's own cron every five
+// minutes; on Cloudflare, src/worker.ts runs it from its own Cron Trigger.
+const earlyAccessEmails = { earlyPath: "/early/{slug}" };
+const tasks = target === "node" ? [supporterEmails(earlyAccessEmails)] : [];
+
 export default defineConfig({
 	output: "server",
 	adapter,
@@ -71,7 +79,7 @@ export default defineConfig({
 		emdash({
 			database,
 			storage,
-			plugins: [series, releases, notify, engagement, payments, bookmarks, reader.plugin],
+			plugins: [series, releases, notify, engagement, payments, bookmarks, reader.plugin, ...tasks],
 			authProviders: [reader.authProvider],
 		}),
 		reader.integration,

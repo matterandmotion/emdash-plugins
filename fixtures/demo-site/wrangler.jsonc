@@ -12,6 +12,8 @@
 	"exports": { "EmDashRoom": { "type": "durable-object", "storage": "sqlite" } },
 	// Sandboxed plugins need Worker Loader (Workers Paid).
 	"worker_loaders": [{ "binding": "LOADER" }],
-	"triggers": { "crons": ["* * * * *"] },
+	// Every minute: EmDash's scheduled tasks. Every five minutes: supporter
+	// early-access emails (src/worker.ts).
+	"triggers": { "crons": ["* * * * *", "*/5 * * * *"] },
 	"observability": { "enabled": true }
 }

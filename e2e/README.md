@@ -116,3 +116,14 @@ A dev server you start yourself needs `EMDASH_TRUSTED_PROXY_HEADERS=x-forwarded-
 node e2e/account-e2e.mjs --start                      # own dev server on port 5040, fresh database
 node e2e/account-e2e.mjs --base http://127.0.0.1:5040 # or a dev server you started
 ```
+
+## Supporter early-access emails
+
+`supporter-emails-e2e.mjs` checks supporter early-access emails on the demo site's dev server (Node, console email): `emdash-releases` says what opened, the supporters come from `emdash-payments`, and `emdash-notify` sends, joined by the `mm-supporter-emails` task plugin. The script starts the task (its first run only records the time), gives three addresses a supporter membership by writing payments' storage in the dev database (payments has no manual-grant route; one reader opted out, one membership lapsed), and schedules an episode whose early access has already started and one whose early access is weeks away. It runs the task, runs it again, and runs it once more from an earlier watermark; then it waits for notify's sending task and checks that the supporter got exactly one email (title, early link, why and how to stop, no episode text), that nobody else did, and that it stays one after another sending cycle. Last, the supporter stops these emails through the email's link, and a re-run queues nothing for them.
+
+```
+node e2e/supporter-emails-e2e.mjs --start                      # own dev server on port 5070, fresh database
+node e2e/supporter-emails-e2e.mjs --base http://127.0.0.1:5070 # or a dev server you started
+```
+
+It takes about four minutes: the task reads up to a minute behind (so an entry being saved is never missed), and notify sends once a minute. Emails need absolute links, so the dev server needs `EMDASH_SITE_URL` (`--start` sets it); a server you start yourself also needs its database in `fixtures/demo-site/.e2e/supporter-emails`, where the script writes payments' storage.

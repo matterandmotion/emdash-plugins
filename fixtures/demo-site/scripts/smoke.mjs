@@ -104,6 +104,13 @@ const checks = [
 	["/_emdash/api/plugins/mm-bookmarks/progress/set", 401, null, { method: "POST" }],
 	["/_emdash/api/plugins/mm-bookmarks/merge", 401, null, { method: "POST" }],
 	["/_emdash/api/plugins/mm-bookmarks/account/purge", 401, null, { method: "POST" }],
+	// Supporter early-access emails: the routes site code joins are hub-only, and
+	// the task plugin (Node builds) only answers administrators.
+	["/_emdash/api/plugins/mm-releases/gated/opened", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-notify/supporters/queue", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-notify/supporters/task", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-payments/supporters/list", 401, null, { method: "POST" }],
+	["/_emdash/api/plugins/mm-supporter-emails/run", 401, null, { method: "POST" }],
 ];
 
 /**

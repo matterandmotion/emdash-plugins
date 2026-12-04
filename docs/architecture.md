@@ -197,6 +197,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 - **Members-only is per entry.** Only an entry's own `members_only` gates a draft. A series-wide flag would expose every unfinished draft in the series, so the series has no `members_only` field.
 - **Series settings come from a KV cache** (`ctx.content.get()` looks entries up by ID only), refreshed when a series is published.
 - **The site calls the hub routes** through `locals.emdash.handlePluginApiRoute`, or `withEmDashRuntime()` on anonymous requests, whose `locals.emdash` lacks it. `getEarlyEntry()` calls the site's `canRead(tier)` and returns content only when it says yes.
+- **`gated/opened` and `openAt`** (supporter emails, [§7.1](#71-early-access-and-supporter-only-content)): early windows record when they opened, and the hub-only route lists those that opened in a time range, without content.
 - **A `rebuild` route** stores windows for entries scheduled before the plugin was installed, five per call.
 - **Schedules and hiatus live on the series entry** (`release_schedule` such as "Mon, Thu 09:00 America/New_York", `on_hiatus`, `hiatus_until`, `hiatus_note`), so editors change them in the admin. Time zones go through `Intl`, including daylight-saving gaps and repeats.
 - **Slot holds expire** (30 minutes by default) and live in a `slots` storage collection keyed `<collection>:<series>:<time>`: `compareAndSet` creates one, `updateIf` takes over an expired one. A hiatus with an end date moves reservations past it; an open-ended one refuses them.
@@ -295,7 +296,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.7 `emdash-notify` (standard plugin)
 
-**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md).
+**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md). **Supporter emails (phase 2, built; in the next minor release):** the hub-only `supporters/queue` and `supporters/task` routes, a `supporters` cron task and scope, `sendSupporterEmails()` in `/astro` and the `supporterEmails()` task plugin; see [§7.1](#71-early-access-and-supporter-only-content).
 
 **Purpose.** "Email me when there's a new entry," for everything, one collection, or one series.
 
@@ -445,6 +446,33 @@ sequenceDiagram
 - it appears at its public URL, and the early route redirects there;
 - `notify` reacts to the publish;
 - public listings show nothing until release.
+
+**Telling supporters (phase 2, built).** When an entry opens to supporters early, the holders of its tier get one email: its title and a link to the early route, nothing of the entry itself. No plugin calls another (P2), so trusted site code joins three hub-only routes in-process, through `sendSupporterEmails()` from `emdash-notify/astro`:
+
+```mermaid
+sequenceDiagram
+  participant Task as Site task (every 5 min)
+  participant Not as emdash-notify (hub)
+  participant Rel as emdash-releases (hub)
+  participant Pay as emdash-payments (hub)
+
+  Task->>Not: supporters/task take (lease, watermark)
+  Task->>Rel: gated/opened { since, until }
+  Rel-->>Task: entries opened, with tier (no content)
+  loop each entry, 50 memberships a page
+    Task->>Pay: supporters/list { tier, cursor }
+    Pay-->>Task: addresses and user IDs (opted-out readers left out)
+    Task->>Not: supporters/queue { message, recipients }
+    Task->>Not: supporters/task save (progress)
+  end
+  Task->>Not: supporters/task save, release (new watermark)
+  Note over Not: the supporters cron task sends the queue each minute
+```
+
+- **Opened, not just due.** A window's `openAt` is its `earlyAccessAt`, or the time it was stored if that was later (an entry scheduled with its early access already running), so the time-range read misses neither. `gated/opened` reads up to a minute behind now, so a window being written isn't skipped, and re-checks each entry's row.
+- **At most once.** The watermark and the run's progress live in notify under a lease, so runs never overlap and a run cut short continues. Notify keeps one delivery per (entry, address) and per (entry, user), keyed by hashes, so a repeated run or a reader with two payment addresses still gets one email. The first run only records the time.
+- **Its own scope.** Each supporter address gets a `supporters` subscription record in notify: stopping supporter emails (manage page, `List-Unsubscribe`) is separate from the public announcements; payments' `emails/preferences` opt-out is honoured before the list reaches notify. Addresses never leave the server except to the email provider, and a delivery forgets its address once sent.
+- **Running it.** The `supporterEmails()` plugin (native, from `emdash-notify/supporters`) runs the task on EmDash's own cron on both Node and Cloudflare. On Cloudflare a site can instead extend `EmDashWorker` and run `sendSupporterEmails()` from its own Cron Trigger (P21), which keeps the work out of EmDash's cron run; the demo site does that, and uses the plugin on Node.
 
 ### 7.2 Becoming a supporter with Stripe
 
@@ -772,7 +800,7 @@ V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash
 
 ## 15. Open questions
 
-1. **Patron-only early-access emails.** These would join `notify` subscribers with `payments` grants. One option is a site-side cron; another is a later signed hub. This gets designed in phase 2.
+1. ~~**Patron-only early-access emails.**~~ **Done (phase 2).** A site-side task joins `releases` (`gated/opened`), `payments` (`supporters/list`) and `notify` (`supporters/queue`, `supporters/task`) in-process; it runs from EmDash's cron through the `supporterEmails()` plugin, or from a Worker's own Cron Trigger on Cloudflare. See [§7.1](#71-early-access-and-supporter-only-content). Members-only drafts aren't announced (a draft can be marked before it's finished).
 
 ---
 
