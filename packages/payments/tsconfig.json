@@ -1,0 +1,10 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"noEmit": true,
+		"types": []
+	},
+	"include": ["src", "tests", "astro/**/*.ts", "vitest.config.ts"]
+}

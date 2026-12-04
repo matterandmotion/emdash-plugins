@@ -1,0 +1,66 @@
+{
+	"name": "@matterandmotion/emdash-payments",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Supporter tiers and access for any EmDash site: Stripe subscriptions today, a ledger that records who supports at which tier, and one access check for gated pages.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		},
+		"./sandbox": "./dist/plugin.mjs",
+		"./astro": "./astro/index.ts"
+	},
+	"files": [
+		"dist/*.mjs",
+		"dist/*.d.mts",
+		"dist/manifest.json",
+		"astro",
+		"emdash-plugin.jsonc",
+		"README.md"
+	],
+	"scripts": {
+		"validate": "emdash-plugin validate",
+		"build": "emdash-plugin build",
+		"bundle": "emdash-plugin bundle",
+		"typecheck": "tsc --noEmit",
+		"test": "emdash-plugin validate && vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"payments",
+		"stripe",
+		"membership"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/payments"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/payments#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"astro": ">=6.0.0",
+		"emdash": "^1.6.0"
+	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@emdash-cms/plugin-cli": "0.13.7",
+		"@emdash-cms/plugin-test": "0.2.13",
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:*",
+		"emdash": "1.6.0"
+	}
+}

@@ -1,0 +1,32 @@
+---
+// Supporter tiers (emdash-payments). The tiers come from the plugin's hub
+// route in-process, even for anonymous visitors; the reader's own tiers are
+// personal, so the page is never cached.
+import { getAccess, getTiers, noStore } from "@matterandmotion/emdash-payments/astro";
+import Base from "../layouts/Base.astro";
+
+noStore(Astro);
+const [tiers, access] = await Promise.all([getTiers(Astro), getAccess(Astro)]);
+---
+
+<Base title="Support" description="Supporter tiers">
+	<main class="frame">
+		<h1>Support</h1>
+		{
+			tiers.length === 0 ? (
+				<p data-testid="support-no-tiers">Supporter tiers aren't set up yet.</p>
+			) : (
+				<ul data-testid="support-tiers">
+					{tiers.map((tier) => (
+						<li>
+							<strong>{tier.name}</strong>
+							{tier.description && ` ${tier.description}`}
+							{access.tiers.includes(tier.slug) && " (yours)"}
+						</li>
+					))}
+				</ul>
+			)
+		}
+		{!access.signedIn && <p data-testid="support-sign-in">Sign in to become a supporter.</p>}
+	</main>
+</Base>

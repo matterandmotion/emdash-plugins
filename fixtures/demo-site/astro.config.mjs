@@ -6,6 +6,7 @@
 import react from "@astrojs/react";
 import engagement from "@matterandmotion/emdash-engagement";
 import notify from "@matterandmotion/emdash-notify";
+import payments from "@matterandmotion/emdash-payments";
 import releases from "@matterandmotion/emdash-releases";
 import series from "@matterandmotion/emdash-series";
 import { defineConfig } from "astro/config";
@@ -56,7 +57,7 @@ export default defineConfig({
 	// package's tests through the Cloudflare sandbox.
 	integrations: [
 		react(),
-		emdash({ database, storage, plugins: [series, releases, notify, engagement] }),
+		emdash({ database, storage, plugins: [series, releases, notify, engagement, payments] }),
 	],
 	devToolbar: { enabled: false },
 });

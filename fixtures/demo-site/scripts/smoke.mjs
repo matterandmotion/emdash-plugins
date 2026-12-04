@@ -77,6 +77,12 @@ const checks = [
 		/"schedule":"Mon, Thu 09:00 UTC"[\s\S]*"onHiatus":false/,
 	],
 	["/episodes", 200, /new episodes Mon, Thu 09:00 UTC[\s\S]*on hiatus\. Back after the main story/],
+	// Supporter tiers (emdash-payments): the page reaches the hub route in-process
+	// for anonymous visitors; Stripe isn't set up, so webhooks are refused, and
+	// readers can't call the hub-only access check.
+	["/support", 200, /data-testid="support-no-tiers"[\s\S]*data-testid="support-sign-in"/],
+	["/_emdash/api/plugins/mm-payments/webhooks/stripe", 503, /isn't set up/, { method: "POST" }],
+	["/_emdash/api/plugins/mm-payments/access/check", 401, null, { method: "POST" }],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];

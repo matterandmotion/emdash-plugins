@@ -1,0 +1,79 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	// Config installs use this slug as the plugin ID (routes: /_emdash/api/plugins/mm-payments/...).
+	"slug": "mm-payments",
+	// Placeholder until the Matter & Motion registry publisher account exists.
+	// Replace before the first registry release.
+	"publisher": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+
+	"name": "Payments",
+	"description": "Supporter tiers and access: Stripe subscriptions, a ledger of who supports at which tier, and one access check for gated pages.",
+	"keywords": ["payments", "stripe", "membership", "subscriptions", "supporters"],
+	"license": "MIT",
+	"author": { "name": "Matter & Motion", "url": "https://github.com/matterandmotion" },
+	"security": { "url": "https://github.com/matterandmotion/emdash-plugins/security" },
+	"repo": "https://github.com/matterandmotion/emdash-plugins",
+
+	// network:request: the Stripe API (re-reading subscriptions, starting
+	// checkouts, opening the billing portal, cancelling on account deletion).
+	"capabilities": ["network:request"],
+	"allowedHosts": ["api.stripe.com"],
+	"storage": {
+		// One document per provider webhook event, keyed <provider>:<event id>,
+		// so a retried or repeated delivery is applied once.
+		"events": { "indexes": ["state", "receivedAt", ["state", "receivedAt"]] },
+		// One document per provider customer, keyed <provider>:<customer id>.
+		"customers": { "indexes": ["userId", "email", ["provider", "userId"], ["provider", "email"]] },
+		// What each customer pays for: one document per subscription, keyed
+		// <provider>:<subscription id>. Tiers decide what it unlocks.
+		"grants": { "indexes": ["customer", "status", ["status", "validUntil"]] },
+		// Supporter tiers, keyed by slug, with the provider prices that give each one.
+		"tiers": { "indexes": ["rank"] },
+		// Short-lived rate-limit counters for starting checkouts.
+		"limits": { "indexes": ["expiresAt"] }
+	},
+
+	"admin": {
+		"settingsSchema": {
+			"stripeSecretKey": {
+				"type": "secret",
+				"label": "Stripe API key",
+				"description": "A restricted key (rk_test_… or rk_live_…) with write access to Checkout Sessions, Customer portal and Subscriptions, and read access to Customers. A secret key (sk_…) works too."
+			},
+			"stripeWebhookSecret": {
+				"type": "secret",
+				"label": "Stripe webhook signing secret",
+				"description": "The whsec_… secret of the webhook endpoint that points at this site (see the plugin's README for the URL and events)."
+			},
+			"successPath": {
+				"type": "string",
+				"label": "After checkout",
+				"description": "Where readers land after paying: a path on this site, such as /account?support=thanks.",
+				"default": "/account?support=thanks"
+			},
+			"cancelPath": {
+				"type": "string",
+				"label": "If checkout is cancelled",
+				"description": "Where readers land when they leave checkout without paying.",
+				"default": "/support"
+			},
+			"portalReturnPath": {
+				"type": "string",
+				"label": "After managing a membership",
+				"description": "Where Stripe's billing portal sends readers back to.",
+				"default": "/account"
+			},
+			"graceDays": {
+				"type": "number",
+				"label": "Grace period (days)",
+				"description": "How long a supporter keeps access after a renewal payment fails, while Stripe retries it. 0 ends access at once.",
+				"default": 3
+			}
+		}
+	},
+
+	"release": {
+		"requires": { "env:emdash": ">=1.6.0" }
+	}
+}

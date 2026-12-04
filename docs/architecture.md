@@ -209,6 +209,8 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 **Purpose.** Brings money in and decides access, for any site. The full design is in [§9](#9-payments-design).
 
+**Status (phase 2, core built; not released):** the ledger, Stripe webhooks, the access decision, `checkout/create`, `portal`, `access/me`, the hub-only `access/check` and `account/purge`, tier routes, the webhook log and overview, an hourly sweep, and the `/astro` helpers (`getAccess`, `tierCheck` for `emdash-releases`, `getTiers`, `noStore`). Tested against sample Stripe events and a fake Stripe API in the EmDash test runtime; no Stripe account is connected yet. The demo site's `/support` page lists tiers through the hub route. Not built yet: Patreon, Ko-fi, one-off payments and tips, guest checkout, linked emails, feed tokens, the comment rule, Block Kit admin pages and the browser components. What changed from the design in [§9](#9-payments-design) is listed under [§9.2](#92-ledger-plugin-storage).
+
 **Providers.** v1 supports Stripe, Patreon and Ko-fi. Polar, Paddle, Memberful and Buy Me a Coffee come later. Lemon Squeezy is skipped because it shuts down on 2027-03-31.
 
 **Routes:**
@@ -518,6 +520,14 @@ Adding Polar or Paddle means adding one adapter file.
 1. Gather the reader's customers: by user ID, then by proven and linked emails.
 2. Take their active grants (status active, `validUntil > now`).
 3. Compare the highest tier rank against the required rank.
+
+**As built (Stripe core, phase 2).** What changed from the table above:
+- **Customers are keyed by provider customer ID** (`stripe:cus_…`), with indexed `userId` and `email` fields, not by an email hash. Provider IDs are stable while emails change, and two webhooks for the same customer still land on the same key. Writes merge field by field (`updateIf` with an existing-document guard, then `compareAndSet`), so an event that doesn't know the user never erases a link another event wrote. A customer matched by email counts only when it isn't linked to another user.
+- **One grant per subscription, no separate `subscriptions` collection.** The grant (`stripe:sub_…`) carries the provider status, the period end and whether it renews, and records the provider *prices* paid for (`refs`, such as `stripe:price_…`), not a tier. Tiers map prices to access at check time, so changing a tier's prices applies to existing supporters at once. A price can belong to one tier only.
+- **Every subscription event re-reads the subscription** (`expand[]=customer`), and the grant write is guarded by the time of that read (`sourceUpdatedAt`), so late and out-of-order events can't roll state back. Requests pin Stripe API version `2025-03-31.basil` (periods per subscription item); webhook payloads are read only for stable fields, in any version.
+- **Access windows:** active and trialing subscriptions give access to the period end plus two days for the renewal to arrive (exactly the period end when cancelled at period end); `past_due` gives `graceDays` (default 3) from the start of the unpaid period; any other status ends access. Refunds and disputes don't revoke by themselves yet: cancelling the subscription immediately in Stripe does.
+- **`orders`, `linked_emails` and `feed_tokens` aren't declared yet**; they come with one-off payments, Patreon/Ko-fi and gated feeds.
+- **Events keep no personal data** (event ID, type, state, the object ID and a note) and are deleted after 90 days.
 
 ### 9.3 Webhook processing
 
