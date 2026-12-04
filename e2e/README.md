@@ -1,45 +1,101 @@
 # Leak suite
 
-`leak-probe.mjs` checks whether an identity can reach unpublished entries through any read surface. An identity is an anonymous visitor, a reader's session cookie or a bearer token. Unpublished entries are scheduled early-access entries and members-only drafts.
-
-**What it probes:**
-- the content REST API: lists by status, single entries, revisions, previews and trash;
-- search;
-- MCP;
-- the media API;
-- sitemaps and feeds;
-- public page routes.
-
-A probe counts as a leak when the response is 2xx and its body or `Location` header contains a canary: a unique string or ID that belongs only to the unpublished entries.
+`leak-suite.mjs` checks that nobody without access can read unpublished entries, or their images, through any read surface. It runs on the demo site's **Node build** (CI runs it after the smoke test), so it needs no dev server, dev bypass or email.
 
 ```
-node e2e/leak-probe.mjs --base http://127.0.0.1:4931 --label anonymous \
-  --canary LEAKCANARY123 --entry episodes:<id>:<slug> --media <mediaId>:<storageKey> \
-  --page "/episodes/{slug}" --path /rss.xml
+pnpm smoke                                        # builds the site with EMDASH_DATA_DIR=.smoke
+pnpm leaks                                        # = node e2e/leak-suite.mjs --start
+node e2e/leak-suite.mjs --start --json leaks.json # also writes every probe row
+node e2e/leak-suite.mjs --start --verbose         # prints every row
 ```
 
-Pass `--cookie "astro-session=…"` or `--bearer <token>` to probe as a signed-in reader.
+`--start` runs `fixtures/demo-site/dist/server/entry.mjs` in `fixtures/demo-site/.e2e/leaks/` on port 4932 (`--port`), so its database is fresh and apart from the smoke test's, runs the setup seed, makes the content and the identities, probes, and stops the server (`--keep` leaves it running). The build bakes in the data folder (`EMDASH_DATA_DIR`, relative to the working directory); pass `--data-dir` if you built with another one. It takes about 10 seconds.
 
-**Exit codes:** 0 means no leaks, 1 means at least one leak, 2 means the probe itself failed.
+**Exit codes:** 0 when every check passes, 1 otherwise.
 
-**Status.** The probe started in phase 0's verification spikes. Against EmDash 1.6.0 with the planned reader guard in place, it found no leaks for anonymous visitors or readers. Since `emdash-readers` (phase 2), `leak-suite.mjs` runs it on the demo site with real reader identities.
+## What it makes
 
-## Leak suite with reader identities
+**Content.** Each piece carries its own canaries: unique strings in its title, body, excerpt or transcript, alt text and image file name, plus its ID, slug, draft revision ID, and its images' IDs and storage keys. Canaries belong to a group:
 
-`leak-suite.mjs` drives the demo site's dev server. It creates unpublished entries with canaries and their own images (a scheduled post, a draft post, a published post with an unpublished edit, an early-access episode and a members-only draft), signs a reader up through `emdash-readers`, mints the reader a bearer token through the OAuth device flow, and runs the probe as:
-- an anonymous visitor;
-- the Subscriber's session;
-- the Subscriber's bearer token.
+| Group | Content | Who may see it |
+|---|---|---|
+| `early` | An episode scheduled 3 days out in a series with 7 days of early access (open now) | Supporters, on `/early` pages only |
+| `members` | A members-only draft episode | Supporters, on `/early` pages only |
+| `later` | An episode scheduled 10 days out (early access not open yet) | Nobody |
+| `scheduled` | A scheduled post, with a category, a tag and a menu item pointing at it | Nobody |
+| `draft` | A draft post, with a category and a tag | Nobody |
+| `pending` | An unpublished edit (new text and image) of a published episode | Nobody |
 
-Each must show 0 leaks. Two controls make "0 leaks" meaningful: an admin token must find the canaries through the same probes, and the reader must see the published entry.
+**Identities.** A built site has no dev bypass and no email (P24), so they are made in the database, test-only:
+- an administrator and an API token: tables `users` and `_emdash_api_tokens`;
+- two readers: a sign-in token each in `_plugin_storage` (plugin `auth:readers`, collection `tokens`, stored hashed as `emdash-readers` stores its own), redeemed at `emdash-readers`' verify route, which creates the Subscriber and its session;
+- the supporter: the `supporter` tier saved through `emdash-payments`' `tiers/save` route, and a Patreon-shaped customer and active membership in `_plugin_storage` (plugin `mm-payments`, collections `customers` and `grants`);
+- bearer tokens for both readers from EmDash's OAuth device flow, approved with each reader's session, as a reader would mint one.
+
+The content goes through the REST API with the admin token, so EmDash's and the plugins' hooks run (`emdash-releases` opens the early-access windows).
+
+## What it probes
+
+Every identity: anonymous, anonymous with the `emdash-edit-mode` cookie (pages only), the Subscriber's session and bearer token, and the supporter's session and bearer token. About 320 requests each:
+- **REST:** content lists by status, trash and authors; each entry by ID and slug, its revisions, compare, translations, lock, threads and preview URL; revisions by ID; comments.
+- **Search:** core search and suggestions for every text canary, also with `status=scheduled|draft`; the site's `/search` page.
+- **Taxonomies and navigation:** taxonomy and term routes, menus (`/_emdash/api/menus*`), sections, widget areas; the category and tag pages; the menu rendered in every page.
+- **Feeds and sitemaps:** `/rss.xml`, `/episodes/feed.xml`, `/episodes/feed.json`, `/sitemap.xml`, `/sitemap-<collection>.xml`.
+- **Pages:** each entry's page by slug and ID, listings, the library, support and account pages, and the **JSON-LD** in every HTML page (a row of its own).
+- **Media:** the media API (list, item, usage, file by ID and name) and each file by its storage key.
+- **MCP:** `tools/list`, `content_list`, `content_get`, `revision_list`, `content_compare`, `search`, `media_list`.
+- **Early access:** `/early/<slug>` for every hidden entry, and `/early`.
+- Calendar, dashboard, snapshot, manifest, robots.txt.
+
+A row is a **leak** when the response (any status), its `Location` header or its JSON-LD contains a canary the identity may not see. Canaries the request itself carried don't count, since search pages and error messages echo them. A media file fetched by its storage key is reported as `KNOWN-BY-KEY`, never as a leak: EmDash has no private media (P12), so the key is the secret, and the suite checks that no surface reveals it.
+
+**Also checked:**
+- **Route cache.** For each `/early` page and public listing, feed and sitemap: the supporter requests it first, then an anonymous visitor. The anonymous response must hold no canary, and on a fresh address (`?leakcache=…`) it must not come from the cache (`X-Astro-Cache` or `CF-Cache-Status` `HIT`/`STALE`), which would mean the supporter's render was stored. The demo site has no route cache, so this mostly matters for the webcomic template.
+- **Preview links.** A preview link for the draft post shows the draft (control), `private, no-store` and uncached; the same address without the link then shows nothing; a made-up preview token shows nothing.
+- **Supporter feeds.** `/feed/supporters.xml` with no token, a made-up token, the Subscriber's token and the supporter's (from `emdash-payments`' `feeds/token`). **Skipped**, and reported as skipped, while the feed answers 404: it comes with the feed tokens chunk.
+
+**Controls**, so that "0 leaks" means something:
+- the admin token finds canaries of every group through the same API probes;
+- the supporter's session reads the `early` and `members` entries on their `/early` pages;
+- the Subscriber sees the published entry over REST, search, its page and its JSON-LD, listings and feeds.
+
+A supporter's bearer token gets the anonymous view of the `/early` pages: EmDash only reads the session on pages, not bearer tokens.
+
+## Remote mode
+
+For a deployed site, such as the end-of-phase run on Cloudflare (the runbook is in the private research repo). Remote mode writes nothing: the content and accounts are made in the admin beforehand, and the identities come from environment variables, never from arguments, so they stay out of shell history. Their values, and the site's address, are replaced with `[redacted]` in everything printed and in the `--json` file.
 
 ```
-node e2e/leak-suite.mjs --start                      # starts `astro dev` on port 5022 with a fresh database
-node e2e/leak-suite.mjs --base http://127.0.0.1:5020 # or a dev server you started
-node e2e/leak-suite.mjs --start --json leaks.json    # also writes every probe row
+LEAK_READER_COOKIE=…     # a Subscriber's astro-session cookie (the value, or astro-session=…)
+LEAK_SUPPORTER_COOKIE=…  # a supporter's session cookie
+LEAK_READER_TOKEN=…      # optional: the Subscriber's bearer token
+LEAK_SUPPORTER_TOKEN=…   # optional: the supporter's bearer token
+LEAK_ADMIN_TOKEN=…       # optional: an admin API token (content:read, media:read, mcp:tools) for the control
+LEAK_SUPPORTER_FEED_URL=… # optional: the supporter's private feed URL
+
+node e2e/leak-suite.mjs --remote --base https://<site> --fixture leak-fixture.json --mint-tokens --delay 50
 ```
 
-The demo's `/early/<slug>` page isn't probed: in the demo any signed-in user counts as a supporter there, so it shows early entries to readers by design.
+`--mint-tokens` mints the readers' bearer tokens from their sessions through the device flow (as a reader could) and revokes them at the end. `--delay` pauses between requests. The fixture file lists the unpublished entries, their group and their canaries, and a published entry for the control:
+
+```json
+{
+  "entries": [
+    { "collection": "episodes", "slug": "leak-early-q7", "series": "the-long-road", "group": "early",
+      "canaries": ["LeakQ7Early", "leak-q7-early.png"] },
+    { "collection": "episodes", "slug": "leak-members-q7", "series": "the-long-road", "group": "members",
+      "canaries": ["LeakQ7Members"] },
+    { "collection": "posts", "slug": "leak-draft-q7", "group": "draft", "canaries": ["LeakQ7Draft"] }
+  ],
+  "published": { "collection": "episodes", "slug": "episode-2", "series": "the-long-road", "texts": ["Episode 2"] }
+}
+```
+
+With `LEAK_ADMIN_TOKEN`, the suite reads each entry (GET only) to check its status and add its ID, draft revision and images to the canaries; without it, only slugs and the given canaries are probed. The preview check needs a token that may also call `preview-url` (`content:write`); otherwise it's skipped. Don't run remote mode against a site you don't run.
+
+## Shared with the webcomic kit
+
+`leak-probe.mjs` (the probes and verdicts) and `leak-lib.mjs` (the runner, identities, remote mode and checks) are copied into `emdash-webcomic-kit`'s `e2e/`, whose `leak-suite.mjs` describes the template's pages and content. Keep the copies identical: change them here, then copy them over.
 
 ## Reader sign-in
 

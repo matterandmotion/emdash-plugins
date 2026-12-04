@@ -1,12 +1,19 @@
 ---
-// What supporters can read now (emdash-releases). Signed-in users only in this
-// demo; never cached.
+// What supporters can read now (emdash-releases), checked with
+// emdash-payments' tierCheck(), one access check per tier. Signed-in readers
+// without access see how many episodes there are, never their titles. Never
+// cached.
+import { tierCheck } from "@matterandmotion/emdash-payments/astro";
 import { listEarlyAccess, noStore } from "@matterandmotion/emdash-releases/astro";
 import Base from "../../layouts/Base.astro";
 
 noStore(Astro);
 const signedIn = Boolean(Astro.locals.user);
 const items = signedIn ? await listEarlyAccess(Astro, { collection: "episodes" }) : [];
+const canRead = tierCheck(Astro);
+const readable = await Promise.all(items.map((item) => canRead(item.tier)));
+const open = items.filter((_, index) => readable[index]);
+const locked = items.length - open.length;
 ---
 
 <Base title="Early access" description="Episodes supporters can read now">
@@ -14,15 +21,23 @@ const items = signedIn ? await listEarlyAccess(Astro, { collection: "episodes" }
 		<h1>Early access</h1>
 		{!signedIn && <p data-testid="early-sign-in">Sign in to see what supporters can read now.</p>}
 		{
-			signedIn && (
+			open.length > 0 && (
 				<ul data-testid="early-list">
-					{items.map((item) => (
+					{open.map((item) => (
 						<li>
 							<a href={`/early/${item.slug}`}>{item.title ?? item.slug}</a>
 							{item.kind === "members" ? " (supporters only)" : ""}
 						</li>
 					))}
 				</ul>
+			)
+		}
+		{
+			locked > 0 && (
+				<p data-testid="early-locked">
+					{locked === 1 ? "One episode is" : `${locked} episodes are`} in early access for
+					supporters. <a href="/support">Become a supporter</a>
+				</p>
 			)
 		}
 	</main>

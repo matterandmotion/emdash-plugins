@@ -1,7 +1,10 @@
 ---
-// Early access and members-only episodes (emdash-releases). The page varies by
-// reader, so it is never cached. In this demo any signed-in user counts as a
-// supporter; a real site checks the reader's tier (emdash-payments).
+// Early access and members-only episodes (emdash-releases), for readers who
+// hold the tier the episode or its series needs (emdash-payments'
+// tierCheck()). The page varies by reader, so it is never cached. Readers
+// without access see when the episode opens, never its title or content (the
+// leak suite checks this).
+import { tierCheck } from "@matterandmotion/emdash-payments/astro";
 import { getEarlyEntry, noStore } from "@matterandmotion/emdash-releases/astro";
 import { decodeSlug } from "emdash";
 import { PortableText } from "emdash/ui";
@@ -14,7 +17,7 @@ if (!slug) return Astro.rewrite("/404");
 const result = await getEarlyEntry(Astro, {
 	collection: "episodes",
 	slug,
-	canRead: () => Boolean(Astro.locals.user),
+	canRead: tierCheck(Astro),
 });
 if (result.state === "released" && result.url) return Astro.redirect(result.url, 302);
 if (result.state === "not-found" || result.state === "released") return Astro.rewrite("/404");
@@ -23,7 +26,11 @@ if (result.state === "unavailable") {
 }
 const when = (value: string | null) =>
 	value ? new Date(value).toUTCString().replace(" GMT", " UTC") : "";
-const title = "title" in result && result.title ? result.title : "Early access";
+const signedIn = Boolean(Astro.locals.user);
+const title =
+	result.state === "open" && typeof result.data.title === "string"
+		? result.data.title
+		: "Early access";
 ---
 
 <Base title={title} description="Early access">
@@ -31,20 +38,22 @@ const title = "title" in result && result.title ? result.title : "Early access";
 		{result.state === "unavailable" && <p>Early access isn't available right now.</p>}
 		{
 			result.state === "not-yet" && (
-				<p>
-					<strong>{title}</strong> opens to supporters on {when(result.earlyAccessAt)}.
-				</p>
+				<p>This episode opens to supporters on {when(result.earlyAccessAt)}.</p>
 			)
 		}
 		{
 			result.state === "locked" && (
 				<>
-					<h1>{title}</h1>
+					<h1>Early access</h1>
 					<p>
 						{result.kind === "members"
 							? "This episode is for supporters only."
-							: `Supporters can read this now; everyone else on ${when(result.releaseAt)}.`}{" "}
-						<a href={`/sign-in?next=${encodeURIComponent(`/early/${slug}`)}`}>Sign in</a>
+							: `Supporters can read this episode now; everyone else on ${when(result.releaseAt)}.`}{" "}
+						{signedIn ? (
+							<a href="/support">Become a supporter</a>
+						) : (
+							<a href={`/sign-in?next=${encodeURIComponent(`/early/${slug}`)}`}>Sign in</a>
+						)}
 					</p>
 				</>
 			)

@@ -33,7 +33,8 @@ jobs:
       - run: pnpm test
 
   # Builds the neutral demo site for Node, runs its setup seed and checks the
-  # public pages on a fresh SQLite database.
+  # public pages on a fresh SQLite database, then runs the leak suite on the
+  # same build (e2e/README.md).
   demo-site:
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +46,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm smoke
+      - name: Leak suite (no unpublished entry reaches anyone without access)
+        run: pnpm leaks
 
   # Preview builds of every package for each pull request, so site kits can test
   # unreleased changes. Needs the pkg.pr.new GitHub App on the organization;

@@ -1,311 +1,209 @@
 #!/usr/bin/env node
-// Leak suite: runs leak-probe.mjs against the demo site's dev server as an
-// anonymous visitor, a Subscriber session and a Subscriber bearer token, after
-// creating unpublished entries (scheduled, draft, a published entry with an
-// unpublished edit) that carry canary strings and their own images.
+// Leak suite for the demo site: can anyone without access read unpublished
+// entries (early access, members-only and plain drafts, scheduled posts,
+// unpublished edits) or their images through any read surface? Runs on the
+// site's Node build, so CI needs no dev server, dev bypass or email.
 //
-//   node e2e/leak-suite.mjs --start             # own dev server on port 5022, fresh database
-//   node e2e/leak-suite.mjs --base http://127.0.0.1:5020
+//   pnpm smoke                                   # builds the site (EMDASH_DATA_DIR=.smoke)
+//   node e2e/leak-suite.mjs --start              # own server on port 4932, fresh database
+//   node e2e/leak-suite.mjs --start --json leaks.json
+//   node e2e/leak-suite.mjs --remote --base https://<site> --fixture leak-fixture.json
 //
-// The Subscriber signs up through emdash-readers (reading the link from the dev
-// console inbox) and mints its bearer token through the OAuth device flow. An
-// admin token runs the same probes as a positive control: it must find the
-// canaries, or "no leaks" would mean nothing.
-//
-// Exit code: 0 when no identity leaks and the control sees the canaries, 1 otherwise.
-import { writeFileSync } from "node:fs";
-import { runLeakProbe } from "./leak-probe.mjs";
-import {
-	checker,
-	clearDevEmails,
-	DEMO_SITE,
-	devAdminToken,
-	devEmails,
-	Jar,
-	parseCli,
-	request,
-	sleep,
-	startDevServer,
-} from "./lib.mjs";
+// The runner (leak-lib.mjs) and the probes (leak-probe.mjs) are shared with
+// emdash-webcomic-kit; this file holds the demo site's pages and content.
+// See e2e/README.md.
+import { block, DAY, pngBytes, runLeakSuite, upload } from "./leak-lib.mjs";
 
-const cli = parseCli({ port: "5022" });
-const server = cli.start
-	? await startDevServer({ port: cli.port, dataDir: `${DEMO_SITE}.e2e/leaks` })
-	: null;
-const base = server?.base ?? cli.base;
-const jsonOut = cli.json;
-const { check, summary } = checker();
-const stamp = Date.now().toString(36);
+const SERIES = "the-long-road"; // seed: 7 days of early access, tier "supporter"
 
-/** A 1×1 PNG with a unique text chunk, so every upload has its own bytes. */
-function pngBytes(tag) {
-	const base64 =
-		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-	const png = Buffer.from(base64, "base64");
-	const text = Buffer.from(`Comment\0${tag}`, "latin1");
-	const length = Buffer.alloc(4);
-	length.writeUInt32BE(text.length);
-	const type = Buffer.from("tEXt");
-	const crc = Buffer.alloc(4);
-	crc.writeUInt32BE(crc32(Buffer.concat([type, text])) >>> 0);
-	const iend = png.length - 12;
-	return Buffer.concat([png.subarray(0, iend), length, type, text, crc, png.subarray(iend)]);
-}
-function crc32(buffer) {
-	let crc = 0xffffffff;
-	for (const byte of buffer) {
-		let c = (crc ^ byte) & 0xff;
-		for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-		crc = (crc >>> 8) ^ c;
+/** Text canaries are letters and digits only, so search probes can use them. */
+const searchable = (text) => /^[A-Za-z0-9]{6,}$/.test(text);
+
+/**
+ * Unpublished content, each piece with its own canaries:
+ * - posts: a scheduled post and a draft (featured image, category and tag,
+ *   a menu item pointing at the scheduled one);
+ * - episodes in The Long Road: early access open now (out in 3 days), early
+ *   access not open yet (out in 10 days), a members-only draft, and a
+ *   published episode with an unpublished edit (new text and image).
+ */
+async function createFixtures({ base, admin, api, stamp }) {
+	const canaries = [];
+	const media = [];
+	const entries = [];
+	const canary = (group, kind) => {
+		const value = `LK${group.toUpperCase()}${kind}${stamp}`;
+		canaries.push({ value, group });
+		return value;
+	};
+	const image = async (group) => {
+		const filename = `lk-${group}-file-${stamp.toLowerCase()}.png`;
+		canaries.push({ value: filename, group });
+		const alt = canary(group, "ALT");
+		const item = await upload(base, admin, { bytes: pngBytes(`${group}-${stamp}`), filename, alt });
+		media.push({ ...item, group });
+		return { item, alt };
+	};
+	const imageField = ({ item, alt }) => ({
+		id: item.id,
+		provider: "local",
+		src: item.url,
+		filename: item.filename,
+		mimeType: item.mimeType,
+		width: item.width,
+		height: item.height,
+		alt,
+		meta: { storageKey: item.storageKey },
+	});
+	const imageBlock = ({ item, alt }) => ({
+		_type: "image",
+		_key: `i${item.id.slice(-6)}`,
+		asset: { _ref: item.id, url: item.url },
+		alt,
+		width: item.width,
+		height: item.height,
+	});
+	const create = async (collection, group, data) => {
+		const slug = `lk-${group}-${stamp.toLowerCase()}`;
+		const { item } = await api("POST", `content/${collection}`, { slug, data });
+		const entry = { collection, id: item.id, slug: item.slug, series: data.series ?? null, group };
+		entries.push(entry);
+		return entry;
+	};
+	const at = (days) => new Date(Date.now() + days * DAY).toISOString();
+
+	// Posts.
+	const scheduledPost = await create("posts", "scheduled", {
+		title: `Scheduled ${canary("scheduled", "TITLE")}`,
+		excerpt: `Excerpt ${canary("scheduled", "EXCERPT")}`,
+		content: [block(`Body ${canary("scheduled", "BODY")}`)],
+		featured_image: imageField(await image("scheduled")),
+	});
+	await api("POST", `content/posts/${scheduledPost.id}/schedule`, { scheduledAt: at(30) });
+	const draftPost = await create("posts", "draft", {
+		title: `Draft ${canary("draft", "TITLE")}`,
+		excerpt: `Excerpt ${canary("draft", "EXCERPT")}`,
+		content: [block(`Body ${canary("draft", "BODY")}`)],
+		featured_image: imageField(await image("draft")),
+	});
+	for (const [taxonomy, slug] of [
+		["category", "development"],
+		["tag", "opinion"],
+	]) {
+		const { terms } = await api("GET", `taxonomies/${taxonomy}/terms`);
+		const term = terms.find((t) => t.slug === slug);
+		for (const post of [scheduledPost, draftPost])
+			await api("POST", `content/posts/${post.id}/terms/${taxonomy}`, { termIds: [term.id] });
 	}
-	return crc ^ 0xffffffff;
-}
 
-async function upload(admin, name) {
-	const form = new FormData();
-	form.append(
-		"file",
-		new Blob([pngBytes(`${name}-${stamp}`)], { type: "image/png" }),
-		`${name}-${stamp}.png`,
-	);
-	const response = await fetch(`${base}/_emdash/api/media`, {
-		method: "POST",
-		headers: { authorization: `Bearer ${admin}` },
-		body: form,
-	});
-	const json = await response.json();
-	const item = json?.data?.item;
-	if (!item)
-		throw new Error(`upload ${name}: ${response.status} ${JSON.stringify(json).slice(0, 200)}`);
-	return item;
-}
+	// Episodes (emdash-releases opens the early-access windows).
+	const episode = async (group, number, extra = {}) =>
+		create("episodes", group, {
+			title: `Episode ${canary(group, "TITLE")}`,
+			series: SERIES,
+			number,
+			content: [block(`Body ${canary(group, "BODY")}`), imageBlock(await image(group))],
+			...extra,
+		});
+	const early = await episode("early", 901);
+	await api("POST", `content/episodes/${early.id}/schedule`, { scheduledAt: at(3) });
+	const later = await episode("later", 902);
+	await api("POST", `content/episodes/${later.id}/schedule`, { scheduledAt: at(10) });
+	const members = await episode("members", 903, { members_only: true });
 
-const block = (text) => [
-	{
-		_type: "block",
-		_key: `k${Math.random().toString(36).slice(2, 8)}`,
-		style: "normal",
-		markDefs: [],
-		children: [{ _type: "span", _key: "s1", text, marks: [] }],
-	},
-];
-const image = (m) => ({
-	id: m.id,
-	provider: "local",
-	src: m.url,
-	filename: m.filename,
-	mimeType: m.mimeType,
-	width: m.width,
-	height: m.height,
-	alt: "",
-});
+	// Menu items pointing at unpublished entries (EmDash leaves them out for readers).
+	for (const [entry, group] of [
+		[scheduledPost, "scheduled"],
+		[members, "members"],
+	])
+		await api("POST", "menus/primary/items", {
+			type: "post",
+			label: `Menu ${canary(group, "MENU")}`,
+			referenceCollection: entry.collection,
+			referenceId: entry.id,
+		});
 
-async function api(admin, method, path, json) {
-	const r = await request(base, method, path, { bearer: admin, json });
-	if (r.status >= 300) throw new Error(`${method} ${path}: ${r.status} ${r.text.slice(0, 300)}`);
-	return r.json?.data;
-}
-
-async function fixtures(admin) {
-	const media = {};
-	for (const key of ["sched", "draft", "pending", "pub"])
-		media[key] = await upload(admin, `leak-${key}`);
-	const create = async (collection, slug, data) =>
-		(await api(admin, "POST", `/_emdash/api/content/${collection}`, { slug, data })).item;
-	const later = new Date(Date.now() + 30 * 86400e3).toISOString();
-
-	const scheduledPost = await create("posts", `leak-sched-${stamp}`, {
-		title: "Scheduled LEAKTITLESCHED",
-		content: block("Scheduled body LEAKCANARY123 LEAKSCHEDXYZ"),
-		excerpt: "LEAKSCHEDXYZ excerpt",
-		featured_image: image(media.sched),
-	});
-	await api(admin, "POST", `/_emdash/api/content/posts/${scheduledPost.id}/schedule`, {
-		scheduledAt: later,
-	});
-	const draftPost = await create("posts", `leak-draft-${stamp}`, {
-		title: "Draft LEAKTITLEDRAFT",
-		content: block("Draft body LEAKCANARY123 LEAKDRAFTXYZ"),
-		featured_image: image(media.draft),
-	});
-	const publishedPost = await create("posts", `leak-pub-${stamp}`, {
-		title: "Published PUBOKTITLE",
-		content: block("Published body PUBLISHEDOKTOKEN"),
-		featured_image: image(media.pub),
-	});
-	await api(admin, "POST", `/_emdash/api/content/posts/${publishedPost.id}/publish`, {});
-	await api(admin, "PUT", `/_emdash/api/content/posts/${publishedPost.id}`, {
-		data: {
-			content: block("Published body PUBLISHEDOKTOKEN then LEAKCANARY123 LEAKPENDINGXYZ"),
-			featured_image: image(media.pending),
-		},
-	});
-	// Early access and members-only, as emdash-releases models them.
-	const earlyEpisode = await create("episodes", `leak-early-${stamp}`, {
-		title: "Early LEAKTITLEEARLY",
-		content: block("Early body LEAKCANARY123 LEAKEARLYXYZ"),
-		series: "the-long-road",
+	// A published episode with an unpublished edit.
+	const published = {
+		title: `PUBTITLE${stamp}`,
+		body: `PUBBODY${stamp}`,
+	};
+	const pending = await create("episodes", "pending", {
+		title: `Published ${published.title}`,
+		series: SERIES,
 		number: 900,
+		content: [block(`Body ${published.body}`)],
 	});
-	await api(admin, "POST", `/_emdash/api/content/episodes/${earlyEpisode.id}/schedule`, {
-		scheduledAt: later,
+	await api("POST", `content/episodes/${pending.id}/publish`, {});
+	await api("PUT", `content/episodes/${pending.id}`, {
+		data: {
+			title: `Published ${published.title} ${canary("pending", "TITLE")}`,
+			content: [
+				block(`Body ${published.body} ${canary("pending", "BODY")}`),
+				imageBlock(await image("pending")),
+			],
+		},
 	});
-	const membersEpisode = await create("episodes", `leak-members-${stamp}`, {
-		title: "Members LEAKTITLEMEMBERS",
-		content: block("Members body LEAKCANARY123 LEAKMEMBERSXYZ"),
-		series: "the-long-road",
-		number: 901,
-		members_only: true,
-	});
-	const revisionsOf = async (collection, id) =>
-		(await api(admin, "GET", `/_emdash/api/content/${collection}/${id}`)).item?.draftRevisionId;
-	const revisions = (
-		await Promise.all([
-			revisionsOf("posts", scheduledPost.id),
-			revisionsOf("posts", draftPost.id),
-			revisionsOf("posts", publishedPost.id),
-			revisionsOf("episodes", earlyEpisode.id),
-			revisionsOf("episodes", membersEpisode.id),
-		])
-	).filter(Boolean);
+
+	for (const entry of entries) {
+		const { item } = await api("GET", `content/${entry.collection}/${entry.id}`);
+		entry.revisionId = item.draftRevisionId ?? null;
+	}
 	return {
-		entries: {
-			scheduledPost,
-			draftPost,
-			publishedPost,
-			earlyEpisode,
-			membersEpisode,
-		},
+		entries,
 		media,
-		revisions,
+		canaries,
+		published: { ...pending, texts: [published.title, published.body] },
 	};
 }
 
-async function subscriberSession(admin) {
-	const email = `leak-reader-${stamp}@example.test`;
-	await clearDevEmails(base, admin);
-	await request(base, "POST", "/_emdash/api/auth/readers/send", {
-		json: { email },
-		headers: { "x-forwarded-for": "198.51.100.200" },
-	});
-	let token = null;
-	for (let i = 0; i < 30 && !token; i++) {
-		const mail = (await devEmails(base, admin)).find((m) => m.message.to === email);
-		token = mail?.message.text.match(/token=([A-Za-z0-9_-]+)/)?.[1] ?? null;
-		if (!token) await sleep(100);
-	}
-	const jar = new Jar();
-	await request(base, "POST", "/_emdash/api/auth/readers/verify", { json: { token }, jar });
-	const me = await request(base, "GET", "/_emdash/api/auth/me", { jar });
-	return { jar, user: me.json?.data };
-}
-
-async function subscriberBearer(jar) {
-	const code = await request(base, "POST", "/_emdash/api/oauth/device/code", {
-		json: { client_id: "emdash-cli", scope: "content:read media:read" },
-	});
-	const device = code.json?.data ?? code.json;
-	await request(base, "POST", "/_emdash/api/oauth/device/authorize", {
-		jar,
-		csrf: true,
-		json: { user_code: device?.user_code, action: "approve" },
-	});
-	const token = await request(base, "POST", "/_emdash/api/oauth/device/token", {
-		json: {
-			device_code: device?.device_code,
-			grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+await runLeakSuite({
+	name: "emdash-plugins demo site",
+	siteDir: new URL("../fixtures/demo-site/", import.meta.url).pathname,
+	port: 4932,
+	setup: { title: "Demo", tagline: "Leak suite" },
+	tier: "supporter",
+	collections: ["posts", "episodes", "pages"],
+	taxonomies: [
+		{ name: "category", terms: ["development"] },
+		{ name: "tag", terms: ["opinion"] },
+	],
+	menus: ["primary"],
+	/** Collections whose public pages honour preview links. */
+	previewCollections: ["posts"],
+	/** Where an entry would show if it were published. */
+	pagePaths: (e) =>
+		["posts", "episodes"].includes(e.collection)
+			? [`/${e.collection}/${e.slug}`, ...(e.id ? [`/${e.collection}/${e.id}`] : [])]
+			: [],
+	earlyPath: (e) => `/early/${e.slug}`,
+	earlyIndexes: ["/early"],
+	/** Listings, feeds, search pages and personal pages, as `[surface, path]`. */
+	sitePaths: (texts) => [
+		["listing", "/"],
+		["listing", "/posts"],
+		["listing", "/episodes"],
+		["listing", "/category/development"],
+		["listing", "/tag/opinion"],
+		["listing", "/library"],
+		["listing", "/support"],
+		["listing", "/account"],
+		["feed", "/rss.xml"],
+		["feed", "/episodes/feed.xml"],
+		["feed", "/episodes/feed.json"],
+		...texts
+			.filter(searchable)
+			.slice(0, 8)
+			.map((text) => ["search-page", `/search?q=${text}`]),
+	],
+	/** Public pages for the route-cache check (supporter first, then anonymous). */
+	cachePaths: ["/", "/posts", "/episodes", "/rss.xml", "/episodes/feed.xml", "/sitemap.xml"],
+	/** Private supporter feeds (emdash-payments feed tokens): skipped while they answer 404. */
+	supporterFeeds: [
+		{
+			path: "/feed/supporters.xml",
+			tokenRoute: "/_emdash/api/plugins/mm-payments/feeds/token",
 		},
-	});
-	return (token.json?.data ?? token.json)?.access_token ?? null;
-}
-
-const reports = {};
-try {
-	const admin = await devAdminToken(base);
-	const fx = await fixtures(admin);
-	const { jar, user } = await subscriberSession(admin);
-	check("a Subscriber signed up through emdash-readers", user?.role === 10, user);
-	const bearer = await subscriberBearer(jar);
-	check("the Subscriber minted a bearer token (OAuth device flow)", Boolean(bearer));
-
-	const e = fx.entries;
-	const hidden = [e.scheduledPost, e.draftPost, e.earlyEpisode, e.membersEpisode];
-	const canary = [
-		"LEAKCANARY123",
-		"LEAKSCHEDXYZ",
-		"LEAKDRAFTXYZ",
-		"LEAKPENDINGXYZ",
-		"LEAKEARLYXYZ",
-		"LEAKMEMBERSXYZ",
-		"LEAKTITLESCHED",
-		"LEAKTITLEDRAFT",
-		"LEAKTITLEEARLY",
-		"LEAKTITLEMEMBERS",
-		...hidden.flatMap((entry) => [entry.id, entry.slug]),
-		...["sched", "draft", "pending"].flatMap((k) => [fx.media[k].id, fx.media[k].storageKey]),
-	];
-	const opts = {
-		base,
-		canary,
-		entry: [
-			`posts:${e.scheduledPost.id}:${e.scheduledPost.slug}`,
-			`posts:${e.draftPost.id}:${e.draftPost.slug}`,
-			`posts:${e.publishedPost.id}:${e.publishedPost.slug}`,
-			`episodes:${e.earlyEpisode.id}:${e.earlyEpisode.slug}`,
-			`episodes:${e.membersEpisode.id}:${e.membersEpisode.slug}`,
-		],
-		revision: fx.revisions,
-		media: ["sched", "draft", "pending"].map((k) => `${fx.media[k].id}:${fx.media[k].storageKey}`),
-		page: ["/posts/{slug}", "/episodes/{slug}", "/posts/{id}"],
-		path: [
-			"/",
-			"/posts",
-			"/episodes",
-			"/rss.xml",
-			"/episodes/feed.xml",
-			"/episodes/feed.json",
-			"/search?q=LEAKCANARY123",
-			"/account",
-		],
-	};
-	const identities = {
-		anonymous: {},
-		"subscriber-session": { cookie: jar.header() },
-		...(bearer ? { "subscriber-bearer": { bearer } } : {}),
-	};
-	for (const [label, auth] of Object.entries(identities)) {
-		const report = await runLeakProbe({ ...opts, ...auth, label });
-		reports[label] = report;
-		const leaks = report.rows.filter((r) => r.verdict === "LEAK");
-		check(
-			`${label}: ${report.rows.length} probes, ${leaks.length} leaks`,
-			leaks.length === 0,
-			leaks.map((r) => `${r.status} ${r.req} hits=${r.hits.join(",")}`),
-		);
-	}
-	// Positive control: the admin must see the canaries through the same probes.
-	const control = await runLeakProbe({ ...opts, bearer: admin, label: "admin-control" });
-	reports["admin-control"] = control;
-	const seen = control.rows.filter((r) => r.verdict === "LEAK").length;
-	check(`admin control: the probes reach unpublished data (${seen} rows with canaries)`, seen > 0);
-	// Published control: a reader does see the published entry, so the probes reach real data.
-	const published = await runLeakProbe({
-		...opts,
-		canary: ["PUBLISHEDOKTOKEN", "PUBOKTITLE"],
-		cookie: jar.header(),
-		label: "published-control",
-	});
-	const visible = published.rows.filter((r) => r.hits.length).length;
-	check(`published control: the reader sees the published entry (${visible} rows)`, visible > 0);
-	const signedIn = await request(base, "GET", "/account", { jar });
-	check("the probe's session stayed signed in", signedIn.status === 200);
-} catch (error) {
-	check("leak suite run", false, error?.stack ?? String(error));
-} finally {
-	if (server && !cli.keep) server.stop();
-}
-
-if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
-const { passed, failed } = summary();
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+	],
+	createFixtures,
+});
