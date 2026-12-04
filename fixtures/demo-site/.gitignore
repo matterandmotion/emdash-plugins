@@ -8,3 +8,5 @@ uploads/
 *.db-*
 .env*
 .smoke/
+# Throwaway databases of the e2e scripts (node e2e/*.mjs --start).
+.e2e/

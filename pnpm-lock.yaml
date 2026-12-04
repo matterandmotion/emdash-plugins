@@ -53,6 +53,9 @@ importers:
       '@matterandmotion/emdash-payments':
         specifier: workspace:*
         version: link:../../packages/payments
+      '@matterandmotion/emdash-readers':
+        specifier: workspace:*
+        version: link:../../packages/readers
       '@matterandmotion/emdash-releases':
         specifier: workspace:*
         version: link:../../packages/releases
@@ -165,6 +168,22 @@ importers:
         version: 1.7.0(@astrojs/react@7.1.9(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)))(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@atcute/cid@2.5.0)(@atcute/identity@2.0.2(@atcute/lexicons@2.1.1)(typescript@7.0.2))(@date-fns/tz@1.5.0)(@floating-ui/dom@1.8.0)(@tiptap/extensions@3.32.0(@tiptap/core@3.32.0(@tiptap/pm@3.32.0))(@tiptap/pm@3.32.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(astro@7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))(date-fns@4.4.0)(echarts@6.1.0)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2)
 
   packages/plugin-toolkit: {}
+
+  packages/readers:
+    dependencies:
+      '@matterandmotion/emdash-plugin-toolkit':
+        specifier: workspace:^
+        version: link:../plugin-toolkit
+    devDependencies:
+      '@emdash-cms/auth':
+        specifier: 1.7.0
+        version: 1.7.0(astro@7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))(kysely@0.29.9)
+      astro:
+        specifier: 7.4.13
+        version: 7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)
+      emdash:
+        specifier: 1.7.0
+        version: 1.7.0(@astrojs/react@7.1.9(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1)))(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@atcute/cid@2.5.0)(@atcute/identity@2.0.2(@atcute/lexicons@2.1.1)(typescript@7.0.2))(@date-fns/tz@1.5.0)(@floating-ui/dom@1.8.0)(@tiptap/extensions@3.32.0(@tiptap/core@3.32.0(@tiptap/pm@3.32.0))(@tiptap/pm@3.32.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(astro@7.4.13(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))(date-fns@4.4.0)(echarts@6.1.0)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2)
 
   packages/releases:
     dependencies:

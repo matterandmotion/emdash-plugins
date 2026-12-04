@@ -1,0 +1,75 @@
+{
+	"name": "@matterandmotion/emdash-readers",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Reader accounts for any EmDash site: email sign-in links that create Subscriber users, sign-in and account pages, and a guard that keeps readers out of the admin, the media API and MCP.",
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./plugin": {
+			"types": "./dist/plugin.d.ts",
+			"default": "./dist/plugin.js"
+		},
+		"./middleware": {
+			"types": "./dist/guard.d.ts",
+			"default": "./dist/guard.js"
+		},
+		"./astro": {
+			"types": "./dist/astro.d.ts",
+			"default": "./dist/astro.js"
+		},
+		"./routes/*": "./dist/routes/*.js",
+		"./pages/*": "./pages/*",
+		"./components/*": "./components/*"
+	},
+	"files": [
+		"dist",
+		"src",
+		"pages",
+		"components",
+		"README.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run"
+	},
+	"keywords": [
+		"emdash",
+		"emdash-plugin",
+		"auth",
+		"magic-link",
+		"accounts"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/matterandmotion/emdash-plugins.git",
+		"directory": "packages/readers"
+	},
+	"homepage": "https://github.com/matterandmotion/emdash-plugins/tree/main/packages/readers#readme",
+	"bugs": "https://github.com/matterandmotion/emdash-plugins/issues",
+	"engines": {
+		"node": ">=22.16"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"dependencies": {
+		"@matterandmotion/emdash-plugin-toolkit": "workspace:^"
+	},
+	"peerDependencies": {
+		"@emdash-cms/auth": "^1.7.0",
+		"astro": ">=6.0.0",
+		"emdash": "^1.7.0"
+	},
+	"devDependencies": {
+		"@emdash-cms/auth": "1.7.0",
+		"astro": "7.4.13",
+		"emdash": "1.7.0"
+	}
+}

@@ -1,0 +1,38 @@
+---
+/**
+ * The default layout for the reader pages: a plain document. Point
+ * `readers({ layout: "./src/layouts/Base.astro" })` at the site's own layout
+ * to render the pages inside it instead; it gets the same props and the page
+ * in its default slot.
+ */
+interface Props {
+	title: string;
+	description?: string;
+}
+const { title, description } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="robots" content="noindex" />
+		<title>{title}</title>
+		{description && <meta name="description" content={description} />}
+	</head>
+	<body class="readers-page">
+		<slot />
+	</body>
+</html>
+
+<style is:global>
+	.readers-page {
+		margin: 0;
+		font-family: var(--readers-font, system-ui, sans-serif);
+		line-height: 1.5;
+		color: var(--readers-text, CanvasText);
+		background: var(--readers-background, Canvas);
+		color-scheme: light dark;
+	}
+</style>

@@ -1,0 +1,102 @@
+/*
+  Styles for the reader pages. Everything reads CSS custom properties, so a
+  site restyles the pages by setting them (on :root or any ancestor):
+
+  --readers-max-width   width of the page's column        (32rem)
+  --readers-padding     padding around it                 (2rem 1rem)
+  --readers-gap         space between parts               (1rem)
+  --readers-radius      corner radius of fields, buttons  (6px)
+  --readers-border      border colour of fields, panels   (color-mix of the text colour)
+  --readers-accent      button background                 (#1f2937)
+  --readers-on-accent   button text                       (#ffffff)
+  --readers-muted       secondary text                    (color-mix of the text colour)
+  --readers-error       error text and borders            (#b42318)
+  --readers-notice      background of notices             (color-mix of the text colour)
+*/
+
+.readers {
+	box-sizing: border-box;
+	max-width: var(--readers-max-width, 32rem);
+	margin-inline: auto;
+	padding: var(--readers-padding, 2rem 1rem);
+	display: grid;
+	gap: var(--readers-gap, 1rem);
+}
+
+.readers h1,
+.readers h2,
+.readers p {
+	margin: 0;
+}
+
+.readers-form {
+	display: grid;
+	gap: calc(var(--readers-gap, 1rem) * 0.75);
+}
+
+.readers-field {
+	display: grid;
+	gap: 0.25rem;
+}
+
+.readers-field input {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 0.6em 0.75em;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--readers-border, color-mix(in srgb, currentColor 35%, transparent));
+	border-radius: var(--readers-radius, 6px);
+}
+
+.readers-button {
+	justify-self: start;
+	padding: 0.6em 1.2em;
+	font: inherit;
+	cursor: pointer;
+	color: var(--readers-on-accent, #ffffff);
+	background: var(--readers-accent, #1f2937);
+	border: 1px solid var(--readers-accent, #1f2937);
+	border-radius: var(--readers-radius, 6px);
+}
+
+.readers-button.readers-secondary {
+	color: inherit;
+	background: transparent;
+	border-color: var(--readers-border, color-mix(in srgb, currentColor 35%, transparent));
+}
+
+.readers-muted {
+	color: var(--readers-muted, color-mix(in srgb, currentColor 70%, transparent));
+}
+
+.readers-notice {
+	padding: 0.75rem 1rem;
+	border-radius: var(--readers-radius, 6px);
+	background: var(--readers-notice, color-mix(in srgb, currentColor 8%, transparent));
+}
+
+.readers-error {
+	color: var(--readers-error, #b42318);
+	border-inline-start: 3px solid var(--readers-error, #b42318);
+	padding-inline-start: 0.75rem;
+}
+
+.readers-section {
+	display: grid;
+	gap: calc(var(--readers-gap, 1rem) * 0.5);
+	padding-block-start: var(--readers-gap, 1rem);
+	border-block-start: 1px solid var(--readers-border, color-mix(in srgb, currentColor 20%, transparent));
+}
+
+.readers-details {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: 0.25rem 1rem;
+	margin: 0;
+}
+
+.readers-details dd {
+	margin: 0;
+}

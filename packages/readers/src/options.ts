@@ -1,0 +1,171 @@
+/**
+ * Options for `readers()` and the runtime config derived from them.
+ *
+ * The runtime config travels in the auth provider descriptor's `config`
+ * (JSON), so every route and page reads the same values from
+ * `emdash.config.authProviders` at request time.
+ */
+
+/** The auth provider ID: routes live under `/_emdash/api/auth/readers/`. */
+export const PROVIDER_ID = "readers";
+/** The plugin ID of the settings plugin (config installs). */
+export const PLUGIN_ID = "mm-readers";
+/** Kept in step with package.json (a test checks it). */
+export const VERSION = "0.0.0";
+export const PACKAGE = "@matterandmotion/emdash-readers";
+
+/** EmDash role levels. Readers are Subscribers; anything from Contributor up is staff. */
+export const ROLE_SUBSCRIBER = 10;
+export const ROLE_CONTRIBUTOR = 20;
+
+/** How long a sign-in link works. */
+export const TOKEN_TTL_MS = 15 * 60 * 1000;
+
+/** The pages the integration injects. */
+export const PATHS = {
+	signIn: "/sign-in",
+	checkEmail: "/sign-in/check-email",
+	account: "/account",
+	signOut: "/sign-out",
+} as const;
+
+/**
+ * Who may create an account:
+ * - `open`: anyone who proves an email address;
+ * - `invite`: only addresses on the invite list (existing accounts can always sign in);
+ * - `domains`: only addresses at the allowed domains.
+ */
+export type SignUpPolicy = "open" | "invite" | "domains";
+export const SIGN_UP_POLICIES: readonly SignUpPolicy[] = ["open", "invite", "domains"];
+
+export interface RateLimitRule {
+	/** Requests allowed per window. */
+	max: number;
+	/** Window length in seconds (fixed windows). */
+	windowSeconds: number;
+}
+
+export interface ReadersOptions {
+	/**
+	 * The sign-up policy until an admin saves the plugin's settings.
+	 * Default `"open"`.
+	 */
+	signUp?: SignUpPolicy;
+	/** Default allowed domains for the `domains` policy, such as `["example.org"]`. */
+	allowedDomains?: string[];
+	/** Rate limits for sending sign-in links. */
+	rateLimits?: {
+		/** Per email address. Default 3 per 15 minutes. */
+		perEmail?: RateLimitRule;
+		/** Per client network (IPv4 address or IPv6 /64), counted by a salted hash. Default 20 per hour. */
+		perIp?: RateLimitRule;
+	};
+	/** Where readers land after signing in, unless the sign-in form named a page. Default `/account`. */
+	afterSignIn?: string;
+	/** Where readers land after signing out. Default `/`. */
+	afterSignOut?: string;
+	/**
+	 * A layout component for the injected pages, relative to the project root
+	 * (for example `"./src/layouts/Base.astro"`). It receives `title` and
+	 * `description` props and the page in its default slot. Default: a plain
+	 * layout that ships with the package.
+	 */
+	layout?: string;
+	/**
+	 * Pages to inject. Set one to `false` to leave it out. A page the site
+	 * already has at the same path (in `src/pages`) is never injected.
+	 */
+	pages?: {
+		signIn?: boolean;
+		checkEmail?: boolean;
+		account?: boolean;
+		signOut?: boolean;
+	};
+	/**
+	 * Plugins that hold per-reader data, by plugin ID (such as
+	 * `"mm-payments"`). Reserved for account export and deletion, which aren't
+	 * built yet; the value is carried in the runtime config and not used.
+	 */
+	purgeTargets?: string[];
+}
+
+/** What routes and pages read at request time (JSON-serialisable). */
+export interface RuntimeConfig {
+	pluginId: string;
+	signUp: SignUpPolicy;
+	allowedDomains: string[];
+	rateLimits: { perEmail: RateLimitRule; perIp: RateLimitRule };
+	afterSignIn: string;
+	afterSignOut: string;
+	purgeTargets: string[];
+}
+
+export const DEFAULT_RATE_LIMITS = {
+	perEmail: { max: 3, windowSeconds: 15 * 60 },
+	perIp: { max: 20, windowSeconds: 60 * 60 },
+} as const satisfies RuntimeConfig["rateLimits"];
+
+function isPolicy(value: unknown): value is SignUpPolicy {
+	return typeof value === "string" && (SIGN_UP_POLICIES as readonly string[]).includes(value);
+}
+
+function rule(value: unknown, fallback: RateLimitRule): RateLimitRule {
+	if (!value || typeof value !== "object") return { ...fallback };
+	const { max, windowSeconds } = value as Partial<RateLimitRule>;
+	return {
+		max:
+			typeof max === "number" && Number.isFinite(max) && max >= 0 ? Math.floor(max) : fallback.max,
+		windowSeconds:
+			typeof windowSeconds === "number" && Number.isFinite(windowSeconds) && windowSeconds >= 1
+				? Math.floor(windowSeconds)
+				: fallback.windowSeconds,
+	};
+}
+
+/** A local path that can't be turned into a redirect to another site. */
+export function safeLocalPath(value: unknown, fallback: string): string {
+	if (typeof value !== "string" || value.length === 0 || value.length > 512) return fallback;
+	if (!value.startsWith("/") || value.startsWith("//")) return fallback;
+	// Browsers treat backslashes as slashes and drop tabs and newlines.
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
+	if (/[\\\u0000-\u001f\u007f]/.test(value)) return fallback;
+	return value;
+}
+
+function stringList(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+/** Options → runtime config, with defaults filled in. Also accepts an already-resolved config. */
+export function resolveConfig(options: unknown): RuntimeConfig {
+	const o = (options && typeof options === "object" ? options : {}) as Record<string, unknown>;
+	const limits = (o.rateLimits && typeof o.rateLimits === "object" ? o.rateLimits : {}) as Record<
+		string,
+		unknown
+	>;
+	return {
+		pluginId: typeof o.pluginId === "string" && o.pluginId ? o.pluginId : PLUGIN_ID,
+		signUp: isPolicy(o.signUp) ? o.signUp : "open",
+		allowedDomains: stringList(o.allowedDomains)
+			.map((domain) => domain.trim().toLowerCase())
+			.filter(Boolean),
+		rateLimits: {
+			perEmail: rule(limits.perEmail, DEFAULT_RATE_LIMITS.perEmail),
+			perIp: rule(limits.perIp, DEFAULT_RATE_LIMITS.perIp),
+		},
+		afterSignIn: safeLocalPath(o.afterSignIn, PATHS.account),
+		afterSignOut: safeLocalPath(o.afterSignOut, "/"),
+		purgeTargets: stringList(o.purgeTargets),
+	};
+}
+
+/** The runtime config from EmDash's config (`emdash.config.authProviders`). */
+export function configFromEmDash(emdashConfig: unknown): RuntimeConfig {
+	const providers = (emdashConfig as { authProviders?: Array<{ id?: string; config?: unknown }> })
+		?.authProviders;
+	const provider = Array.isArray(providers)
+		? providers.find((p) => p?.id === PROVIDER_ID)
+		: undefined;
+	return resolveConfig(provider?.config);
+}

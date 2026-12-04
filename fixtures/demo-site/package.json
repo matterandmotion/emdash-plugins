@@ -23,6 +23,7 @@
 		"@matterandmotion/emdash-feeds": "workspace:*",
 		"@matterandmotion/emdash-notify": "workspace:*",
 		"@matterandmotion/emdash-payments": "workspace:*",
+		"@matterandmotion/emdash-readers": "workspace:*",
 		"@matterandmotion/emdash-releases": "workspace:*",
 		"@matterandmotion/emdash-series": "workspace:*",
 		"astro": "7.4.13",

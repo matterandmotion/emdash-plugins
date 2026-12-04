@@ -1,0 +1,52 @@
+---
+/**
+ * The account page's frame: who is signed in, the sections a site adds in
+ * the default slot, and the sign-out button. A site's own `/account` page can
+ * use it and add sections:
+ *
+ * <AccountShell reader={reader}>
+ *   <section class="readers-section"><h2>Membership</h2>…</section>
+ * </AccountShell>
+ */
+import type { Reader } from "@matterandmotion/emdash-readers/astro";
+import { PATHS, roleName } from "@matterandmotion/emdash-readers/astro";
+import "./readers.css";
+
+interface Props {
+	reader: Reader;
+	title?: string;
+}
+const { reader, title = "Your account" } = Astro.props;
+const since = reader.createdAt ? new Date(reader.createdAt) : null;
+const sinceDate = since && !Number.isNaN(since.getTime()) ? since.toISOString().slice(0, 10) : null;
+---
+
+<section class="readers" data-readers="account" data-reader-id={reader.id} data-reader-email={reader.email}>
+	<h1>{title}</h1>
+	<dl class="readers-details">
+		<dt>Email</dt>
+		<dd data-readers="email">{reader.email}</dd>
+		{reader.name && (
+			<>
+				<dt>Name</dt>
+				<dd>{reader.name}</dd>
+			</>
+		)}
+		{reader.role >= 20 && (
+			<>
+				<dt>Role</dt>
+				<dd>{roleName(reader.role)}</dd>
+			</>
+		)}
+		{sinceDate && (
+			<>
+				<dt>Member since</dt>
+				<dd><time datetime={sinceDate}>{sinceDate}</time></dd>
+			</>
+		)}
+	</dl>
+	<slot />
+	<form class="readers-section" method="post" action={PATHS.signOut} data-readers="sign-out">
+		<button class="readers-button readers-secondary" type="submit">Sign out</button>
+	</form>
+</section>

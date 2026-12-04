@@ -1,0 +1,20 @@
+---
+// /sign-in/check-email, injected by the readers integration: where the
+// sign-in form lands. It says the same thing for every address.
+import { noStore, PATHS } from "@matterandmotion/emdash-readers/astro";
+import Layout from "virtual:emdash-readers/layout";
+import "../components/readers.css";
+
+export const prerender = false;
+noStore(Astro);
+---
+
+<Layout title="Check your email" description="A sign-in link is on its way.">
+	<section class="readers" data-readers="check-email">
+		<h1>Check your email</h1>
+		<p>If this address can sign in here, a sign-in link is on its way. It works once and expires in 15 minutes.</p>
+		<p class="readers-muted">
+			Nothing after a few minutes? Check your spam folder, or <a href={PATHS.signIn}>ask for a new link</a>.
+		</p>
+	</section>
+</Layout>

@@ -8,6 +8,7 @@ import bookmarks from "@matterandmotion/emdash-bookmarks";
 import engagement from "@matterandmotion/emdash-engagement";
 import notify from "@matterandmotion/emdash-notify";
 import payments from "@matterandmotion/emdash-payments";
+import readers from "@matterandmotion/emdash-readers";
 import releases from "@matterandmotion/emdash-releases";
 import series from "@matterandmotion/emdash-series";
 import { defineConfig } from "astro/config";
@@ -41,6 +42,11 @@ async function platform() {
 
 const { adapter, database, storage } = await platform();
 
+// Reader accounts (emdash-readers): email sign-in links that create Subscriber
+// users, the /sign-in and /account pages in the site's layout, and the reader
+// guard in src/middleware.ts.
+const reader = readers({ layout: "./src/layouts/Base.astro" });
+
 export default defineConfig({
 	output: "server",
 	adapter,
@@ -61,8 +67,10 @@ export default defineConfig({
 		emdash({
 			database,
 			storage,
-			plugins: [series, releases, notify, engagement, payments, bookmarks],
+			plugins: [series, releases, notify, engagement, payments, bookmarks, reader.plugin],
+			authProviders: [reader.authProvider],
 		}),
+		reader.integration,
 	],
 	devToolbar: { enabled: false },
 });

@@ -1,0 +1,16 @@
+---
+// /sign-in, injected by the readers integration. A site page at the same
+// path replaces it. Personal (reads the session and the link's token), so
+// never cached.
+import { getSignInState, noStore } from "@matterandmotion/emdash-readers/astro";
+import Layout from "virtual:emdash-readers/layout";
+import SignInForm from "../components/SignInForm.astro";
+
+export const prerender = false;
+noStore(Astro);
+const state = await getSignInState(Astro);
+---
+
+<Layout title="Sign in" description="Sign in with a link sent to your email address.">
+	<SignInForm state={state} />
+</Layout>

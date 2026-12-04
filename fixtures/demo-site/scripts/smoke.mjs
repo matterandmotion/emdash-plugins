@@ -124,6 +124,60 @@ async function checkEngagement() {
 	return ok;
 }
 
+/**
+ * Reader accounts (emdash-readers) on a built site: the injected pages answer
+ * and are never cached, and with no email provider (built sites have none)
+ * the sign-in page says so and sending a link is refused.
+ */
+async function checkReaders() {
+	let ok = true;
+	const report = (pass, label) => {
+		console.log(`${pass ? "ok  " : "FAIL"} ${label}`);
+		if (!pass) ok = false;
+	};
+	const noStore = (response) =>
+		/private.*no-store|no-store.*private/.test(response.headers.get("cache-control") ?? "");
+	for (const path of ["/sign-in", "/sign-in/check-email", "/account", "/sign-out"]) {
+		const response = await fetch(`${base}${path}`, { redirect: "manual" });
+		await response.arrayBuffer();
+		report(noStore(response), `${response.status} GET ${path} is private, no-store`);
+	}
+	const signIn = await (await fetch(`${base}/sign-in`)).text();
+	report(
+		/data-readers="email-not-configured"/.test(signIn) && !/data-readers="send"/.test(signIn),
+		"/sign-in explains that no email provider is set up",
+	);
+	const account = await fetch(`${base}/account`, { redirect: "manual" });
+	report(
+		account.status === 303 && account.headers.get("location") === "/sign-in?next=%2Faccount",
+		`${account.status} GET /account sends anonymous visitors to /sign-in`,
+	);
+	const send = "/_emdash/api/auth/readers/send";
+	const json = await fetch(`${base}${send}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", Origin: base },
+		body: JSON.stringify({ email: "reader@example.com" }),
+	});
+	const body = await json.text();
+	report(
+		json.status === 503 && /EMAIL_NOT_CONFIGURED/.test(body),
+		`${json.status} POST ${send} (JSON) is refused with EMAIL_NOT_CONFIGURED`,
+	);
+	const form = await fetch(`${base}${send}`, {
+		method: "POST",
+		redirect: "manual",
+		headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: base },
+		body: new URLSearchParams({ email: "reader@example.com" }),
+	});
+	report(
+		form.status === 303 && form.headers.get("location") === "/sign-in?error=EMAIL_NOT_CONFIGURED",
+		`${form.status} POST ${send} (form) returns to /sign-in with the message`,
+	);
+	const mode = await (await fetch(`${base}/_emdash/api/auth/mode`)).text();
+	report(/"id":"readers"/.test(mode), "auth/mode lists the readers sign-in provider");
+	return ok;
+}
+
 async function waitForServer() {
 	for (let i = 0; i < 120; i++) {
 		try {
@@ -174,6 +228,7 @@ try {
 		if (!ok) failed = true;
 	}
 	if (!(await checkEngagement())) failed = true;
+	if (!(await checkReaders())) failed = true;
 } catch (error) {
 	console.error(error);
 	failed = true;

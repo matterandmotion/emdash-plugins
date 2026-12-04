@@ -22,4 +22,32 @@ Pass `--cookie "astro-session=…"` or `--bearer <token>` to probe as a signed-i
 
 **Exit codes:** 0 means no leaks, 1 means at least one leak, 2 means the probe itself failed.
 
-**Status.** The probe started in phase 0's verification spikes. Against EmDash 1.6.0 with the planned reader guard in place, it found no leaks for anonymous visitors or readers. It runs in CI once `emdash-readers` can create reader sessions on the demo site (phase 2).
+**Status.** The probe started in phase 0's verification spikes. Against EmDash 1.6.0 with the planned reader guard in place, it found no leaks for anonymous visitors or readers. Since `emdash-readers` (phase 2), `leak-suite.mjs` runs it on the demo site with real reader identities.
+
+## Leak suite with reader identities
+
+`leak-suite.mjs` drives the demo site's dev server. It creates unpublished entries with canaries and their own images (a scheduled post, a draft post, a published post with an unpublished edit, an early-access episode and a members-only draft), signs a reader up through `emdash-readers`, mints the reader a bearer token through the OAuth device flow, and runs the probe as:
+- an anonymous visitor;
+- the Subscriber's session;
+- the Subscriber's bearer token.
+
+Each must show 0 leaks. Two controls make "0 leaks" meaningful: an admin token must find the canaries through the same probes, and the reader must see the published entry.
+
+```
+node e2e/leak-suite.mjs --start                      # starts `astro dev` on port 5022 with a fresh database
+node e2e/leak-suite.mjs --base http://127.0.0.1:5020 # or a dev server you started
+node e2e/leak-suite.mjs --start --json leaks.json    # also writes every probe row
+```
+
+The demo's `/early/<slug>` page isn't probed: in the demo any signed-in user counts as a supporter there, so it shows early entries to readers by design.
+
+## Reader sign-in
+
+`readers-e2e.mjs` checks `emdash-readers` end to end on the demo site's dev server (the console email provider, whose inbox the script reads, exists only under `astro dev`): the pages and their `no-store` headers, sign-up by link, the confirm page, sign-in and the account page, used and malformed links, the same answer for every address, staff and disabled accounts, a planted session ID, sign-out, the reader guard for a session and a bearer token, each sign-up policy, the per-address and per-network rate limits (IPv6 by /64), and Turnstile with Cloudflare's published test keys.
+
+```
+node e2e/readers-e2e.mjs --start                      # own dev server on port 5020, fresh database
+node e2e/readers-e2e.mjs --base http://127.0.0.1:5020 # or a dev server you started
+```
+
+A dev server you start yourself needs `EMDASH_TRUSTED_PROXY_HEADERS=x-forwarded-for` (the script acts as several clients) and an `EMDASH_ENCRYPTION_KEY` (the Turnstile secret is a secret setting); `--start` sets both, with a throwaway key. The Turnstile checks call Cloudflare's siteverify with the test keys; set `E2E_SKIP_TURNSTILE=1` to skip them offline. `--keep` leaves a started server running.

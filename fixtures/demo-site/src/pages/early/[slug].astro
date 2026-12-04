@@ -44,7 +44,7 @@ const title = "title" in result && result.title ? result.title : "Early access";
 						{result.kind === "members"
 							? "This episode is for supporters only."
 							: `Supporters can read this now; everyone else on ${when(result.releaseAt)}.`}{" "}
-						<a href="/_emdash/admin">Sign in</a>
+						<a href={`/sign-in?next=${encodeURIComponent(`/early/${slug}`)}`}>Sign in</a>
 					</p>
 				</>
 			)

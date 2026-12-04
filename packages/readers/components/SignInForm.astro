@@ -1,0 +1,79 @@
+---
+/**
+ * The sign-in page's content, for the injected `/sign-in` page or a site's
+ * own: `<SignInForm state={await getSignInState(Astro)} />`.
+ */
+import type { SignInPageState } from "@matterandmotion/emdash-readers/astro";
+import { PATHS, TURNSTILE_FIELD } from "@matterandmotion/emdash-readers/astro";
+import "./readers.css";
+
+interface Props {
+	state: SignInPageState;
+	/** Heading text. */
+	title?: string;
+}
+const { state, title = "Sign in" } = Astro.props;
+const signUpNote = {
+	open: "No account yet? The same link creates one.",
+	invite: "New accounts are by invitation.",
+	domains: "New accounts are open to addresses at approved domains.",
+}[state.signUp];
+---
+
+<section class="readers" data-readers="sign-in">
+	<h1>{title}</h1>
+	{state.error && (
+		<p class="readers-error" role="alert" data-readers-error={state.errorCode}>{state.error}</p>
+	)}
+	{
+		!state.supported ? (
+			<p class="readers-notice" data-readers="not-supported">
+				Reader accounts aren't available on this site.
+			</p>
+		) : state.token ? (
+			<form class="readers-form" method="post" action={state.actions.verify} data-readers="confirm">
+				<p>Confirm that you want to sign in on this device.</p>
+				<input type="hidden" name="token" value={state.token} />
+				<button class="readers-button" type="submit">Sign in</button>
+			</form>
+		) : state.reader ? (
+			<div class="readers-form" data-readers="signed-in">
+				<p>
+					You're signed in as <strong>{state.reader.email}</strong>.
+				</p>
+				<p>
+					<a href={state.next ?? PATHS.account}>Continue</a>
+				</p>
+				<form method="post" action={state.actions.signOut}>
+					<button class="readers-button readers-secondary" type="submit">Sign out</button>
+				</form>
+			</div>
+		) : !state.available ? (
+			<p class="readers-notice" data-readers="unavailable">
+				Sign-in isn't available right now. Please try again later.
+			</p>
+		) : !state.emailReady ? (
+			<p class="readers-notice" data-readers="email-not-configured">
+				Sign-in by email isn't available yet: this site has no email provider set up.
+			</p>
+		) : (
+			<form class="readers-form" method="post" action={state.actions.send} data-readers="send">
+				<p class="readers-muted">We'll email you a link to sign in. {signUpNote}</p>
+				<label class="readers-field">
+					<span>Email address</span>
+					<input type="email" name="email" required autocomplete="email" inputmode="email" />
+				</label>
+				{state.next && <input type="hidden" name="next" value={state.next} />}
+				{state.turnstileSiteKey && (
+					<div class="cf-turnstile" data-sitekey={state.turnstileSiteKey} data-response-field-name={TURNSTILE_FIELD} />
+				)}
+				<button class="readers-button" type="submit">Email me a link</button>
+			</form>
+		)
+	}
+</section>
+{
+	state.turnstileSiteKey && !state.token && !state.reader && state.emailReady && (
+		<script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />
+	)
+}

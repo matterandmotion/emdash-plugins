@@ -1,0 +1,25 @@
+---
+// /account, injected by the readers integration: a minimal account page.
+// Sites replace it with their own src/pages/account.astro (which can reuse
+// AccountShell) to add more sections. Never cached.
+import { getReader, PATHS } from "@matterandmotion/emdash-readers/astro";
+import Layout from "virtual:emdash-readers/layout";
+import AccountShell from "../components/AccountShell.astro";
+
+export const prerender = false;
+const reader = getReader(Astro);
+if (!reader) {
+	return new Response(null, {
+		status: 303,
+		headers: {
+			location: `${PATHS.signIn}?next=${encodeURIComponent(PATHS.account)}`,
+			"cache-control": "private, no-store",
+		},
+	});
+}
+Astro.response.headers.set("Cache-Control", "private, no-store");
+---
+
+<Layout title="Your account" description="Your account on this site.">
+	<AccountShell reader={reader} />
+</Layout>
