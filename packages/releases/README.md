@@ -1,8 +1,8 @@
 # @matterandmotion/emdash-releases
 
-Early access and members-only entries for any [EmDash CMS](https://github.com/emdash-cms/emdash) collection. Supporters read a scheduled entry a few days before it goes public, and members-only entries are never published at all. Works for chapters of a story, podcast episodes, newsletters, course lessons, and anything else released on a schedule.
+Release schedules, early access and members-only entries for any [EmDash CMS](https://github.com/emdash-cms/emdash) collection. Supporters read a scheduled entry a few days before it goes public, members-only entries are never published at all, and each series can have a posting schedule, a hiatus and an alert when its queue runs low. Works for chapters of a story, podcast episodes, newsletters, course lessons, and anything else released on a schedule.
 
-> **Status: pre-release (0.x).** Settings and routes may change between minor versions. Release schedules (posting slots, hiatus mode and low-buffer alerts) come next.
+> **Status: pre-release (0.x).** Settings and routes may change between minor versions.
 
 ```
 pnpm add @matterandmotion/emdash-releases
@@ -28,6 +28,32 @@ It's a standard-format plugin, so it also runs sandboxed (`sandboxed: [releases]
 
 The plugin decides *what* is open and *when*. Whether a reader may read it (their tier) is the site's call, for example through `emdash-payments`.
 
+## Release schedules
+
+A series can have a posting schedule in `release_schedule`: days and a 24-hour time, with an optional time zone (the `timeZone` setting otherwise).
+
+| Schedule | Means |
+|---|---|
+| `Mon, Thu 09:00` | Mondays and Thursdays at 09:00 |
+| `weekdays 07:30 Europe/London` | Monday to Friday at 07:30 London time |
+| `daily 18:00 UTC` | Every day at 18:00 UTC |
+| `Sat` | Saturdays at 09:00 |
+
+Times follow the zone's daylight saving: a time skipped when clocks go forward moves to the hour after.
+
+- **Slots.** `slots/reserve` holds the series' next free release times for a while (30 minutes by default), for a bulk upload to schedule into. A slot is free when no scheduled entry of the series and no other live hold uses it, so two uploads can't take the same time. Scheduling an entry at a held time ends that hold; `slots/release` lets go of the rest.
+- **Hiatus.** Tick `on_hiatus` to pause a series. With `hiatus_until`, the hiatus ends by itself and slots start after that date; without it, slots can't be reserved. `hiatus_note` is shown to readers.
+- **Low-buffer alerts.** Every hour the plugin counts each scheduled series' queued entries. When a series that isn't on hiatus has fewer than `bufferThreshold`, it emails `alertEmail` (through the site's own email settings), at most once a day per series. The admin overview shows the same report.
+- **Status.** The public `status` route and `getReleaseStatus()` give a series' schedule, hiatus and next release time, for a banner or countdown. They never say what is scheduled.
+
+```astro
+---
+import { getReleaseStatus } from "@matterandmotion/emdash-releases/astro";
+const status = await getReleaseStatus(Astro, { series: "the-long-road" });
+---
+{status?.onHiatus ? <p>On hiatus. {status.hiatusNote}</p> : <p>New chapters {status?.schedule}</p>}
+```
+
 ## Content model
 
 Plugins can't create fields, so your site's schema (seed or admin) provides them. `@matterandmotion/emdash-releases/profile` exports `releaseProfile()`, which setup tools can apply.
@@ -40,6 +66,10 @@ Plugins can't create fields, so your site's schema (seed or admin) provides them
 | | `series` (setting `seriesField`) | string | The series whose settings apply. |
 | The series collection | `early_access_days` | integer | Days of early access before release; 0 or empty means none. |
 | | `early_access_tier` | string | The tier needed for the series' early access. |
+| | `release_schedule` | string | Posting days and time, such as `Mon, Thu 09:00`. Optional. |
+| | `on_hiatus` | boolean | Pauses the series. |
+| | `hiatus_until` | datetime | When the hiatus ends. Optional. |
+| | `hiatus_note` | string | Shown to readers during the hiatus. Optional. |
 
 Without a series field, an entry still gets early access from a date typed into `early_access_at`.
 
@@ -87,6 +117,9 @@ A page that varies by reader must not have a route cache rule: once an anonymous
 | `seriesField` | `series` | The entry field naming its series. |
 | `seriesCollection` | `series` | One entry per series, matched by slug. |
 | `defaultTier` | (none) | The tier when neither the entry nor its series names one. Empty lets the site decide. |
+| `timeZone` | `UTC` | For schedules that don't name a zone. |
+| `bufferThreshold` | `2` | Alert below this many scheduled entries; `0` turns alerts off. |
+| `alertEmail` | (none) | Where alerts go. Needs the site's email set up (EmDash's email settings). |
 
 ## Routes
 
@@ -94,7 +127,10 @@ A page that varies by reader must not have a route cache rule: once an anonymous
 |---|---|---|
 | `POST gated/entry` | Hub-only | `{ collection, slug }` or `{ collection, id }`: the entry's state, and its latest fields once open. |
 | `POST gated/list` | Hub-only | What readers with access can open now. |
-| `POST overview` | Administrators | Setup problems, counts and upcoming early access. |
+| `GET status?series=` | Public | Schedule, hiatus and next release time. Cached for a minute. |
+| `POST slots/reserve` | Administrators | `{ collection, series, count?, after?, minutes? }`: holds up to 12 free release times. Returns `{ ok, slots, token, expiresAt }`, or `{ ok: false, error }` with `no-schedule`, `invalid-schedule`, `hiatus` or `not-managed`. |
+| `POST slots/release` | Administrators | `{ token }`: lets go of a hold's unused slots. |
+| `POST overview` | Administrators | Setup problems, counts, upcoming early access and the buffer report. |
 | `POST rebuild` | Administrators | Re-reads scheduled entries, five per call; repeat with the returned `next` until it is null. Run it after installing the plugin on a site with scheduled entries, or after changing a series' early-access days. |
 
 Hub-only routes need `plugins:manage`, which readers never have; site code calls them in-process.
@@ -107,12 +143,14 @@ Hub-only routes need `plugins:manage`, which readers never have; site code calls
 | `content:afterSave`, `afterUnschedule`, `afterUnpublish`, `afterRestore` | Refreshes the window (members-only drafts, tier and date edits). |
 | `content:afterPublish` | Closes the window; on the series collection, refreshes the cached series settings. |
 | `content:afterDelete` | Closes the window (trash) or removes it (permanent delete). |
+| `cron` (`buffer-check`, hourly) | Drops expired slot holds and sends low-buffer alerts. |
 
 ## Data and limits
 
-- **Storage:** one `windows` document per entry that is or was in early access or members-only.
-- **KV:** the published series' early-access settings, refilled on a miss.
-- Capabilities: `content:read`, `content:revisions:read`, `content:write` (to set `early_access_at`) and `schema:read`.
+- **Storage:** one `windows` document per entry that is or was in early access or members-only, and one `slots` document per held release time.
+- **KV:** the published series' release settings (refilled on a miss and every hour), one-minute status answers, and the day each series was last alerted about.
+- Counting scheduled entries reads up to 500 per run; on a larger queue the counts stop there.
+- Capabilities: `content:read`, `content:revisions:read`, `content:write` (to set `early_access_at`), `schema:read` and `email:send` (alerts).
 - Members-only drafts that existed before the plugin was installed are picked up the next time they are saved.
 
 ## License

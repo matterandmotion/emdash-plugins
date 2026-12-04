@@ -69,6 +69,14 @@ const checks = [
 	["/early/no-such-episode", 404, null],
 	["/early", 200, /data-testid="early-sign-in"/],
 	["/_emdash/api/plugins/mm-releases/gated/list", 401, null, { method: "POST" }],
+	// Release schedules and hiatus from the seed, through the public status route
+	// and the /astro helper.
+	[
+		"/_emdash/api/plugins/mm-releases/status?series=the-long-road",
+		200,
+		/"schedule":"Mon, Thu 09:00 UTC"[\s\S]*"onHiatus":false/,
+	],
+	["/episodes", 200, /new episodes Mon, Thu 09:00 UTC[\s\S]*on hiatus\. Back after the main story/],
 	["/rss.xml", 200, /<rss/],
 	["/_emdash/api/content/episodes", 401, null],
 ];

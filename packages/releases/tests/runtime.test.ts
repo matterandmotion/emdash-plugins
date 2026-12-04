@@ -20,6 +20,10 @@ beforeEach(async () => {
 			{ slug: "title", label: "Title", type: "string" },
 			{ slug: "early_access_days", label: "Early access (days)", type: "integer" },
 			{ slug: "early_access_tier", label: "Early access tier", type: "string" },
+			{ slug: "release_schedule", label: "Release schedule", type: "string" },
+			{ slug: "on_hiatus", label: "On hiatus", type: "boolean" },
+			{ slug: "hiatus_until", label: "Hiatus until", type: "datetime" },
+			{ slug: "hiatus_note", label: "Hiatus note", type: "string" },
 		],
 	});
 	await host.fixtures.collection({
@@ -358,5 +362,151 @@ describe("routes", () => {
 			problems: [],
 			counts: { early: 0, members: 0 },
 		});
+	});
+});
+
+describe("release slots", () => {
+	// 1 January 2030 is a Tuesday.
+	const AFTER = "2030-01-01T00:00:00.000Z";
+
+	async function reserve(body: Record<string, unknown>) {
+		return (
+			await route("slots/reserve", {
+				collection: "episodes",
+				series: "alpha",
+				after: AFTER,
+				...body,
+			})
+		).body;
+	}
+
+	it("holds the next free times, and never the same one twice", async () => {
+		await publishSeries("alpha", { release_schedule: "Mon, Thu 09:00 UTC" });
+		const first = await reserve({ count: 3 });
+		expect(first).toMatchObject({
+			ok: true,
+			schedule: "Mon, Thu 09:00 UTC",
+			slots: ["2030-01-03T09:00:00.000Z", "2030-01-07T09:00:00.000Z", "2030-01-10T09:00:00.000Z"],
+		});
+		const second = await reserve({ count: 2 });
+		expect(second.slots).toEqual(["2030-01-14T09:00:00.000Z", "2030-01-17T09:00:00.000Z"]);
+
+		// Letting go of the first hold frees its slots.
+		expect((await route("slots/release", { token: first.token })).body).toEqual({ released: 3 });
+		expect((await reserve({ count: 1 })).slots).toEqual(["2030-01-03T09:00:00.000Z"]);
+	});
+
+	it("skips times already scheduled, and ends a hold when its slot is used", async () => {
+		await publishSeries("alpha", { release_schedule: "Mon, Thu 09:00 UTC" });
+		const held = await reserve({ count: 2 });
+		const episode = await create("episodes", { title: "Into a slot", series: "alpha" }, "slotted");
+		await schedule(episode.id, new Date("2030-01-03T09:00:00.000Z"));
+		const slots = await host.inspect.storage.list<{ at: string }>("slots");
+		expect(slots.map((slot) => slot.data.at)).toEqual(["2030-01-07T09:00:00.000Z"]);
+
+		await route("slots/release", { token: held.token });
+		expect((await reserve({ count: 1 })).slots).toEqual(["2030-01-07T09:00:00.000Z"]);
+	});
+
+	it("pauses during a hiatus, or starts after it ends", async () => {
+		await publishSeries("alpha", { release_schedule: "Mon 09:00", on_hiatus: true });
+		expect(await reserve({})).toEqual({ ok: false, error: "hiatus" });
+
+		await publishSeries("beta", {
+			release_schedule: "Mon 09:00",
+			on_hiatus: true,
+			hiatus_until: "2030-02-01T00:00:00.000Z",
+		});
+		expect((await reserve({ series: "beta" })).slots).toEqual(["2030-02-04T09:00:00.000Z"]);
+	});
+
+	it("explains what's missing", async () => {
+		await publishSeries("alpha", {});
+		expect(await reserve({})).toEqual({ ok: false, error: "no-schedule" });
+		await publishSeries("odd", { release_schedule: "now and then" });
+		expect(await reserve({ series: "odd" })).toEqual({ ok: false, error: "invalid-schedule" });
+		expect(await reserve({ collection: "pages" })).toEqual({ ok: false, error: "not-managed" });
+	});
+});
+
+describe("release status", () => {
+	async function status(series?: string) {
+		const query = series ? `?series=${series}` : "";
+		const response = await host.actions.routes.request("status", {
+			method: "GET",
+			url: `http://localhost/_emdash/api/plugins/mm-releases/status${query}`,
+		});
+		return { status: response.status, body: ((await response.json()) as { data: unknown }).data };
+	}
+
+	it("tells visitors the next release, the schedule and any hiatus", async () => {
+		await publishSeries("alpha", {
+			title: "Alpha",
+			release_schedule: "Thu 18:00 Europe/London",
+			on_hiatus: true,
+			hiatus_until: "2099-01-01T00:00:00.000Z",
+			hiatus_note: "Back in the new year",
+		});
+		const episode = await create("episodes", { title: "Secret", series: "alpha" }, "secret");
+		await schedule(episode.id, new Date("2099-01-08T18:00:00.000Z"));
+
+		const response = await status("alpha");
+		expect(response.status).toBe(200);
+		expect(response.body).toEqual({
+			series: "alpha",
+			found: true,
+			title: "Alpha",
+			schedule: "Thu 18:00 Europe/London",
+			onHiatus: true,
+			hiatusUntil: "2099-01-01T00:00:00.000Z",
+			hiatusNote: "Back in the new year",
+			nextRelease: "2099-01-08T18:00:00.000Z",
+		});
+		expect(JSON.stringify(response.body)).not.toContain("Secret");
+		expect((await status("nobody")).body).toEqual({ series: "nobody", found: false });
+		expect((await status()).body).toMatchObject({
+			series: null,
+			nextRelease: "2099-01-08T18:00:00.000Z",
+		});
+	});
+});
+
+describe("buffer alerts", () => {
+	async function check() {
+		await host.transport.invokeHook("cron", {
+			name: "buffer-check",
+			scheduledAt: new Date().toISOString(),
+		});
+	}
+
+	it("emails once a day when a scheduled series runs low", async () => {
+		await host.fixtures.plugin.setting("alertEmail", "owner@example.com");
+		await publishSeries("alpha", { title: "Alpha", release_schedule: "Mon, Thu 09:00 UTC" });
+		await publishSeries("resting", { release_schedule: "Fri 09:00", on_hiatus: true });
+		const episode = await create("episodes", { title: "Only one", series: "alpha" }, "only-one");
+		await schedule(episode.id, new Date("2099-01-05T09:00:00.000Z"));
+
+		await check();
+		await check();
+		const sent = (await host.inspect.email()) as Array<{
+			to: string;
+			subject: string;
+			text: string;
+		}>;
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toMatchObject({
+			to: "owner@example.com",
+			subject: "Alpha has 1 entry scheduled",
+		});
+
+		const overview = await route("overview");
+		expect(overview.body.buffers).toEqual([
+			expect.objectContaining({ series: "alpha", scheduled: 1, low: true }),
+			expect.objectContaining({ series: "resting", onHiatus: true, low: false }),
+		]);
+	});
+
+	it("schedules the hourly check", async () => {
+		expect(JSON.stringify(await host.inspect.scheduledTasks())).toContain("buffer-check");
 	});
 });

@@ -109,9 +109,24 @@
 					"type": "string"
 				},
 				{
-					"slug": "members_only",
-					"label": "Members only",
+					"slug": "release_schedule",
+					"label": "Release schedule",
+					"type": "string"
+				},
+				{
+					"slug": "on_hiatus",
+					"label": "On hiatus",
 					"type": "boolean"
+				},
+				{
+					"slug": "hiatus_until",
+					"label": "Hiatus until",
+					"type": "datetime"
+				},
+				{
+					"slug": "hiatus_note",
+					"label": "Hiatus note",
+					"type": "string"
 				}
 			]
 		},
@@ -1086,7 +1101,6 @@
 					"sort_order": 1,
 					"early_access_days": 7,
 					"early_access_tier": "supporter",
-					"members_only": false,
 					"synopsis": [
 						{
 							"_type": "block",
@@ -1101,7 +1115,8 @@
 							]
 						}
 					],
-					"series_status": "ongoing"
+					"series_status": "ongoing",
+					"release_schedule": "Mon, Thu 09:00 UTC"
 				}
 			},
 			{
@@ -1112,7 +1127,6 @@
 					"title": "Side Stories",
 					"sort_order": 2,
 					"series_status": "ongoing",
-					"members_only": false,
 					"synopsis": [
 						{
 							"_type": "block",
@@ -1126,7 +1140,10 @@
 								}
 							]
 						}
-					]
+					],
+					"release_schedule": "Fri 18:00 UTC",
+					"on_hiatus": true,
+					"hiatus_note": "Back after the main story"
 				}
 			}
 		],

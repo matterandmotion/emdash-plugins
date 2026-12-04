@@ -18,8 +18,14 @@
 	// content:read: entries and series settings; content:revisions:read: the
 	// latest edits of unpublished entries (their drafts); content:write: sets
 	// early_access_at when an entry is scheduled; schema:read: finds the
-	// collections that hold early-access fields.
-	"capabilities": ["content:read", "content:revisions:read", "content:write", "schema:read"],
+	// collections that hold early-access fields; email:send: low-buffer alerts.
+	"capabilities": [
+		"content:read",
+		"content:revisions:read",
+		"content:write",
+		"schema:read",
+		"email:send"
+	],
 	"allowedHosts": [],
 	"storage": {
 		// One document per entry readers can open before its public release:
@@ -33,7 +39,10 @@
 				["collection", "slug"],
 				["kind", "earlyAccessAt"]
 			]
-		}
+		},
+		// Release times held for a while by a bulk upload, keyed
+		// <collection>:<series>:<time>, so two uploads can't take the same slot.
+		"slots": { "indexes": ["token", "expiresAt", ["collection", "series"]] }
 	},
 
 	"admin": {
@@ -61,6 +70,23 @@
 				"label": "Default tier",
 				"description": "The supporter tier needed when neither the entry nor its series names one. Leave empty to let the site decide.",
 				"default": ""
+			},
+			"timeZone": {
+				"type": "string",
+				"label": "Time zone",
+				"description": "For release schedules that don't name one, such as America/New_York.",
+				"default": "UTC"
+			},
+			"bufferThreshold": {
+				"type": "number",
+				"label": "Low buffer alert",
+				"description": "Alert when a series with a release schedule has fewer scheduled entries than this. 0 turns alerts off.",
+				"default": 2
+			},
+			"alertEmail": {
+				"type": "email",
+				"label": "Alert email",
+				"description": "Where low-buffer alerts go, at most once a day per series. Needs the site's email set up. Leave empty for no emails (the overview still warns)."
 			}
 		}
 	},

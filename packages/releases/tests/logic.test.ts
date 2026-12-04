@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { INSTALLMENT_FIELDS, releaseProfile, SERIES_FIELDS } from "../profile/index.mjs";
-import { readDays, readTimestamp, selectCollections } from "../src/fields.js";
+import { bufferAlert, bufferReports } from "../src/buffers.js";
+import { onHiatus, readDays, readTimestamp, selectCollections } from "../src/fields.js";
+import { describeSchedule, nextSlots, parseSchedule, zonedTime } from "../src/schedule.js";
 import { seriesReleaseFrom } from "../src/series-cache.js";
 import { DEFAULT_SETTINGS, parseSettings, parseTier } from "../src/settings.js";
 import { decideWindow, type EntryState, isOpen, type Window } from "../src/windows.js";
@@ -174,7 +176,10 @@ describe("isOpen", () => {
 describe("series cache", () => {
 	it("reads cached series settings", () => {
 		const cache = { alpha: { earlyAccessDays: 2, tier: "supporter" } };
-		expect(seriesReleaseFrom(cache, "alpha")).toEqual({ earlyAccessDays: 2, tier: "supporter" });
+		expect(seriesReleaseFrom(cache, "alpha")).toMatchObject({
+			earlyAccessDays: 2,
+			tier: "supporter",
+		});
 		expect(seriesReleaseFrom(cache, "beta")).toEqual({ earlyAccessDays: 0, tier: null });
 		expect(seriesReleaseFrom(null, "alpha")).toEqual({ earlyAccessDays: 0, tier: null });
 	});
@@ -189,5 +194,144 @@ describe("profile", () => {
 			INSTALLMENT_FIELDS.map((f) => f.slug),
 		);
 		expect(() => releaseProfile({ installmentCollections: [] })).toThrow();
+	});
+});
+
+const iso = (instant: number) => new Date(instant).toISOString();
+
+function must<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected a value");
+	return value;
+}
+
+describe("schedules", () => {
+	it("reads days, a time and a time zone", () => {
+		expect(parseSchedule("Mon, Thu 09:00 America/New_York", "UTC")).toEqual({
+			days: [1, 4],
+			hour: 9,
+			minute: 0,
+			timeZone: "America/New_York",
+		});
+		expect(parseSchedule("weekdays at 7.30", "Europe/London")).toMatchObject({
+			days: [1, 2, 3, 4, 5],
+			hour: 7,
+			minute: 30,
+			timeZone: "Europe/London",
+		});
+		expect(parseSchedule("daily", "UTC")).toMatchObject({ days: [0, 1, 2, 3, 4, 5, 6], hour: 9 });
+		expect(describeSchedule(must(parseSchedule("thursday & monday 18:05 utc", "Asia/Tokyo")))).toBe(
+			"Mon, Thu 18:05 UTC",
+		);
+	});
+
+	it("rejects what it can't read", () => {
+		expect(parseSchedule("09:00", "UTC")).toBeNull();
+		expect(parseSchedule("Mon 25:00", "UTC")).toBeNull();
+		expect(parseSchedule("Fri 18:00 Mars/Olympus", "UTC")).toBeNull();
+		expect(parseSchedule("every other Tuesday", "UTC")).toBeNull();
+		expect(parseSchedule("", "UTC")).toBeNull();
+	});
+
+	it("converts wall-clock times, including daylight-saving changes", () => {
+		const ny = "America/New_York";
+		expect(iso(zonedTime({ year: 2027, month: 1, day: 4 }, 9, 0, ny))).toBe(
+			"2027-01-04T14:00:00.000Z",
+		);
+		expect(iso(zonedTime({ year: 2027, month: 7, day: 5 }, 9, 0, ny))).toBe(
+			"2027-07-05T13:00:00.000Z",
+		);
+		// Clocks go forward at 02:00: 02:30 doesn't exist and becomes 03:30.
+		expect(iso(zonedTime({ year: 2027, month: 3, day: 14 }, 2, 30, ny))).toBe(
+			"2027-03-14T07:30:00.000Z",
+		);
+		// Clocks go back at 02:00: 01:30 happens twice; the first one counts.
+		expect(iso(zonedTime({ year: 2027, month: 11, day: 7 }, 1, 30, ny))).toBe(
+			"2027-11-07T05:30:00.000Z",
+		);
+		expect(iso(zonedTime({ year: 2027, month: 1, day: 4 }, 23, 45, "Asia/Kolkata"))).toBe(
+			"2027-01-04T18:15:00.000Z",
+		);
+	});
+
+	it("finds the next free slots, across a daylight-saving change", () => {
+		const schedule = must(parseSchedule("Mon, Thu 09:00 America/New_York", "UTC"));
+		const after = Date.parse("2027-03-10T00:00:00Z");
+		expect(nextSlots(schedule, after, 3, new Set()).map(iso)).toEqual([
+			"2027-03-11T14:00:00.000Z",
+			"2027-03-15T13:00:00.000Z",
+			"2027-03-18T13:00:00.000Z",
+		]);
+		const taken = new Set([Date.parse("2027-03-15T13:00:00Z")]);
+		expect(nextSlots(schedule, after, 2, taken).map(iso)).toEqual([
+			"2027-03-11T14:00:00.000Z",
+			"2027-03-18T13:00:00.000Z",
+		]);
+		// A slot at exactly `after` is in the past.
+		expect(nextSlots(schedule, Date.parse("2027-03-11T14:00:00Z"), 1, new Set()).map(iso)).toEqual([
+			"2027-03-15T13:00:00.000Z",
+		]);
+	});
+});
+
+describe("hiatus and buffers", () => {
+	const now = new Date("2027-01-10T12:00:00Z");
+
+	it("ends a dated hiatus by itself", () => {
+		const base = { earlyAccessDays: 0, tier: null };
+		expect(onHiatus({ ...base, onHiatus: true }, now)).toBe(true);
+		expect(onHiatus({ ...base, onHiatus: true, hiatusUntil: "2027-02-01T00:00:00Z" }, now)).toBe(
+			true,
+		);
+		expect(onHiatus({ ...base, onHiatus: true, hiatusUntil: "2027-01-01T00:00:00Z" }, now)).toBe(
+			false,
+		);
+		expect(onHiatus({ ...base, onHiatus: false }, now)).toBe(false);
+	});
+
+	it("flags scheduled series running low, unless paused", () => {
+		const series = {
+			alpha: { earlyAccessDays: 0, tier: null, title: "Alpha", schedule: "Mon 09:00" },
+			beta: { earlyAccessDays: 0, tier: null, schedule: "Tue 09:00", onHiatus: true },
+			gamma: { earlyAccessDays: 0, tier: null, schedule: "sometimes" },
+			delta: { earlyAccessDays: 3, tier: null },
+		};
+		const reports = bufferReports(series, new Map([["alpha", 1]]), {
+			timeZone: "UTC",
+			threshold: 2,
+			now,
+		});
+		expect(reports.map((r) => [r.series, r.low, r.scheduled])).toEqual([
+			["alpha", true, 1],
+			["beta", false, 0],
+			["gamma", false, 0],
+		]);
+		expect(reports[2]?.unreadable).toBe("sometimes");
+		expect(
+			bufferReports(series, new Map(), { timeZone: "UTC", threshold: 0, now }).some((r) => r.low),
+		).toBe(false);
+		const alert = bufferAlert(must(reports[0]), "Demo");
+		expect(alert.subject).toBe("Alpha has 1 entry scheduled");
+		expect(alert.text).toContain("Mon 09:00 UTC");
+	});
+
+	it("reads the schedule settings", () => {
+		expect(
+			parseSettings([
+				{ key: "timeZone", value: "Asia/Dhaka" },
+				{ key: "bufferThreshold", value: "3" },
+				{ key: "alertEmail", value: " owner@example.com " },
+			]),
+		).toMatchObject({
+			timeZone: "Asia/Dhaka",
+			bufferThreshold: 3,
+			alertEmail: "owner@example.com",
+		});
+		expect(
+			parseSettings([
+				{ key: "timeZone", value: "Nowhere/Land" },
+				{ key: "bufferThreshold", value: "-1" },
+				{ key: "alertEmail", value: "not an email" },
+			]),
+		).toMatchObject({ timeZone: "UTC", bufferThreshold: 2, alertEmail: null });
 	});
 });

@@ -44,6 +44,10 @@ export const SERIES_FIELDS = Object.freeze([
 		validation: { min: 0, max: 366 },
 	},
 	{ slug: "early_access_tier", label: "Early access tier", type: "string" },
+	{ slug: "release_schedule", label: "Release schedule", type: "string" },
+	{ slug: "on_hiatus", label: "On hiatus", type: "boolean" },
+	{ slug: "hiatus_until", label: "Hiatus until", type: "datetime" },
+	{ slug: "hiatus_note", label: "Hiatus note", type: "string" },
 ]);
 
 /**
@@ -51,7 +55,8 @@ export const SERIES_FIELDS = Object.freeze([
  *
  * - Each installment collection gets `early_access_at` (filled in when an
  *   entry is scheduled), `access_tier` and `members_only`.
- * - The series collection gets `early_access_days` and `early_access_tier`.
+ * - The series collection gets `early_access_days` and `early_access_tier`,
+ *   plus a release schedule ("Mon, Thu 09:00") and hiatus fields.
  *
  * @param {import("./index.d.mts").ReleaseProfileOptions} options
  * @returns {import("./index.d.mts").CollectionDefinition[]}

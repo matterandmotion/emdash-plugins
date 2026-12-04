@@ -73,10 +73,14 @@ export async function readSeriesCache(kv: Pick<VersionedKv, "get">): Promise<Ser
 export function seriesReleaseFrom(cache: SeriesCache | null, slug: string | null): SeriesRelease {
 	if (!cache || !slug) return NO_SERIES_RELEASE;
 	const entry = cache[slug];
-	return isRecord(entry)
-		? readSeriesRelease({
-				early_access_days: entry.earlyAccessDays,
-				early_access_tier: entry.tier,
-			})
-		: NO_SERIES_RELEASE;
+	if (!isRecord(entry)) return NO_SERIES_RELEASE;
+	return readSeriesRelease({
+		title: entry.title,
+		early_access_days: entry.earlyAccessDays,
+		early_access_tier: entry.tier,
+		release_schedule: entry.schedule,
+		on_hiatus: entry.onHiatus,
+		hiatus_until: entry.hiatusUntil,
+		hiatus_note: entry.hiatusNote,
+	});
 }

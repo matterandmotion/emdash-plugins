@@ -1,6 +1,7 @@
 ---
 // Lists published episodes of every series, in series order. Kept deliberately
 // plain: this page exists so tests have a real public listing to check.
+import { getReleaseStatus } from "@matterandmotion/emdash-releases/astro";
 import { getEmDashCollection } from "emdash";
 import Base from "../../layouts/Base.astro";
 
@@ -9,11 +10,29 @@ const { entries, cacheHint } = await getEmDashCollection("episodes", {
 	limit: 100,
 });
 if (Astro.cache?.enabled) Astro.cache.set(cacheHint);
+// Posting schedules and hiatus notes (emdash-releases): public data, so the page stays cacheable.
+const statuses = (
+	await Promise.all(
+		["the-long-road", "side-stories"].map((series) => getReleaseStatus(Astro, { series })),
+	)
+).filter((status) => status?.found);
 ---
 
 <Base title="Episodes" description="Every published episode">
 	<main class="frame">
 		<h1>Episodes</h1>
+		<ul data-testid="release-status">
+			{
+				statuses.map((status) => (
+					<li>
+						{status?.title}:{" "}
+						{status?.onHiatus
+							? `on hiatus. ${status.hiatusNote ?? ""}`
+							: `new episodes ${status?.schedule ?? "now and then"}`}
+					</li>
+				))
+			}
+		</ul>
 		<ol data-testid="episode-list">
 			{
 				entries.map((entry) => (

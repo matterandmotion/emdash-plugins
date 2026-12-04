@@ -14,6 +14,10 @@ export const MEMBERS_ONLY = "members_only";
 /** Series fields. */
 export const EARLY_ACCESS_DAYS = "early_access_days";
 export const EARLY_ACCESS_TIER = "early_access_tier";
+export const RELEASE_SCHEDULE = "release_schedule";
+export const ON_HIATUS = "on_hiatus";
+export const HIATUS_UNTIL = "hiatus_until";
+export const HIATUS_NOTE = "hiatus_note";
 
 /** Longest early-access window: a year. */
 export const MAX_EARLY_ACCESS_DAYS = 366;
@@ -23,6 +27,11 @@ export function readTimestamp(value: unknown): string | null {
 	if (typeof value !== "string" || value.trim() === "") return null;
 	const time = Date.parse(value);
 	return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+
+/** A boolean field: `true`, or `1` as SQLite stores it in published rows. */
+export function readBoolean(value: unknown): boolean {
+	return value === true || value === 1 || value === "1" || value === "true";
 }
 
 /** Whole days of early access from a series' `early_access_days`, or 0. */
@@ -36,10 +45,17 @@ export function readSeriesSlug(value: unknown): string | null {
 	return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
-/** What a series says about early access. */
+/** What a published series says about its releases. */
 export interface SeriesRelease {
 	earlyAccessDays: number;
 	tier: string | null;
+	title?: string | null;
+	/** The posting schedule as typed, such as "Mon, Thu 09:00". */
+	schedule?: string | null;
+	onHiatus?: boolean;
+	/** When the hiatus ends; null for an open-ended one. */
+	hiatusUntil?: string | null;
+	hiatusNote?: string | null;
 }
 
 export const NO_SERIES_RELEASE: Readonly<SeriesRelease> = Object.freeze({
@@ -47,11 +63,28 @@ export const NO_SERIES_RELEASE: Readonly<SeriesRelease> = Object.freeze({
 	tier: null,
 });
 
+function shortText(value: unknown, max: number): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	return trimmed === "" ? null : trimmed.slice(0, max);
+}
+
 export function readSeriesRelease(data: Record<string, unknown>): SeriesRelease {
 	return {
 		earlyAccessDays: readDays(data[EARLY_ACCESS_DAYS]),
 		tier: parseTier(data[EARLY_ACCESS_TIER]),
+		title: shortText(data.title, 200),
+		schedule: shortText(data[RELEASE_SCHEDULE], 200),
+		onHiatus: readBoolean(data[ON_HIATUS]),
+		hiatusUntil: readTimestamp(data[HIATUS_UNTIL]),
+		hiatusNote: shortText(data[HIATUS_NOTE], 500),
 	};
+}
+
+/** Whether the series is on hiatus at `now`; a hiatus with an end date ends by itself. */
+export function onHiatus(series: SeriesRelease, now: Date): boolean {
+	if (!series.onHiatus) return false;
+	return !series.hiatusUntil || Date.parse(series.hiatusUntil) > now.getTime();
 }
 
 /** True when a collection has the early-access date field. */

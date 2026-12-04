@@ -15,6 +15,7 @@ import {
 	ACCESS_TIER,
 	EARLY_ACCESS_AT,
 	MEMBERS_ONLY,
+	readBoolean,
 	readTimestamp,
 	type SeriesRelease,
 } from "./fields.js";
@@ -117,7 +118,7 @@ export function decideWindow(
 	};
 
 	if (entry.status === "draft") {
-		if (entry.data[MEMBERS_ONLY] !== true) return none(ownsCurrent ? current : null);
+		if (!readBoolean(entry.data[MEMBERS_ONLY])) return none(ownsCurrent ? current : null);
 		return {
 			window: {
 				...base,

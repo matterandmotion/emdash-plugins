@@ -12,6 +12,12 @@ export interface ReleasesSettings {
 	seriesCollection: string;
 	/** Tier needed when neither the entry nor its series names one; null lets the site decide. */
 	defaultTier: string | null;
+	/** Time zone for schedules that don't name one. */
+	timeZone: string;
+	/** Fewer scheduled entries than this in a scheduled series triggers an alert; 0 turns alerts off. */
+	bufferThreshold: number;
+	/** Where buffer alerts go; null sends none (the overview still warns). */
+	alertEmail: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<ReleasesSettings> = Object.freeze({
@@ -19,6 +25,9 @@ export const DEFAULT_SETTINGS: Readonly<ReleasesSettings> = Object.freeze({
 	seriesField: "series",
 	seriesCollection: "series",
 	defaultTier: null,
+	timeZone: "UTC",
+	bufferThreshold: 2,
+	alertEmail: null,
 });
 
 const SLUG = /^[a-z][a-z0-9_]*$/;
@@ -47,6 +56,32 @@ export function parseTier(value: unknown): string | null {
 	return TIER.test(trimmed) ? trimmed : null;
 }
 
+function timeZoneSetting(value: unknown): string {
+	if (typeof value !== "string" || value.trim() === "") return DEFAULT_SETTINGS.timeZone;
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone: value.trim() });
+		return value.trim();
+	} catch {
+		return DEFAULT_SETTINGS.timeZone;
+	}
+}
+
+function thresholdSetting(value: unknown): number {
+	const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+	if (typeof number !== "number" || !Number.isFinite(number) || number < 0) {
+		return DEFAULT_SETTINGS.bufferThreshold;
+	}
+	return Math.min(Math.floor(number), 100);
+}
+
+const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function emailSetting(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	return EMAIL.test(trimmed) && trimmed.length <= 254 ? trimmed : null;
+}
+
 /**
  * Builds settings from `ctx.settings.list()` entries. Keys may carry the legacy
  * `settings:` prefix. Invalid values fall back to the defaults.
@@ -63,6 +98,9 @@ export function parseSettings(
 		seriesField: slugSetting(raw.get("seriesField"), DEFAULT_SETTINGS.seriesField),
 		seriesCollection: slugSetting(raw.get("seriesCollection"), DEFAULT_SETTINGS.seriesCollection),
 		defaultTier: parseTier(raw.get("defaultTier")),
+		timeZone: timeZoneSetting(raw.get("timeZone")),
+		bufferThreshold: thresholdSetting(raw.get("bufferThreshold")),
+		alertEmail: emailSetting(raw.get("alertEmail")),
 	};
 }
 

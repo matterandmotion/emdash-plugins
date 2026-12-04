@@ -164,3 +164,53 @@ export async function listEarlyAccess(
 	const result = await hub<{ items: GatedSummary[] }>(astro, "gated/list", filter, options);
 	return result?.items ?? [];
 }
+
+export interface ReleaseStatus {
+	series: string | null;
+	/** False when no published series has that slug. */
+	found: boolean;
+	title?: string | null;
+	/** The posting schedule, such as "Mon, Thu 09:00 UTC". */
+	schedule?: string | null;
+	onHiatus?: boolean;
+	hiatusUntil?: string | null;
+	hiatusNote?: string | null;
+	/** The next scheduled public release, for a countdown. */
+	nextRelease?: string | null;
+}
+
+type PublicRouteHandler = (
+	pluginId: string,
+	method: string,
+	path: string,
+	request: Request,
+) => Promise<{ success: boolean; data?: unknown }>;
+
+/**
+ * The next release, posting schedule and hiatus of a series (or, without a
+ * series, the site's next release), for a banner or countdown. Public data:
+ * the page stays cacheable. Null when the plugin can't be reached.
+ */
+export async function getReleaseStatus(
+	astro: AstroLike,
+	query: { series?: string } = {},
+	options: ReleasesOptions = {},
+): Promise<ReleaseStatus | null> {
+	const pluginId = options.pluginId ?? DEFAULT_PLUGIN_ID;
+	const search = query.series ? `?series=${encodeURIComponent(query.series)}` : "";
+	const handler = (astro.locals as { emdash?: { handlePublicPluginApiRoute?: PublicRouteHandler } })
+		.emdash?.handlePublicPluginApiRoute;
+	if (!handler) return null;
+	try {
+		const result = await handler(
+			pluginId,
+			"GET",
+			"/status",
+			new Request(`http://localhost/_emdash/api/plugins/${pluginId}/status${search}`),
+		);
+		return result.success ? (result.data as ReleaseStatus) : null;
+	} catch (error) {
+		console.error("[emdash-releases] status failed:", error);
+		return null;
+	}
+}
