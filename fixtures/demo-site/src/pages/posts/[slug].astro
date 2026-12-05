@@ -8,6 +8,8 @@ import {
 	getTermsForEntries,
 } from "emdash";
 import { Image, PortableText, WidgetArea } from "emdash/ui";
+import { getReader, needsDisplayName } from "@matterandmotion/emdash-readers/astro";
+import DisplayNamePrompt from "@matterandmotion/emdash-readers/components/DisplayNamePrompt.astro";
 import { CommentForm, Comments } from "emdash/ui/comments";
 import Byline from "../../components/Byline.astro";
 import PostCard from "../../components/PostCard.astro";
@@ -237,7 +239,12 @@ const hasHeadings = (post.data.content ?? []).some(
 					<section class="post-comments" aria-labelledby="comments-title">
 						<h2 id="comments-title" class="eyebrow">Discussion</h2>
 						<Comments collection="posts" contentId={post.data.id} threaded />
-						<CommentForm collection="posts" contentId={post.data.id} />
+						{/* EmDash's form posts under the account's name: a reader without one is sent to choose one. */}
+						{needsDisplayName(getReader(Astro)) ? (
+							<DisplayNamePrompt next={`${Astro.url.pathname}#comments-title`} />
+						) : (
+							<CommentForm collection="posts" contentId={post.data.id} />
+						)}
 					</section>
 				</div>
 

@@ -410,6 +410,159 @@ async function checkPayments() {
 	return ok;
 }
 
+/**
+ * Display names (emdash-readers): a reader signs in from a link (stored in the
+ * database as the plugin stores its own, since a built site sends no email),
+ * names the new account on the confirm page, changes the name on the account
+ * page and comments on a post through EmDash's form under that name. A reader
+ * without a name gets the prompt instead of the form, which would fail.
+ */
+async function checkDisplayNames() {
+	let ok = true;
+	const report = (pass, label) => {
+		console.log(`${pass ? "ok  " : "FAIL"} ${label}`);
+		if (!pass) ok = false;
+	};
+	const { createHash, randomBytes } = await import("node:crypto");
+	const { DatabaseSync } = await import("node:sqlite");
+	const query = (sql, ...params) => {
+		const db = new DatabaseSync(`${dataDir}/data.db`);
+		db.exec("PRAGMA busy_timeout = 5000");
+		try {
+			return db.prepare(sql).all(...params);
+		} finally {
+			db.close();
+		}
+	};
+	const link = (email) => {
+		const token = randomBytes(32).toString("base64url");
+		const now = Date.now();
+		query(
+			"INSERT INTO _plugin_storage (plugin_id, collection, id, data) VALUES ('auth:readers', 'tokens', ?, ?) RETURNING id",
+			createHash("sha256").update(token).digest("hex"),
+			JSON.stringify({ email, userId: null, next: null, createdAt: now, expiresAt: now + 600_000 }),
+		);
+		return token;
+	};
+	const browser = () => {
+		const cookies = new Map();
+		return {
+			async fetch(path, init = {}) {
+				const headers = { ...(init.headers ?? {}) };
+				if (cookies.size) headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+				const response = await fetch(`${base}${path}`, { redirect: "manual", ...init, headers });
+				for (const line of response.headers.getSetCookie()) {
+					const [pair] = line.split(";");
+					const at = pair.indexOf("=");
+					cookies.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+				}
+				return response;
+			},
+			post(path, fields, origin = base) {
+				return this.fetch(path, {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: origin },
+					body: new URLSearchParams(fields),
+				});
+			},
+		};
+	};
+
+	const reader = browser();
+	const token = link("named-reader@example.test");
+	const confirm = await (await reader.fetch(`/sign-in?token=${token}`)).text();
+	report(
+		/data-readers="confirm"[\s\S]*data-readers="display-name-field"[\s\S]*name="name"/.test(
+			confirm,
+		),
+		"/sign-in?token= asks a new account for a display name",
+	);
+	const verify = await reader.post("/_emdash/api/auth/readers/verify", {
+		token,
+		name: "  Smoke   Reader ",
+	});
+	report(
+		verify.status === 303 && verify.headers.get("location") === "/account",
+		`${verify.status} POST readers/verify with a display name signs the new reader in`,
+	);
+	const account = await (await reader.fetch("/account")).text();
+	report(
+		/data-readers="display-name"[\s\S]*value="Smoke Reader"/.test(account),
+		"/account shows the display name section with the tidied name",
+	);
+	const email = await reader.post("/account/name", { name: "named-reader@example.test" });
+	report(
+		email.status === 303 &&
+			email.headers.get("location") === "/account?error=NAME_LOOKS_LIKE_EMAIL#display-name",
+		`${email.status} POST /account/name refuses an email address as a name`,
+	);
+	const foreign = await reader.post("/account/name", { name: "Evil" }, "https://elsewhere.example");
+	await foreign.arrayBuffer();
+	report(
+		foreign.status === 403,
+		`${foreign.status} POST /account/name from another site is refused`,
+	);
+
+	const listing = await (await fetch(`${base}/posts`)).text();
+	const slug = /href="\/posts\/([^"/?#]+)"/.exec(listing)?.[1];
+	const postPath = `/posts/${slug}`;
+	const renamed = await reader.post("/account/name", { name: "Smoke Reader Two", next: postPath });
+	report(
+		renamed.status === 303 && renamed.headers.get("location") === postPath,
+		`${renamed.status} POST /account/name changes the name and goes back to the post`,
+	);
+	const me = await (await reader.fetch("/_emdash/api/auth/me")).json().catch(() => null);
+	report(
+		me?.data?.name === "Smoke Reader Two",
+		"auth/me (the browser helper's check) has the new name",
+	);
+	const page = await (await reader.fetch(postPath)).text();
+	const form = /<form[^>]*data-ec-comment-form[^>]*>/.exec(page)?.[0] ?? "";
+	const attr = (name) => new RegExp(`\\s${name}="([^"]*)"`).exec(form)?.[1] ?? "";
+	const endpoint = attr("data-endpoint");
+	report(
+		attr("data-user-name") === "Smoke Reader Two" && Boolean(endpoint),
+		"the post's comment form carries the reader's display name",
+	);
+	// What EmDash's form script sends for a signed-in user.
+	const comment = await reader.fetch(endpoint, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "X-EmDash-Request": "1", Origin: base },
+		body: JSON.stringify({
+			authorName: attr("data-user-name"),
+			authorEmail: attr("data-user-email"),
+			body: "Signed-in smoke comment",
+		}),
+	});
+	const posted = await comment.json().catch(() => null);
+	const row = posted?.data?.id
+		? query(
+				"SELECT author_name, author_user_id FROM _emdash_comments WHERE id = ?",
+				posted.data.id,
+			)[0]
+		: null;
+	report(
+		comment.status === 201 &&
+			row?.author_name === "Smoke Reader Two" &&
+			Boolean(row?.author_user_id),
+		`${comment.status} the signed-in reader's comment is posted under the display name`,
+	);
+
+	const nameless = browser();
+	const second = link("nameless-reader@example.test");
+	const signedIn = await nameless.post("/_emdash/api/auth/readers/verify", { token: second });
+	const noName = await (await nameless.fetch(postPath)).text();
+	report(
+		signedIn.status === 303 &&
+			/data-readers="display-name-prompt"[\s\S]*href="\/account\?next=[^"]*#display-name"/.test(
+				noName,
+			) &&
+			!/data-ec-comment-form/.test(noName),
+		"a reader without a display name gets the prompt instead of the comment form",
+	);
+	return ok;
+}
+
 async function waitForServer() {
 	for (let i = 0; i < 120; i++) {
 		try {
@@ -466,6 +619,7 @@ try {
 	if (!(await checkReaders())) failed = true;
 	if (!(await checkAccountData())) failed = true;
 	if (!(await checkPayments())) failed = true;
+	if (!(await checkDisplayNames())) failed = true;
 } catch (error) {
 	console.error(error);
 	failed = true;

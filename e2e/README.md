@@ -101,7 +101,7 @@ With `LEAK_ADMIN_TOKEN`, the suite reads each entry (GET only) to check its stat
 
 ## Reader sign-in
 
-`readers-e2e.mjs` checks `emdash-readers` end to end on the demo site's dev server (the console email provider, whose inbox the script reads, exists only under `astro dev`): the pages and their `no-store` headers, sign-up by link, the confirm page, sign-in and the account page, used and malformed links, the same answer for every address, staff and disabled accounts, a planted session ID, sign-out, the reader guard for a session and a bearer token, each sign-up policy, the per-address and per-network rate limits (IPv6 by /64), and Turnstile with Cloudflare's published test keys.
+`readers-e2e.mjs` checks `emdash-readers` end to end on the demo site's dev server (the console email provider, whose inbox the script reads, exists only under `astro dev`): the pages and their `no-store` headers, sign-up by link, the confirm page, sign-in and the account page, used and malformed links, the same answer for every address, staff and disabled accounts, a planted session ID, sign-out, the reader guard for a session and a bearer token, each sign-up policy, the per-address and per-network rate limits (IPv6 by /64), display names (the confirm page's field for new accounts, the account page's form, a comment through EmDash's form under the name, the prompt for a reader without one), and Turnstile with Cloudflare's published test keys.
 
 ```
 node e2e/readers-e2e.mjs --start                      # own dev server on port 5020, fresh database

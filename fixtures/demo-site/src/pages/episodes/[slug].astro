@@ -8,6 +8,8 @@
 // lists "episodes"): EmDash's comment form stays, and the plugin refuses
 // comments from anyone else.
 import Engagement from "@matterandmotion/emdash-engagement/astro/Engagement.astro";
+import { getReader, needsDisplayName } from "@matterandmotion/emdash-readers/astro";
+import DisplayNamePrompt from "@matterandmotion/emdash-readers/components/DisplayNamePrompt.astro";
 import { getSeriesNav } from "@matterandmotion/emdash-series/astro";
 import { decodeSlug, getEmDashEntry } from "emdash";
 import { PortableText } from "emdash/ui";
@@ -59,7 +61,11 @@ const next = nav.next?.data;
 				Comments on episodes are for supporters. <a href="/support">Become a supporter</a>
 			</p>
 			<Comments collection="episodes" contentId={id} />
-			<CommentForm collection="episodes" contentId={id} />
+			{needsDisplayName(getReader(Astro)) ? (
+				<DisplayNamePrompt next={`${Astro.url.pathname}#comments-title`} />
+			) : (
+				<CommentForm collection="episodes" contentId={id} />
+			)}
 		</section>
 	</main>
 </Base>

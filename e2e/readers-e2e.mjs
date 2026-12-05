@@ -556,6 +556,146 @@ try {
 		await saveSettings(base, admin, PLUGIN, { signUp: "open" });
 	}
 
+	console.log("\n# Display names");
+	{
+		const named = addr("named");
+		await clearDevEmails(base, admin);
+		await send(named);
+		const mail = await mailFor(named);
+		const confirm = await request(base, "GET", `/sign-in?token=${mail?.token}`);
+		check(
+			"a new account's confirm page asks for a display name (optional)",
+			confirm.text.includes('data-readers="display-name-field"') &&
+				confirm.text.includes('name="name"'),
+		);
+		const refused = await request(base, "POST", VERIFY, {
+			form: { token: mail?.token ?? "", name: named },
+		});
+		check(
+			"an address as the name goes back to the confirm page, the link unused",
+			refused.status === 303 &&
+				refused.location === `/sign-in?error=NAME_LOOKS_LIKE_EMAIL&token=${mail?.token}`,
+			{ status: refused.status, location: refused.location },
+		);
+		const again = await request(base, "GET", refused.location ?? "/sign-in");
+		check(
+			"…which says why and asks again",
+			again.text.includes('data-readers-error="NAME_LOOKS_LIKE_EMAIL"') &&
+				again.text.includes('data-readers="display-name-field"'),
+		);
+		const jar = new Jar();
+		const verified = await request(base, "POST", VERIFY, {
+			form: { token: mail?.token ?? "", name: " Named   Reader " },
+			jar,
+		});
+		const who = await me(jar);
+		check(
+			"signing in with a name creates the account under it, tidied (auth/me)",
+			verified.status === 303 && who.user?.name === "Named Reader",
+			who.user,
+		);
+		await clearDevEmails(base, admin);
+		await send(named);
+		const back = await mailFor(named);
+		const existing = await request(base, "GET", `/sign-in?token=${back?.token}`);
+		check(
+			"an existing account's confirm page doesn't ask",
+			existing.text.includes('data-readers="confirm"') &&
+				!existing.text.includes('data-readers="display-name-field"'),
+		);
+		const account = await request(base, "GET", "/account", { jar: jar.clone() });
+		check(
+			"/account has the display name section with the name",
+			account.text.includes('data-readers="display-name"') &&
+				account.text.includes('value="Named Reader"'),
+		);
+		const changed = await request(base, "POST", "/account/name", {
+			form: { name: "Renamed Reader" },
+			jar: jar.clone(),
+		});
+		check(
+			"the account page changes the name",
+			changed.status === 303 &&
+				changed.location === "/account?name=saved#display-name" &&
+				(await me(jar)).user?.name === "Renamed Reader",
+			{ status: changed.status, location: changed.location },
+		);
+		const foreign = await request(base, "POST", "/account/name", {
+			form: { name: "Evil" },
+			jar: jar.clone(),
+			headers: { origin: "https://elsewhere.example" },
+		});
+		check(
+			"…but not from another site",
+			foreign.status === 403 && (await me(jar)).user?.name === "Renamed Reader",
+			foreign.status,
+		);
+		// Posts take comments from anyone; EmDash's form posts under the account's name.
+		const posts = await request(base, "GET", "/posts");
+		const slug = /href="\/posts\/([^"/?#]+)"/.exec(posts.text)?.[1];
+		const page = await request(base, "GET", `/posts/${slug}`, { jar: jar.clone() });
+		const form = /<form[^>]*data-ec-comment-form[^>]*>/.exec(page.text)?.[0] ?? "";
+		const attr = (name) => new RegExp(`\\s${name}="([^"]*)"`).exec(form)?.[1] ?? "";
+		const endpoint = attr("data-endpoint");
+		const comment = await request(base, "POST", endpoint || "/_emdash/api/comments/posts/x", {
+			jar: jar.clone(),
+			csrf: true,
+			json: {
+				authorName: attr("data-user-name"),
+				authorEmail: attr("data-user-email"),
+				body: `Named comment ${stamp}`,
+			},
+		});
+		check(
+			"the reader comments through EmDash's form under the display name",
+			attr("data-user-name") === "Renamed Reader" && comment.status === 201,
+			{ status: comment.status, body: comment.text.slice(0, 200) },
+		);
+		const nameless = addr("nameless");
+		const { jar: bare } = await signIn(nameless);
+		const prompt = await request(base, "GET", `/posts/${slug}`, { jar: bare.clone() });
+		check(
+			"a reader without a name gets the prompt instead of the form",
+			prompt.text.includes('data-readers="display-name-prompt"') &&
+				!prompt.text.includes("data-ec-comment-form"),
+		);
+		// What EmDash's form would send for them: no authorName (P76).
+		const stock = await request(base, "POST", endpoint || "/_emdash/api/comments/posts/x", {
+			jar: bare.clone(),
+			csrf: true,
+			json: { authorEmail: nameless, body: `Nameless comment ${stamp}` },
+		});
+		check(
+			"EmDash still refuses a nameless reader's comment from its form (400)",
+			stock.status === 400,
+			{ status: stock.status, body: stock.text.slice(0, 200) },
+		);
+		// What the anonymous form (a cached copy) sends: the typed name, the account's address.
+		const typed = await request(base, "POST", endpoint || "/_emdash/api/comments/posts/x", {
+			jar: bare.clone(),
+			csrf: true,
+			json: { authorName: "Typed Name", authorEmail: "typed@example.test", body: `Typed ${stamp}` },
+		});
+		const stored = [];
+		for (const status of ["pending", "approved"]) {
+			const r = await request(
+				base,
+				"GET",
+				`/_emdash/api/admin/comments?status=${status}&search=${encodeURIComponent(`Typed ${stamp}`)}`,
+				{ bearer: admin },
+			);
+			stored.push(...(r.json?.data?.items ?? []));
+		}
+		check(
+			"a nameless reader posting through the anonymous form gets the typed name and the account's address",
+			typed.status === 201 &&
+				stored[0]?.authorName === "Typed Name" &&
+				stored[0]?.authorEmail === nameless &&
+				Boolean(stored[0]?.authorUserId),
+			{ status: typed.status, stored: stored.map((c) => [c.authorName, c.authorEmail]) },
+		);
+	}
+
 	if (process.env.E2E_SKIP_TURNSTILE) {
 		console.log("\n# Turnstile: skipped (E2E_SKIP_TURNSTILE)");
 	} else {
