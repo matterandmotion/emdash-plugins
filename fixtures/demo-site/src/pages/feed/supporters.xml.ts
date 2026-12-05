@@ -26,8 +26,14 @@ export const GET: APIRoute = async (context) => {
 		});
 	}
 	const now = new Date().toISOString();
-	const entries = await listEarlyAccess(context, { collection: "episodes" });
-	const readable = entries.filter((entry) => access.canRead(entry.tier) && entry.slug);
+	// listEarlyAccess() gives titles and slugs only for entries canRead allows.
+	const entries = await listEarlyAccess(context, {
+		collection: "episodes",
+		canRead: access.canRead,
+	});
+	const readable = entries.flatMap((entry) =>
+		entry.state === "open" && entry.slug ? [{ ...entry, slug: entry.slug }] : [],
+	);
 	const siteUrl = (context.site ?? new URL(context.url.origin)).href;
 	return feedResponse(
 		{
