@@ -13,7 +13,7 @@
 //
 // The script starts the task (its first run only records the time), gives
 // three addresses a supporter membership by writing payments' storage in the
-// dev database (payments has no manual-grant route), one of them opted out
+// dev database (written before payments had `grants/manual`), one of them opted out
 // and one lapsed, then schedules an episode whose early access has already
 // started and one whose early access is weeks away. It runs the task, runs it
 // again, and runs it once more from an earlier watermark; waits for notify's
