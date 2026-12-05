@@ -1,0 +1,188 @@
+---
+/**
+ * A button that makes the reader a supporter of one tier through Stripe
+ * Checkout (`checkout/create`), with a monthly or yearly choice when the tier
+ * has both prices. A reader who already subscribes through Stripe lands in
+ * the billing portal instead. Signed-out visitors pay as guests when the site
+ * allows it (`checkout/guest`, with Turnstile when set up), or go to the
+ * sign-in page and come back.
+ *
+ * Safe on cached pages: the markup holds nothing about the reader, and the
+ * click asks the server who is signed in. `signedIn` and `manage` only skip a
+ * request and change the label.
+ *
+ * ```astro
+ * <SupportButton tier={tier} guest={options?.guest} signedIn={access.signedIn} />
+ * ```
+ */
+import type { PublicTier } from "../astro/index";
+import { priceChoices, routeBase, signInUrl } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	/** The button. Default "Support as <tier name>". */
+	support: string;
+	/** The button when `manage` is set. */
+	manage: string;
+	/** The price choice's legend. */
+	billing: string;
+	monthly: string;
+	yearly: string;
+	/** The button while checkout opens. */
+	working: string;
+	/** The sign-in link signed-out visitors see when guests can pay. */
+	signIn: string;
+	/** Any error without its own message in `errors`. */
+	error: string;
+}
+
+interface Props {
+	/** A tier from `getTiers(Astro)` (its `prices` give the monthly/yearly choice). */
+	tier: Pick<PublicTier, "slug" | "name"> & { prices?: PublicTier["prices"] };
+	/** Whether a reader is signed in. Leave it out on cached pages: the click asks the server. */
+	signedIn?: boolean;
+	/** The reader already subscribes through Stripe: the button opens the billing portal. */
+	manage?: boolean;
+	/** Guest checkout, from `getCheckoutOptions(Astro)?.guest` (or a boolean). */
+	guest?: boolean | { enabled: boolean; turnstile?: boolean } | null;
+	/** Cloudflare Turnstile site key, when guest checkout needs Turnstile. */
+	turnstileSiteKey?: string;
+	/** The sign-in page. Default "/sign-in". */
+	signInPath?: string;
+	/** Where sign-in returns to. Default: this page. */
+	returnPath?: string;
+	/** The plugin's ID for registry installs (`r_…`). Default "mm-payments". */
+	pluginId?: string;
+	/** Locale for prices. Default: the server's. */
+	locale?: string;
+	labels?: Partial<Labels>;
+	/** Messages by error code (see the README), replacing the defaults. */
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	tier,
+	signedIn,
+	manage = false,
+	guest,
+	turnstileSiteKey,
+	signInPath = "/sign-in",
+	returnPath = `${Astro.url.pathname}${Astro.url.search}`,
+	pluginId,
+	locale,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+
+const labels: Labels = {
+	support: `Support as ${tier.name}`,
+	manage: "Manage your membership",
+	billing: "Billing",
+	monthly: "Monthly",
+	yearly: "Yearly",
+	working: "Opening checkout…",
+	signIn: "Have an account? Sign in first",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"not-configured": "Payments aren't set up on this site yet.",
+	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
+	"stripe-error": "The payment provider didn't answer. Please try again.",
+	"unknown-tier": "This tier isn't available right now.",
+	"no-price": "This tier isn't available right now.",
+	"no-customer": "Your membership isn't billed through this site, so there's nothing to manage here.",
+	"turnstile-failed": "Please complete the check and try again.",
+	busy: "Many people are paying right now. Please try again in a few minutes.",
+	"guest-checkout-off": "Please sign in first.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+const guestEnabled = typeof guest === "boolean" ? guest : Boolean(guest?.enabled);
+const turnstile =
+	guestEnabled && signedIn !== true && typeof guest === "object" && guest?.turnstile && turnstileSiteKey
+		? turnstileSiteKey
+		: null;
+const choices = manage ? [] : priceChoices(tier.prices, locale);
+const group = `mm-payments-price-${tier.slug}-${Math.random().toString(36).slice(2, 8)}`;
+const signInHref = signInUrl(signInPath, returnPath);
+---
+
+<div
+	class:list={["mm-payments mm-payments-support", className]}
+	data-mm-payments="support-button"
+	data-endpoint={routeBase(pluginId)}
+	data-tier={tier.slug}
+	data-signed-in={signedIn === undefined ? "" : signedIn ? "1" : "0"}
+	data-manage={manage ? "1" : "0"}
+	data-guest={guestEnabled ? "1" : "0"}
+	data-sign-in={signInHref}
+	data-labels={JSON.stringify(labels)}
+	data-errors={JSON.stringify(errors)}
+>
+	{
+		choices.length > 0 && (
+			<fieldset class="mm-payments-fieldset">
+				<legend>{labels.billing}</legend>
+				{choices.map((choice, index) => (
+					<label class="mm-payments-choice">
+						<input type="radio" name={group} value={choice.id} checked={index === 0} />
+						<span>
+							{choice.period === "month" ? labels.monthly : labels.yearly}
+							{choice.amount && <span class="mm-payments-muted"> · {choice.amount}</span>}
+						</span>
+					</label>
+				))}
+			</fieldset>
+		)
+	}
+	{turnstile && <div class="cf-turnstile" data-sitekey={turnstile} />}
+	<button type="button" class="mm-payments-button" data-mm-payments-action>
+		{manage ? labels.manage : labels.support}
+	</button>
+	{
+		guestEnabled && signedIn !== true && !manage && (
+			<p class="mm-payments-muted">
+				<a href={signInHref}>{labels.signIn}</a>
+			</p>
+		)
+	}
+	<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+</div>
+{turnstile && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />}
+
+<script>
+	import { errorText, openPortal, startCheckout } from "../astro/ui";
+	import { busy, go, jsonData, onEach, resetTurnstile, say, turnstileToken } from "./client";
+
+	onEach('[data-mm-payments="support-button"]', (root) => {
+		const button = root.querySelector<HTMLButtonElement>("[data-mm-payments-action]");
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const { endpoint = "", tier = "", signIn = "/sign-in" } = root.dataset;
+		const signedIn = root.dataset.signedIn === "" ? null : root.dataset.signedIn === "1";
+		const plan = { base: endpoint, signedIn, guest: root.dataset.guest === "1", signInHref: signIn };
+
+		button?.addEventListener("click", async () => {
+			const price = root.querySelector<HTMLInputElement>("input[type=radio]:checked")?.value;
+			busy(button, true, labels.working);
+			say(root, "");
+			const result =
+				root.dataset.manage === "1"
+					? await openPortal(plan)
+					: await startCheckout(
+							plan,
+							{ route: "checkout/create", body: { tier, ...(price ? { price } : {}) } },
+							{ kind: "tier", tier, ...(price ? { price } : {}) },
+							() => turnstileToken(root),
+						);
+			if ("url" in result && go(result.url)) return;
+			busy(button, false);
+			resetTurnstile(root);
+			const code = "error" in result ? result.error : "unexpected";
+			say(root, errorText(code, errors, labels.error ?? ""), "error");
+		});
+	});
+</script>

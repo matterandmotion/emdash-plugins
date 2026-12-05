@@ -41,6 +41,10 @@ export interface PaymentsSettings {
 	supporterWall: boolean;
 	/** Whether `supporters/list` may list supporters' emails for site messages. */
 	supporterEmails: boolean;
+	/** Collections (slugs) where only tier holders and staff may comment; empty turns the rule off. */
+	supporterCommentCollections: string[];
+	/** The tier (or a higher one) commenters there need; null means any tier. */
+	supporterCommentTier: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
@@ -63,6 +67,8 @@ export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
 	kofiVerificationToken: null,
 	supporterWall: false,
 	supporterEmails: true,
+	supporterCommentCollections: [],
+	supporterCommentTier: null,
 });
 
 const STRIPE_KEY = /^(sk|rk)_(test|live)_[A-Za-z0-9]+$/;
@@ -78,6 +84,10 @@ const MAX_PRESETS = 6;
 const MAX_GUEST_CHECKOUTS = 10_000;
 const TURNSTILE_SECRET = /^[A-Za-z0-9_\-.]{10,256}$/;
 const KOFI_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
+/** EmDash collection slugs (`validateIdentifier`). */
+const COLLECTION_SLUG = /^[a-z][a-z0-9_]{0,63}$/;
+const MAX_COMMENT_COLLECTIONS = 20;
+const TIER_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 function matching(value: unknown, pattern: RegExp): string | null {
 	const text = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
@@ -145,6 +155,26 @@ function presetsSetting(value: unknown): number[] {
 	return presets.slice(0, MAX_PRESETS).sort((a, b) => a - b);
 }
 
+/** Collection slugs from "chapters, posts" (or a list); invalid ones are dropped. */
+function collectionsSetting(value: unknown): string[] {
+	const items =
+		typeof value === "string" ? value.split(/[\s,]+/) : Array.isArray(value) ? value : [];
+	const slugs: string[] = [];
+	for (const item of items) {
+		if (typeof item !== "string") continue;
+		const slug = item.trim().toLowerCase();
+		if (COLLECTION_SLUG.test(slug) && !slugs.includes(slug)) slugs.push(slug);
+	}
+	return slugs.slice(0, MAX_COMMENT_COLLECTIONS);
+}
+
+/** A tier slug, or null for "any tier" (also when empty or malformed). */
+function tierSetting(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const slug = value.trim().toLowerCase();
+	return TIER_SLUG.test(slug) ? slug : null;
+}
+
 function graceSetting(value: unknown): number {
 	const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
 	if (typeof number !== "number" || !Number.isFinite(number) || number < 0) {
@@ -200,6 +230,8 @@ export function parseSettings(
 		kofiVerificationToken: matching(raw.get("kofiVerificationToken"), KOFI_TOKEN),
 		supporterWall: booleanSetting(raw.get("supporterWall"), DEFAULT_SETTINGS.supporterWall),
 		supporterEmails: booleanSetting(raw.get("supporterEmails"), DEFAULT_SETTINGS.supporterEmails),
+		supporterCommentCollections: collectionsSetting(raw.get("supporterCommentCollections")),
+		supporterCommentTier: tierSetting(raw.get("supporterCommentTier")),
 	};
 }
 
@@ -233,11 +265,61 @@ export function patreonReady(settings: PaymentsSettings): boolean {
 	);
 }
 
-/** Reads and parses the settings in one bridge call. */
-export async function loadSettings(settings: {
-	list(): Promise<Array<{ key: string; value: unknown }>>;
-}): Promise<PaymentsSettings> {
-	return parseSettings(await settings.list());
+type SettingsReader = { list(): Promise<Array<{ key: string; value: unknown }>> };
+
+/** Reads and parses the settings in one bridge call (and refreshes the comment rule's cache). */
+export async function loadSettings(settings: SettingsReader): Promise<PaymentsSettings> {
+	const parsed = parseSettings(await settings.list());
+	rememberCommentRule(parsed, Date.now());
+	return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// The supporter-only comment rule, cached in memory
+
+/** Where only supporters may comment, and the tier they need (null: any tier). */
+export interface CommentRule {
+	collections: string[];
+	tier: string | null;
+}
+
+/**
+ * How long the comment rule is kept in memory. The comment hook runs on every
+ * comment the site gets, so it reads the settings at most this often per
+ * isolate (or process): a comment on a collection the rule doesn't list then
+ * costs no bridge calls at all. A changed setting applies within this time.
+ */
+export const COMMENT_RULE_TTL_MS = 30_000;
+
+let cachedRule: { rule: CommentRule; at: number } | null = null;
+
+function rememberCommentRule(settings: PaymentsSettings, now: number): CommentRule {
+	const rule = {
+		collections: settings.supporterCommentCollections,
+		tier: settings.supporterCommentTier,
+	};
+	cachedRule = { rule, at: now };
+	return rule;
+}
+
+/**
+ * The comment rule: from memory when read in the last
+ * `COMMENT_RULE_TTL_MS` (any route that reads the settings refreshes it),
+ * otherwise from the settings (one bridge call). Only the rule is kept, never
+ * the secrets.
+ */
+export async function commentRule(
+	settings: SettingsReader,
+	now = Date.now(),
+): Promise<CommentRule> {
+	const age = cachedRule ? now - cachedRule.at : -1;
+	if (cachedRule && age >= 0 && age < COMMENT_RULE_TTL_MS) return cachedRule.rule;
+	return rememberCommentRule(parseSettings(await settings.list()), now);
+}
+
+/** Forgets the cached comment rule (tests). */
+export function forgetCommentRule(): void {
+	cachedRule = null;
 }
 
 /**
@@ -304,6 +386,21 @@ export function settingsProblems(
 	}
 	if (isSet("turnstileSecretKey") && !settings.turnstileSecretKey) {
 		problems.push("The Turnstile secret key doesn't look like one.");
+	}
+	const listed = raw.get("supporterCommentCollections");
+	const invalid =
+		typeof listed === "string"
+			? listed.split(/[\s,]+/).filter((item) => item && !COLLECTION_SLUG.test(item.toLowerCase()))
+			: [];
+	if (invalid.length > 0) {
+		problems.push(
+			`These supporter-only comment collections aren't collection slugs, so they're left out: ${invalid.slice(0, 5).join(", ")}.`,
+		);
+	}
+	if (isSet("supporterCommentTier") && !settings.supporterCommentTier) {
+		problems.push(
+			"The supporter comment tier should be a tier's slug; any tier counts until it is.",
+		);
 	}
 	return problems;
 }

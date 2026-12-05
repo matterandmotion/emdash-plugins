@@ -22,7 +22,10 @@
 	// checkouts, when the site sets it up). Ko-fi needs no API calls.
 	// email:send: confirmation links for linked email addresses, through the
 	// site's own email (EmDash's email settings, such as SMTP).
-	"capabilities": ["network:request", "email:send"],
+	// users:read: supporter-only comments (comment:beforeCreate needs it) and
+	// private feeds read the commenter's or feed owner's role and account
+	// email, to check their tier live.
+	"capabilities": ["network:request", "email:send", "users:read"],
 	"allowedHosts": ["api.stripe.com", "www.patreon.com", "challenges.cloudflare.com"],
 	"storage": {
 		// One document per provider webhook event, keyed <provider>:<event id>,
@@ -76,7 +79,10 @@
 		"limits": { "indexes": ["expiresAt"] },
 		// Other addresses readers pay with, keyed by the SHA-256 of the
 		// normalised address: waiting for confirmation, or confirmed for one user.
-		"linked_emails": { "indexes": ["userId", "requestedBy", ["status", "expiresAt"]] }
+		"linked_emails": { "indexes": ["userId", "requestedBy", ["status", "expiresAt"]] },
+		// Private feed tokens, one per reader, keyed by user ID; looked up by the
+		// token's SHA-256.
+		"feed_tokens": { "indexes": ["tokenHash"] }
 	},
 
 	"admin": {
@@ -198,6 +204,18 @@
 				"label": "Supporter emails",
 				"description": "Let site code list supporters' addresses (supporters/list), for example to email them about early access. Readers can opt out.",
 				"default": true
+			},
+			"supporterCommentCollections": {
+				"type": "string",
+				"label": "Supporter-only comments",
+				"description": "Collections (their slugs, separated by commas) where only supporters and staff may comment, such as chapters, posts. Comments from anyone else there are refused. Changes apply within 30 seconds.",
+				"default": ""
+			},
+			"supporterCommentTier": {
+				"type": "string",
+				"label": "Tier needed to comment",
+				"description": "The slug of the tier commenters there need (or a higher one). Empty: any tier.",
+				"default": ""
 			}
 		}
 	},

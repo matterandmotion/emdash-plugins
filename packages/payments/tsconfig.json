@@ -6,5 +6,5 @@
 		"noEmit": true,
 		"types": []
 	},
-	"include": ["src", "tests", "astro/**/*.ts", "vitest.config.ts"]
+	"include": ["src", "tests", "astro/**/*.ts", "components/**/*.ts", "vitest.config.ts"]
 }

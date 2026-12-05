@@ -1,0 +1,233 @@
+---
+/**
+ * A tip form: the site's suggested amounts, another amount, and an optional
+ * message, paid through Stripe Checkout (`checkout/tip`). Signed-out
+ * visitors tip as guests when the site allows it (`checkout/guest`, with
+ * Turnstile when set up), or go to the sign-in page and come back.
+ *
+ * Safe on cached pages: the markup holds nothing about the reader, and the
+ * click asks the server who is signed in.
+ *
+ * ```astro
+ * ---
+ * const options = await getCheckoutOptions(Astro);
+ * ---
+ * <TipJar options={options} />
+ * ```
+ */
+import type { CheckoutOptions } from "../astro/index";
+import { formatAmount, routeBase, signInUrl } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	/** The amounts' legend. */
+	amount: string;
+	/** The "another amount" choice. */
+	other: string;
+	/** The other amount's field. Default "Amount in <CURRENCY>". */
+	otherField: string;
+	message: string;
+	/** Under the message field. */
+	messageHint: string;
+	submit: string;
+	/** The button while checkout opens. */
+	working: string;
+	/** The sign-in link signed-out visitors see when guests can tip. */
+	signIn: string;
+	/** Shown instead of the form when Stripe isn't set up or the plugin can't be reached. */
+	unavailable: string;
+	/** The amount isn't a number, or is outside the bounds. Default names the bounds. */
+	invalidAmount: string;
+	error: string;
+}
+
+interface Props {
+	/** From `getCheckoutOptions(Astro)`; null renders the `unavailable` text. */
+	options: Pick<CheckoutOptions, "stripe" | "currency" | "tip" | "guest"> | null;
+	/** Whether a reader is signed in. Leave it out on cached pages: the click asks the server. */
+	signedIn?: boolean;
+	/** Cloudflare Turnstile site key, when guest checkout needs Turnstile. */
+	turnstileSiteKey?: string;
+	/** Offer the message field. Default true. */
+	message?: boolean;
+	signInPath?: string;
+	returnPath?: string;
+	pluginId?: string;
+	/** Locale for amounts. Default: the server's. */
+	locale?: string;
+	labels?: Partial<Labels>;
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	options,
+	signedIn,
+	turnstileSiteKey,
+	message = true,
+	signInPath = "/sign-in",
+	returnPath = `${Astro.url.pathname}${Astro.url.search}`,
+	pluginId,
+	locale,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+
+const currency = options?.currency ?? "usd";
+const money = (amount: number) => formatAmount(amount, currency, locale);
+const labels: Labels = {
+	amount: "Amount",
+	other: "Another amount",
+	otherField: `Amount in ${currency.toUpperCase()}`,
+	message: "Message (optional)",
+	messageHint: "Only the site's team sees it.",
+	submit: "Send a tip",
+	working: "Opening checkout…",
+	signIn: "Have an account? Sign in first",
+	unavailable: "Tips aren't available right now.",
+	invalidAmount: options
+		? `Choose an amount from ${money(options.tip.min)} to ${money(options.tip.max)}.`
+		: "Choose an amount.",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"invalid-amount": labels.invalidAmount,
+	"invalid-message": "The message is too long: 500 characters at most.",
+	"not-configured": "Payments aren't set up on this site yet.",
+	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
+	"stripe-error": "The payment provider didn't answer. Please try again.",
+	"turnstile-failed": "Please complete the check and try again.",
+	busy: "Many people are paying right now. Please try again in a few minutes.",
+	"guest-checkout-off": "Please sign in first.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+const available = Boolean(options?.stripe);
+const guestEnabled = Boolean(options?.guest.enabled);
+const turnstile =
+	guestEnabled && signedIn !== true && options?.guest.turnstile && turnstileSiteKey
+		? turnstileSiteKey
+		: null;
+const presets = options?.tip.presets ?? [];
+const uid = Math.random().toString(36).slice(2, 8);
+const signInHref = signInUrl(signInPath, returnPath);
+---
+
+{
+	!available || !options ? (
+		<p class:list={["mm-payments mm-payments-muted", className]} data-mm-payments="tip-jar-unavailable">
+			{labels.unavailable}
+		</p>
+	) : (
+		<form
+			class:list={["mm-payments mm-payments-tip-jar", className]}
+			data-mm-payments="tip-jar"
+			data-endpoint={routeBase(pluginId)}
+			data-currency={currency}
+			data-rules={JSON.stringify(options.tip)}
+			data-signed-in={signedIn === undefined ? "" : signedIn ? "1" : "0"}
+			data-guest={guestEnabled ? "1" : "0"}
+			data-sign-in={signInHref}
+			data-labels={JSON.stringify(labels)}
+			data-errors={JSON.stringify(errors)}
+			novalidate
+		>
+			<fieldset class="mm-payments-fieldset">
+				<legend>{labels.amount}</legend>
+				{presets.map((amount, index) => (
+					<label class="mm-payments-choice">
+						<input type="radio" name={`mm-payments-tip-${uid}`} value={String(amount)} checked={index === 0} />
+						<span>{money(amount)}</span>
+					</label>
+				))}
+				{presets.length > 0 && (
+					<label class="mm-payments-choice">
+						<input type="radio" name={`mm-payments-tip-${uid}`} value="other" data-mm-payments-other-choice />
+						<span>{labels.other}</span>
+					</label>
+				)}
+			</fieldset>
+			<label class="mm-payments-field">
+				<span>{labels.otherField}</span>
+				<input
+					type="text"
+					inputmode="decimal"
+					autocomplete="off"
+					name="amount"
+					data-mm-payments-other
+					placeholder={money(options.tip.min).replace(/[^\d.,]/g, "")}
+				/>
+			</label>
+			{message && (
+				<label class="mm-payments-field">
+					<span>{labels.message}</span>
+					<textarea name="message" rows="3" maxlength="500" aria-describedby={`mm-payments-tip-hint-${uid}`} />
+					<span class="mm-payments-muted" id={`mm-payments-tip-hint-${uid}`}>{labels.messageHint}</span>
+				</label>
+			)}
+			{turnstile && <div class="cf-turnstile" data-sitekey={turnstile} />}
+			<button type="submit" class="mm-payments-button" data-mm-payments-action>{labels.submit}</button>
+			{guestEnabled && signedIn !== true && (
+				<p class="mm-payments-muted">
+					<a href={signInHref}>{labels.signIn}</a>
+				</p>
+			)}
+			<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+		</form>
+	)
+}
+{turnstile && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />}
+
+<script>
+	import { errorText, parseAmount, startCheckout, tipAllowed, type TipRules } from "../astro/ui";
+	import { busy, go, jsonData, onEach, resetTurnstile, say, turnstileToken } from "./client";
+
+	onEach('[data-mm-payments="tip-jar"]', (root) => {
+		const form = root as HTMLFormElement;
+		const button = form.querySelector<HTMLButtonElement>("[data-mm-payments-action]");
+		const other = form.querySelector<HTMLInputElement>("[data-mm-payments-other]");
+		const otherChoice = form.querySelector<HTMLInputElement>("[data-mm-payments-other-choice]");
+		const labels = jsonData<Record<string, string>>(form, "labels");
+		const errors = jsonData<Record<string, string>>(form, "errors");
+		const rules = jsonData<TipRules & Record<string, unknown>>(form, "rules");
+		const { endpoint = "", currency = "usd", signIn = "/sign-in" } = form.dataset;
+		const signedIn = form.dataset.signedIn === "" ? null : form.dataset.signedIn === "1";
+		const plan = { base: endpoint, signedIn, guest: form.dataset.guest === "1", signInHref: signIn };
+
+		// Typing another amount chooses it.
+		other?.addEventListener("input", () => {
+			if (otherChoice && other.value.trim() !== "") otherChoice.checked = true;
+		});
+
+		form.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const chosen = form.querySelector<HTMLInputElement>("input[type=radio]:checked")?.value;
+			const amount =
+				chosen && chosen !== "other" ? Number(chosen) : parseAmount(other?.value ?? "", currency);
+			if (!tipAllowed(amount, rules)) {
+				other?.setAttribute("aria-invalid", "true");
+				say(form, errorText("invalid-amount", errors, labels.error ?? ""), "error");
+				other?.focus();
+				return;
+			}
+			other?.removeAttribute("aria-invalid");
+			const text = form.querySelector<HTMLTextAreaElement>("textarea[name=message]")?.value.trim();
+			const message = text ? { message: text } : {};
+			busy(button, true, labels.working);
+			say(form, "");
+			const result = await startCheckout(
+				plan,
+				{ route: "checkout/tip", body: { amount, ...message } },
+				{ kind: "tip", amount, ...message },
+				() => turnstileToken(form),
+			);
+			if ("url" in result && go(result.url)) return;
+			busy(button, false);
+			resetTurnstile(form);
+			const code = "error" in result ? result.error : "unexpected";
+			say(form, errorText(code, errors, labels.error ?? ""), "error");
+		});
+	});
+</script>

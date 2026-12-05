@@ -15,8 +15,10 @@ import {
 } from "./admin.js";
 import { adminRoute } from "./admin-ui.js";
 import { guestCheckout, openPortal, startCheckout, startProduct, startTip } from "./checkout.js";
+import { supporterCommentHook } from "./comments.js";
 import { allProducts, allTiers, isRecord, stores } from "./context.js";
 import { confirmLink, listEmails, pruneLinkRequests, requestLink, unlinkEmail } from "./emails.js";
+import { feedToken, revokeFeedToken, verifyFeedToken } from "./feeds.js";
 import { kofiWebhook } from "./kofi-sync.js";
 import { grantManually } from "./manual.js";
 import {
@@ -85,6 +87,16 @@ const plugin: SandboxedPlugin = {
 			}),
 		},
 
+		/**
+		 * Supporter-only comments on the collections the settings list. Errors
+		 * abort the submission, so a listed collection never lets a comment
+		 * through unchecked.
+		 */
+		"comment:beforeCreate": {
+			errorPolicy: "abort",
+			handler: supporterCommentHook,
+		},
+
 		cron: {
 			timeout: 15_000,
 			errorPolicy: "continue",
@@ -142,7 +154,7 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => startCheckout(inputOf(routeCtx), routeCtx.user, ctx),
 		},
 
-		/** Signed-in readers: a one-off tip `{ amount }` (smallest currency unit); returns `{ url }`. */
+		/** Signed-in readers: a one-off tip `{ amount, message? }` (smallest currency unit); returns `{ url }`. */
 		"checkout/tip": {
 			permission: "content:read",
 			methods: ["POST"],
@@ -226,6 +238,34 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => emailPreferences(inputOf(routeCtx), routeCtx.user, ctx),
 		},
 
+		/**
+		 * Signed-in readers: `{ rotate? }` → their private feed token, created on
+		 * first use; `rotate: true` replaces it.
+		 */
+		"feeds/token": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => feedToken(inputOf(routeCtx), routeCtx.user, ctx),
+		},
+
+		/** Signed-in readers: deletes their private feed token. */
+		"feeds/revoke": {
+			permission: "content:read",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => revokeFeedToken(routeCtx.user, ctx),
+		},
+
+		/**
+		 * Hub-only (site feed endpoints call it in-process): `{ token, tier?, product? }`
+		 * → `{ ok: true, userId, tiers, products, readableTiers }` while the reader
+		 * has access, otherwise `{ ok: false }`.
+		 */
+		"feeds/verify": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => verifyFeedToken(inputOf(routeCtx), ctx),
+		},
+
 		/** Hub-only: `{ tier?, cursor? }` → holders of the tier (or higher) who didn't opt out, paged. */
 		"supporters/list": {
 			permission: "plugins:manage",
@@ -243,8 +283,8 @@ const plugin: SandboxedPlugin = {
 
 		/**
 		 * Hub-only: account deletion. Cancels live Stripe subscriptions, then
-		 * deletes the reader's customers, grants, linked emails and preferences,
-		 * and keeps their orders as anonymised totals.
+		 * deletes the reader's customers, grants, linked emails, preferences and
+		 * feed token, and keeps their orders as anonymised totals.
 		 */
 		"account/purge": {
 			permission: "plugins:manage",

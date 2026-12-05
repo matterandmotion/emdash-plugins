@@ -245,6 +245,7 @@ describe("account export and deletion", () => {
 					expect.objectContaining({ email: "later@example.org", status: "pending" }),
 				],
 				preferences: { supporterEmails: true },
+				privateFeed: { exists: false, createdAt: null },
 			},
 		});
 		expect(JSON.stringify(exported.body)).not.toMatch(/token|secret/i);
@@ -258,7 +259,14 @@ describe("account export and deletion", () => {
 		expect(purged.body).toEqual({
 			ok: true,
 			cancelled: 0,
-			deleted: { customers: 1, grants: 1, linked_emails: 2, orders: 0, preferences: 0 },
+			deleted: {
+				customers: 1,
+				grants: 1,
+				linked_emails: 2,
+				orders: 0,
+				preferences: 0,
+				feed_tokens: 0,
+			},
 			anonymised: { orders: 0 },
 		});
 		expect(api.patreonRequests()).toHaveLength(requestsBefore);
@@ -269,7 +277,14 @@ describe("account export and deletion", () => {
 		expect(again.body).toEqual({
 			ok: true,
 			cancelled: 0,
-			deleted: { customers: 0, grants: 0, linked_emails: 0, orders: 0, preferences: 0 },
+			deleted: {
+				customers: 0,
+				grants: 0,
+				linked_emails: 0,
+				orders: 0,
+				preferences: 0,
+				feed_tokens: 0,
+			},
 			anonymised: { orders: 0 },
 		});
 	});

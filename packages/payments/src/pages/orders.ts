@@ -113,7 +113,8 @@ async function render(env: PageEnv, filters: Filters, cursor: string | null) {
 				? productsOf(data, products)
 						.map((product) => product.name)
 						.join(", ") || data.refs.join(", ")
-				: "",
+				: // A tip's message (Stripe), or a Ko-fi supporter's.
+					(data.message ?? ""),
 	}));
 	const net: Record<string, number> = {};
 	for (const [currency, amount] of Object.entries(totals.paid)) {
@@ -172,7 +173,7 @@ async function render(env: PageEnv, filters: Filters, cursor: string | null) {
 				{ key: "status", label: "Status", format: "badge" },
 				{ key: "refunded", label: "Refunded" },
 				{ key: "who", label: "Paid by" },
-				{ key: "what", label: "Bought" },
+				{ key: "what", label: "Bought, or message" },
 			],
 			rows,
 			pageAction: "orders:page",

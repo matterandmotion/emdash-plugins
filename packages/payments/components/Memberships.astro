@@ -1,0 +1,224 @@
+---
+/**
+ * The signed-in reader's memberships and purchases (`access/me`), for an
+ * account page: each membership's tier, where it's paid, and whether it
+ * renews or ends; a button to Stripe's billing portal; links to manage
+ * Patreon and Ko-fi memberships there.
+ *
+ * Personal: put it only on pages that send `Cache-Control: private,
+ * no-store` (`noStore(Astro)`), such as `/account`. Signed out it renders the
+ * `signedOut` text and nothing else.
+ *
+ * Pass `access` from `getMyAccess(Astro)`, or leave it out and the component
+ * reads it itself.
+ */
+import { getMyAccess, type MyAccess } from "../astro/index";
+import { formatDate, membershipState, routeBase, sitePath, signInUrl } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	/** Placeholders: none. */
+	empty: string;
+	support: string;
+	purchases: string;
+	manageStripe: string;
+	managePatreon: string;
+	manageKofi: string;
+	/** Under the Ko-fi link: where on Ko-fi. */
+	kofiHint: string;
+	manual: string;
+	/** `{date}` is replaced. */
+	renews: string;
+	/** `{date}` is replaced. */
+	ends: string;
+	endsNever: string;
+	/** `{date}` is replaced. */
+	ended: string;
+	endedUndated: string;
+	noTier: string;
+	stripe: string;
+	patreon: string;
+	kofi: string;
+	working: string;
+	signedOut: string;
+	signIn: string;
+	unavailable: string;
+	error: string;
+}
+
+interface Props {
+	/** From `getMyAccess(Astro)`; read here when left out. */
+	access?: MyAccess | null;
+	/** The support page, for readers without a membership. Default "/support". */
+	supportPath?: string;
+	/** Where patrons manage their membership. Default Patreon's memberships settings. */
+	patreonUrl?: string;
+	/** Where Ko-fi supporters manage theirs. Default ko-fi.com. */
+	kofiUrl?: string;
+	signInPath?: string;
+	pluginId?: string;
+	/** Locale for dates. Default: the server's. */
+	locale?: string;
+	labels?: Partial<Labels>;
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	supportPath = "/support",
+	patreonUrl = "https://www.patreon.com/settings/memberships",
+	kofiUrl = "https://ko-fi.com/",
+	signInPath = "/sign-in",
+	pluginId,
+	locale,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+const access =
+	Astro.props.access !== undefined
+		? Astro.props.access
+		: await getMyAccess(Astro, pluginId ? { pluginId } : {});
+
+const labels: Labels = {
+	empty: "You aren't a supporter yet.",
+	support: "Become a supporter",
+	purchases: "Purchases",
+	manageStripe: "Manage billing",
+	managePatreon: "Manage on Patreon",
+	manageKofi: "Manage on Ko-fi",
+	kofiHint: "On Ko-fi: Account & Billing, then Subscriptions.",
+	manual: "Given by the site",
+	renews: "Renews on {date}",
+	ends: "Active until {date}",
+	endsNever: "No end date",
+	ended: "Ended on {date}",
+	endedUndated: "Ended",
+	noTier: "Membership",
+	stripe: "Paid on this site",
+	patreon: "Patreon",
+	kofi: "Ko-fi",
+	working: "Opening billing…",
+	signedOut: "Sign in to see your memberships.",
+	signIn: "Sign in",
+	unavailable: "Your memberships can't be shown right now. Please try again later.",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"no-customer": "There's no billing account on this site to manage.",
+	"not-configured": "Payments aren't set up on this site yet.",
+	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
+	"stripe-error": "The payment provider didn't answer. Please try again.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+
+const where = (provider: string) =>
+	provider === "stripe"
+		? labels.stripe
+		: provider === "patreon"
+			? labels.patreon
+			: provider === "kofi"
+				? labels.kofi
+				: labels.manual;
+const describe = (membership: MyAccess["memberships"][number]) => {
+	const state = membershipState(membership);
+	const date = formatDate(state.date, locale);
+	if (state.kind === "renews") return labels.renews.replace("{date}", date ?? "");
+	if (state.kind === "ends") return date ? labels.ends.replace("{date}", date) : labels.endsNever;
+	return date ? labels.ended.replace("{date}", date) : labels.endedUndated;
+};
+const memberships = access?.memberships ?? [];
+const providers = new Set(memberships.filter((m) => m.active).map((m) => m.provider));
+const signInHref = signInUrl(signInPath, `${Astro.url.pathname}${Astro.url.search}`);
+---
+
+<div
+	class:list={["mm-payments mm-payments-memberships", className]}
+	data-mm-payments="memberships"
+	data-endpoint={routeBase(pluginId)}
+	data-sign-in={signInHref}
+	data-labels={JSON.stringify({ working: labels.working, error: labels.error })}
+	data-errors={JSON.stringify(errors)}
+>
+	{
+		!access ? (
+			<p class="mm-payments-muted">{labels.unavailable}</p>
+		) : !access.signedIn ? (
+			<p class="mm-payments-muted">
+				{labels.signedOut} <a href={signInHref}>{labels.signIn}</a>
+			</p>
+		) : (
+			<>
+				{memberships.length === 0 ? (
+					<p data-mm-payments="memberships-empty">
+						{labels.empty} <a href={sitePath(supportPath, "/support")}>{labels.support}</a>
+					</p>
+				) : (
+					<ul class="mm-payments-list" data-mm-payments="memberships-list">
+						{memberships.map((membership) => (
+							<li class="mm-payments-item" data-provider={membership.provider} data-active={membership.active ? "1" : "0"}>
+								<span>
+									<strong>
+										{membership.tiers.length > 0
+											? membership.tiers.map((tier) => tier.name).join(", ")
+											: labels.noTier}
+									</strong>{" "}
+									<span class="mm-payments-muted">· {where(membership.provider)}</span>
+								</span>
+								<span>{describe(membership)}</span>
+							</li>
+						))}
+					</ul>
+				)}
+				{access.products.length > 0 && (
+					<p data-mm-payments="memberships-products">
+						<strong>{labels.purchases}:</strong> {access.products.map((product) => product.name).join(", ")}
+					</p>
+				)}
+				{(access.canManage || providers.has("patreon") || providers.has("kofi")) && (
+					<div class="mm-payments-actions">
+						{access.canManage && (
+							<button type="button" class="mm-payments-button mm-payments-secondary" data-mm-payments-action="portal">
+								{labels.manageStripe}
+							</button>
+						)}
+						{providers.has("patreon") && (
+							<a class="mm-payments-button mm-payments-secondary" href={patreonUrl} rel="noopener">
+								{labels.managePatreon}
+							</a>
+						)}
+						{providers.has("kofi") && (
+							<a class="mm-payments-button mm-payments-secondary" href={kofiUrl} rel="noopener">
+								{labels.manageKofi}
+							</a>
+						)}
+					</div>
+				)}
+				{providers.has("kofi") && <p class="mm-payments-muted">{labels.kofiHint}</p>}
+				<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+			</>
+		)
+	}
+</div>
+
+<script>
+	import { errorText, openPortal } from "../astro/ui";
+	import { busy, go, jsonData, onEach, say } from "./client";
+
+	onEach('[data-mm-payments="memberships"]', (root) => {
+		const button = root.querySelector<HTMLButtonElement>('[data-mm-payments-action="portal"]');
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const { endpoint = "", signIn = "/sign-in" } = root.dataset;
+		button?.addEventListener("click", async () => {
+			busy(button, true, labels.working);
+			say(root, "");
+			const result = await openPortal({ base: endpoint, signInHref: signIn });
+			if ("url" in result && go(result.url)) return;
+			busy(button, false);
+			say(root, errorText("error" in result ? result.error : undefined, errors, labels.error ?? ""), "error");
+		});
+	});
+</script>

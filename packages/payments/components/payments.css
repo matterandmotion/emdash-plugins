@@ -1,0 +1,208 @@
+/*
+  Styles for the payments components. Everything reads CSS custom properties,
+  so a site restyles them by setting these (on :root or any ancestor):
+
+  --mm-payments-gap        space between parts                    (0.75rem)
+  --mm-payments-radius     corner radius of buttons, fields, panels (6px)
+  --mm-payments-border     border colour of fields and panels     (color-mix of the text colour)
+  --mm-payments-accent     button background                      (#1f2937)
+  --mm-payments-on-accent  button text                            (#ffffff)
+  --mm-payments-focus      focus ring                             (#2563eb)
+  --mm-payments-muted      secondary text                         (color-mix of the text colour)
+  --mm-payments-panel      background of panels and notices       (color-mix of the text colour)
+  --mm-payments-error      error text                             (#b42318)
+  --mm-payments-success    success text                           (#067647)
+
+  Every element has an `mm-payments-…` class for anything more.
+*/
+
+.mm-payments {
+	box-sizing: border-box;
+	display: grid;
+	gap: var(--mm-payments-gap, 0.75rem);
+}
+
+.mm-payments *,
+.mm-payments *::before,
+.mm-payments *::after {
+	box-sizing: inherit;
+}
+
+/* The scripts show and hide parts with the hidden attribute. */
+.mm-payments[hidden],
+.mm-payments [hidden] {
+	display: none !important;
+}
+
+.mm-payments :where(h2, h3, p, ul, ol, fieldset) {
+	margin: 0;
+}
+
+.mm-payments-button {
+	justify-self: start;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4em;
+	padding: 0.6em 1.2em;
+	font: inherit;
+	line-height: 1.2;
+	cursor: pointer;
+	text-decoration: none;
+	color: var(--mm-payments-on-accent, #ffffff);
+	background: var(--mm-payments-accent, #1f2937);
+	border: 1px solid var(--mm-payments-accent, #1f2937);
+	border-radius: var(--mm-payments-radius, 6px);
+}
+
+.mm-payments-button.mm-payments-secondary {
+	color: inherit;
+	background: transparent;
+	border-color: var(--mm-payments-border, color-mix(in srgb, currentColor 35%, transparent));
+}
+
+.mm-payments-button:disabled,
+.mm-payments-button[aria-disabled="true"] {
+	cursor: progress;
+	opacity: 0.65;
+}
+
+.mm-payments :where(a, button, input, textarea, select, summary):focus-visible {
+	outline: 2px solid var(--mm-payments-focus, #2563eb);
+	outline-offset: 2px;
+}
+
+.mm-payments-fieldset {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	padding: 0;
+	border: 0;
+}
+
+.mm-payments-fieldset legend {
+	padding: 0;
+	margin-block-end: 0.4rem;
+	font-weight: 600;
+}
+
+.mm-payments-choice {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4em;
+	padding: 0.45em 0.8em;
+	cursor: pointer;
+	border: 1px solid var(--mm-payments-border, color-mix(in srgb, currentColor 35%, transparent));
+	border-radius: var(--mm-payments-radius, 6px);
+}
+
+.mm-payments-choice:has(input:checked) {
+	border-color: var(--mm-payments-accent, #1f2937);
+	box-shadow: inset 0 0 0 1px var(--mm-payments-accent, #1f2937);
+}
+
+.mm-payments-choice:has(input:focus-visible) {
+	outline: 2px solid var(--mm-payments-focus, #2563eb);
+	outline-offset: 2px;
+}
+
+.mm-payments-field {
+	display: grid;
+	gap: 0.25rem;
+}
+
+.mm-payments-field :where(input, textarea) {
+	width: 100%;
+	padding: 0.55em 0.7em;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--mm-payments-border, color-mix(in srgb, currentColor 35%, transparent));
+	border-radius: var(--mm-payments-radius, 6px);
+}
+
+.mm-payments-inline {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 0.5rem;
+}
+
+.mm-payments-inline .mm-payments-field {
+	flex: 1 1 14rem;
+}
+
+.mm-payments-muted {
+	color: var(--mm-payments-muted, color-mix(in srgb, currentColor 70%, transparent));
+}
+
+.mm-payments-panel {
+	padding: 1rem 1.25rem;
+	border: 1px solid var(--mm-payments-border, color-mix(in srgb, currentColor 20%, transparent));
+	border-radius: var(--mm-payments-radius, 6px);
+	background: var(--mm-payments-panel, color-mix(in srgb, currentColor 5%, transparent));
+}
+
+.mm-payments-status:empty {
+	display: none;
+}
+
+.mm-payments-status[data-tone="error"] {
+	color: var(--mm-payments-error, #b42318);
+}
+
+.mm-payments-status[data-tone="success"] {
+	color: var(--mm-payments-success, #067647);
+}
+
+.mm-payments-list {
+	display: grid;
+	gap: 0.5rem;
+	padding: 0;
+	list-style: none;
+}
+
+.mm-payments-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem 1rem;
+	padding-block-end: 0.5rem;
+	border-block-end: 1px solid var(--mm-payments-border, color-mix(in srgb, currentColor 15%, transparent));
+}
+
+.mm-payments-item:last-child {
+	border-block-end: 0;
+	padding-block-end: 0;
+}
+
+.mm-payments-check {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.5em;
+}
+
+.mm-payments-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.mm-payments-link-button {
+	padding: 0;
+	font: inherit;
+	color: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+	background: none;
+	border: 0;
+}
+
+.mm-payments-visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}

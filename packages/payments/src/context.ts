@@ -5,6 +5,7 @@
 import { type LimitDoc, typedStore } from "@matterandmotion/emdash-plugin-toolkit";
 import type { PluginContext } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
+import type { FeedToken } from "./feeds.js";
 import {
 	type Customer,
 	type EventRecord,
@@ -32,6 +33,7 @@ export function stores(ctx: PluginContext) {
 		orders: typedStore<Order>(ctx.storage.orders),
 		products: typedStore<Product>(ctx.storage.products),
 		preferences: typedStore<Preference>(ctx.storage.preferences),
+		feedTokens: typedStore<FeedToken>(ctx.storage.feed_tokens),
 	};
 }
 

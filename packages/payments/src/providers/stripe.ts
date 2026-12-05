@@ -473,6 +473,8 @@ export interface StripePayment {
 	charge: StripeCharge | null;
 	/** When the session was created, in milliseconds. */
 	created: number | null;
+	/** A tip's message (`metadata.message`, set by the plugin's checkout). */
+	message: string | null;
 }
 
 function accessDays(price: Record<string, unknown>): number | null {
@@ -516,6 +518,10 @@ export function readPaymentSession(value: unknown): StripePayment | null {
 		prices,
 		charge: intent ? readCharge(intent.latest_charge) : null,
 		created: seconds(object.created),
+		message:
+			metadata?.kind === "tip" && typeof metadata.message === "string" && metadata.message !== ""
+				? metadata.message.slice(0, 500)
+				: null,
 	};
 }
 
@@ -657,7 +663,7 @@ export interface PaymentInput {
 	/** A price (a product) or an amount (a tip). */
 	item:
 		| { kind: "product"; priceId: string; product: string }
-		| { kind: "tip"; amount: number; currency: string; label: string };
+		| { kind: "tip"; amount: number; currency: string; label: string; message?: string | null };
 	/** Null for a guest checkout. */
 	userId: string | null;
 	successUrl: string;
@@ -676,7 +682,7 @@ export function paymentParams(input: PaymentInput): Record<string, FormValue> {
 	const { item } = input;
 	const metadata =
 		item.kind === "tip"
-			? { userId: input.userId ?? undefined, kind: "tip" }
+			? { userId: input.userId ?? undefined, kind: "tip", message: item.message ?? undefined }
 			: { userId: input.userId ?? undefined, kind: "product", product: item.product };
 	return {
 		mode: "payment",

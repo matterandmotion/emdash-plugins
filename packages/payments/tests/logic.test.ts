@@ -1,6 +1,22 @@
 import { utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { describe, expect, it } from "vitest";
+import {
+	callRoute,
+	errorText,
+	feedUrl,
+	formatAmount,
+	membershipState,
+	openPortal,
+	parseAmount,
+	priceChoices,
+	routeBase,
+	signInUrl,
+	sitePath,
+	startCheckout,
+	tipAllowed as tipAllowedHere,
+} from "../astro/ui.js";
 import { decideAccess, heldTiers, isActive } from "../src/access.js";
+import { FEED_TOKEN, newFeedToken, parseFeedToken } from "../src/feeds.js";
 import type { Grant } from "../src/ledger.js";
 import { normalizeEmail } from "../src/ledger.js";
 import {
@@ -16,7 +32,15 @@ import {
 	subscriptionUrl,
 	verifyStripeSignature,
 } from "../src/providers/stripe.js";
-import { DEFAULT_SETTINGS, parseSettings, settingsProblems, stripeMode } from "../src/settings.js";
+import {
+	COMMENT_RULE_TTL_MS,
+	commentRule,
+	DEFAULT_SETTINGS,
+	forgetCommentRule,
+	parseSettings,
+	settingsProblems,
+	stripeMode,
+} from "../src/settings.js";
 import { parseTierInput, stripePrices, type Tier, tierProblems } from "../src/tiers.js";
 
 const DAY = 86_400_000;
@@ -87,6 +111,294 @@ describe("settings", () => {
 		]);
 		expect(settingsProblems([{ key: "stripeSecretKey", value: "pk_test_nope" }])[0]).toContain(
 			"doesn't look like a Stripe key",
+		);
+	});
+});
+
+describe("supporter-only comment settings", () => {
+	it("parses collections and the tier, dropping what isn't a slug", () => {
+		expect(
+			parseSettings([
+				{ key: "supporterCommentCollections", value: " Chapters, posts\nchapters, bad-slug, 9x" },
+				{ key: "supporterCommentTier", value: " Supporter " },
+			]),
+		).toMatchObject({
+			supporterCommentCollections: ["chapters", "posts"],
+			supporterCommentTier: "supporter",
+		});
+		expect(
+			parseSettings([{ key: "supporterCommentTier", value: "not a slug!" }]).supporterCommentTier,
+		).toBeNull();
+		expect(
+			settingsProblems([
+				{ key: "stripeSecretKey", value: "rk_test_abc" },
+				{ key: "stripeWebhookSecret", value: "whsec_abc" },
+				{ key: "supporterCommentCollections", value: "chapters, bad-slug" },
+				{ key: "supporterCommentTier", value: "?" },
+			]),
+		).toEqual([
+			"These supporter-only comment collections aren't collection slugs, so they're left out: bad-slug.",
+			"The supporter comment tier should be a tier's slug; any tier counts until it is.",
+		]);
+	});
+
+	it("keeps the rule in memory for a while, and reads it again after", async () => {
+		forgetCommentRule();
+		let reads = 0;
+		let value = "chapters";
+		const settings = {
+			list: async () => {
+				reads++;
+				return [{ key: "supporterCommentCollections", value }];
+			},
+		};
+		const start = 1_000_000;
+		expect(await commentRule(settings, start)).toEqual({ collections: ["chapters"], tier: null });
+		value = "posts";
+		expect(await commentRule(settings, start + COMMENT_RULE_TTL_MS - 1)).toMatchObject({
+			collections: ["chapters"],
+		});
+		expect(reads).toBe(1);
+		expect(await commentRule(settings, start + COMMENT_RULE_TTL_MS)).toMatchObject({
+			collections: ["posts"],
+		});
+		// A clock that went backwards reads again rather than trusting the cache.
+		expect(await commentRule(settings, start)).toMatchObject({ collections: ["posts"] });
+		expect(reads).toBe(3);
+		forgetCommentRule();
+	});
+});
+
+describe("feed tokens", () => {
+	it("are 256 random bits in lowercase base32", () => {
+		const a = newFeedToken();
+		expect(a).toMatch(FEED_TOKEN);
+		expect(newFeedToken()).not.toBe(a);
+		expect(parseFeedToken(` ${a} `)).toBe(a);
+		expect(parseFeedToken(a.toUpperCase())).toBeNull();
+		expect(parseFeedToken(`${a}a`)).toBeNull();
+		expect(parseFeedToken(null)).toBeNull();
+	});
+});
+
+describe("component logic (astro/ui.ts)", () => {
+	it("builds route, sign-in and feed URLs", () => {
+		expect(routeBase()).toBe("/_emdash/api/plugins/mm-payments");
+		expect(routeBase("r_abc")).toBe("/_emdash/api/plugins/r_abc");
+		expect(signInUrl("/sign-in", "/support?tier=a b")).toBe(
+			"/sign-in?next=%2Fsupport%3Ftier%3Da%20b",
+		);
+		expect(signInUrl("/login?x=1", "/a")).toBe("/login?x=1&next=%2Fa");
+		expect(signInUrl("//evil.example", "https://evil.example")).toBe("/sign-in?next=%2F");
+		expect(sitePath("/\\evil", "/")).toBe("/");
+		expect(feedUrl("https://example.com", "/feed/supporters.xml", "abc")).toBe(
+			"https://example.com/feed/supporters.xml?token=abc",
+		);
+		expect(feedUrl("https://example.com", "//evil.example/x", "abc")).toBe(
+			"https://example.com/?token=abc",
+		);
+	});
+
+	it("formats and parses amounts in the currency's smallest unit", () => {
+		expect(formatAmount(500, "usd", "en-US")).toBe("$5");
+		expect(formatAmount(750, "usd", "en-US")).toBe("$7.50");
+		expect(formatAmount(500, "jpy", "en-US")).toBe("¥500");
+		expect(parseAmount("7.50", "usd")).toBe(750);
+		expect(parseAmount(" 7,5 ", "eur")).toBe(750);
+		expect(parseAmount("8", "usd")).toBe(800);
+		expect(parseAmount("500", "jpy")).toBe(500);
+		expect(parseAmount("5.5", "jpy")).toBeNull();
+		expect(parseAmount("1.005", "usd")).toBeNull();
+		expect(parseAmount("-3", "usd")).toBeNull();
+		expect(parseAmount("abc", "usd")).toBeNull();
+		const rules = { min: 100, max: 50_000, presets: [50] };
+		expect(tipAllowedHere(50, rules)).toBe(true);
+		expect(tipAllowedHere(99, rules)).toBe(false);
+		expect(tipAllowedHere(50_001, rules)).toBe(false);
+		expect(tipAllowedHere(null, rules)).toBe(false);
+	});
+
+	it("offers monthly or yearly only when a tier has both", () => {
+		const month = {
+			id: "price_m",
+			amount: 500,
+			currency: "usd",
+			interval: "month",
+			intervalCount: 1,
+		} as const;
+		const year = {
+			id: "price_y",
+			amount: 5000,
+			currency: "usd",
+			interval: "year",
+			intervalCount: 1,
+		} as const;
+		expect(priceChoices([year, month], "en-US")).toEqual([
+			{ id: "price_m", period: "month", amount: "$5" },
+			{ id: "price_y", period: "year", amount: "$50" },
+		]);
+		expect(priceChoices([month])).toEqual([]);
+		expect(priceChoices([{ ...month, intervalCount: 3 }, year])).toEqual([]);
+		expect(priceChoices(undefined)).toEqual([]);
+		expect(priceChoices([{ ...month, amount: null }, year], "en-US")[0]?.amount).toBeNull();
+	});
+
+	it("describes memberships", () => {
+		const base = {
+			provider: "stripe",
+			tiers: [],
+			status: "active",
+			periodEnd: "2027-02-01T00:00:00.000Z",
+		};
+		expect(
+			membershipState({
+				...base,
+				active: true,
+				renews: true,
+				validUntil: "2027-02-03T00:00:00.000Z",
+			}),
+		).toEqual({
+			kind: "renews",
+			date: "2027-02-01T00:00:00.000Z",
+		});
+		expect(membershipState({ ...base, active: true, renews: false, validUntil: null })).toEqual({
+			kind: "ends",
+			date: null,
+		});
+		expect(
+			membershipState({
+				...base,
+				active: false,
+				renews: false,
+				validUntil: "2026-01-01T00:00:00.000Z",
+			}).kind,
+		).toBe("ended");
+		expect(errorText("busy", { busy: "Busy" }, "Oops")).toBe("Busy");
+		expect(errorText(undefined, {}, "Oops")).toBe("Oops");
+	});
+
+	it("calls routes and starts checkouts in the right order", async () => {
+		const calls: Array<{ url: string; body: unknown; headers: unknown }> = [];
+		const fake =
+			(answers: Record<string, [number, unknown]>) =>
+			async (url: string | URL | Request, init?: RequestInit) => {
+				calls.push({
+					url: String(url),
+					body: JSON.parse(String(init?.body ?? "{}")),
+					headers: init?.headers,
+				});
+				const [status, body] = answers[String(url)] ?? [404, { error: { code: "NOT_FOUND" } }];
+				return new Response(JSON.stringify(body), { status });
+			};
+		const base = "/_emdash/api/plugins/mm-payments";
+		const plan = { base, signedIn: null, guest: false, signInHref: "/sign-in?next=%2Fsupport" };
+		const reader = { route: "checkout/create", body: { tier: "supporter" } };
+		const ok = (url: string) => [200, { data: { ok: true, url } }] as [number, unknown];
+
+		// Signed in: straight to Stripe.
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				{},
+				undefined,
+				fake({
+					[`${base}/checkout/create`]: ok("https://checkout.stripe.com/c/1"),
+				}) as typeof fetch,
+			),
+		).toEqual({ url: "https://checkout.stripe.com/c/1" });
+		expect(calls[0]?.headers).toMatchObject({ "X-EmDash-Request": "1" });
+
+		// Already subscribed: the billing portal.
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				{},
+				undefined,
+				fake({
+					[`${base}/checkout/create`]: [200, { data: { ok: false, error: "already-subscribed" } }],
+					[`${base}/portal`]: ok("https://billing.stripe.com/p/1"),
+				}) as typeof fetch,
+			),
+		).toEqual({ url: "https://billing.stripe.com/p/1" });
+
+		// Signed out, no guests: the sign-in page.
+		const signedOut = fake({
+			[`${base}/checkout/create`]: [401, { error: { code: "UNAUTHORIZED" } }],
+		});
+		expect(await startCheckout(plan, reader, {}, undefined, signedOut as typeof fetch)).toEqual({
+			url: plan.signInHref,
+		});
+
+		// Signed out with guests: checkout/guest with the Turnstile token.
+		calls.length = 0;
+		const guest = fake({
+			[`${base}/checkout/create`]: [401, {}],
+			[`${base}/checkout/guest`]: ok("https://checkout.stripe.com/c/2"),
+		});
+		expect(
+			await startCheckout(
+				{ ...plan, guest: true },
+				reader,
+				{ kind: "tier", tier: "supporter" },
+				() => "tt",
+				guest as typeof fetch,
+			),
+		).toEqual({ url: "https://checkout.stripe.com/c/2" });
+		expect(calls.map((call) => call.url)).toEqual([
+			`${base}/checkout/create`,
+			`${base}/checkout/guest`,
+		]);
+		expect(calls[1]?.body).toEqual({ kind: "tier", tier: "supporter", turnstileToken: "tt" });
+
+		// Known to be signed out: no request to the reader's route at all.
+		calls.length = 0;
+		await startCheckout(
+			{ ...plan, signedIn: false, guest: true },
+			reader,
+			{ kind: "tip", amount: 500 },
+			undefined,
+			guest as typeof fetch,
+		);
+		expect(calls.map((call) => call.url)).toEqual([`${base}/checkout/guest`]);
+
+		// Errors come back as codes.
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				{},
+				undefined,
+				fake({
+					[`${base}/checkout/create`]: [200, { data: { ok: false, error: "rate-limited" } }],
+				}) as typeof fetch,
+			),
+		).toEqual({ error: "rate-limited" });
+		expect(
+			await callRoute(base, "x", {}, (async () => {
+				throw new Error("offline");
+			}) as typeof fetch),
+		).toEqual({
+			ok: false,
+			error: "network",
+		});
+		expect(
+			await callRoute(
+				base,
+				"x",
+				{},
+				fake({
+					[`${base}/x`]: [503, { error: { code: "STORAGE_INDEXES_NOT_READY" } }],
+				}) as typeof fetch,
+			),
+		).toEqual({
+			ok: false,
+			error: "STORAGE_INDEXES_NOT_READY",
+		});
+		expect(await openPortal(plan, signedOut as typeof fetch)).toEqual({ error: "NOT_FOUND" });
+		expect(await openPortal(plan, fake({ [`${base}/portal`]: [401, {}] }) as typeof fetch)).toEqual(
+			{ url: plan.signInHref },
 		);
 	});
 });

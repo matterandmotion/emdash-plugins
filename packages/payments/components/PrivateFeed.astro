@@ -1,0 +1,177 @@
+---
+/**
+ * The reader's private feed address, for an account page: a button reveals
+ * it (`feeds/token`, which creates one on first use), with copy, "new
+ * address" (rotate: the old one stops working) and "turn off" (revoke)
+ * buttons. The feed itself is the site's endpoint at `feedPath`, which
+ * checks the token with `verifyFeedToken()`.
+ *
+ * The markup holds no token: the address only appears after a click, from
+ * the reader's own session. Still, put it on the account page, which is
+ * never cached.
+ *
+ * ```astro
+ * <PrivateFeed feedPath="/feed/supporters.xml" />
+ * ```
+ */
+import { routeBase, sitePath } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	intro: string;
+	show: string;
+	field: string;
+	copy: string;
+	copied: string;
+	rotate: string;
+	/** Asked before rotating. */
+	confirmRotate: string;
+	rotated: string;
+	revoke: string;
+	/** Asked before turning the feed off. */
+	confirmRevoke: string;
+	revoked: string;
+	working: string;
+	error: string;
+}
+
+interface Props {
+	/** The site's private feed endpoint, such as "/feed/supporters.xml". */
+	feedPath: string;
+	pluginId?: string;
+	labels?: Partial<Labels>;
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	feedPath,
+	pluginId,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+
+const labels: Labels = {
+	intro:
+		"Follow supporter posts in your feed reader with your own private address. It works while you're a supporter. Keep it to yourself: anyone with it can read the feed.",
+	show: "Show my feed address",
+	field: "Your private feed address",
+	copy: "Copy",
+	copied: "Copied.",
+	rotate: "Get a new address",
+	confirmRotate:
+		"Get a new address? The current one stops working, so feed readers that use it need the new one.",
+	rotated: "Here's your new address. The old one no longer works.",
+	revoke: "Turn off",
+	confirmRevoke: "Turn off your private feed? Its address stops working.",
+	revoked: "Your private feed is off. Show the address again to get a new one.",
+	working: "Working…",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"sign-in": "Your session has ended. Please sign in again.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+const id = `mm-payments-feed-${Math.random().toString(36).slice(2, 8)}`;
+---
+
+<div
+	class:list={["mm-payments mm-payments-private-feed", className]}
+	data-mm-payments="private-feed"
+	data-endpoint={routeBase(pluginId)}
+	data-feed-path={sitePath(feedPath, "/")}
+	data-labels={JSON.stringify(labels)}
+	data-errors={JSON.stringify(errors)}
+>
+	<p class="mm-payments-muted">{labels.intro}</p>
+	<p>
+		<button type="button" class="mm-payments-button" data-mm-payments-action="show" aria-controls={id}>
+			{labels.show}
+		</button>
+	</p>
+	<div class="mm-payments" id={id} data-mm-payments="private-feed-address" hidden>
+		<label class="mm-payments-field">
+			<span>{labels.field}</span>
+			<input type="text" readonly spellcheck="false" autocomplete="off" data-mm-payments="feed-url" />
+		</label>
+		<div class="mm-payments-actions">
+			<button type="button" class="mm-payments-button mm-payments-secondary" data-mm-payments-action="copy">
+				{labels.copy}
+			</button>
+			<button type="button" class="mm-payments-button mm-payments-secondary" data-mm-payments-action="rotate">
+				{labels.rotate}
+			</button>
+			<button type="button" class="mm-payments-button mm-payments-secondary" data-mm-payments-action="revoke">
+				{labels.revoke}
+			</button>
+		</div>
+	</div>
+	<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+</div>
+
+<script>
+	import { callRoute, errorText, feedUrl } from "../astro/ui";
+	import { busy, jsonData, onEach, say } from "./client";
+
+	onEach('[data-mm-payments="private-feed"]', (root) => {
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const base = root.dataset.endpoint ?? "";
+		const feedPath = root.dataset.feedPath ?? "/";
+		const panel = root.querySelector<HTMLElement>('[data-mm-payments="private-feed-address"]');
+		const field = root.querySelector<HTMLInputElement>('[data-mm-payments="feed-url"]');
+		const button = (action: string) =>
+			root.querySelector<HTMLButtonElement>(`[data-mm-payments-action="${action}"]`);
+		const show = button("show");
+		const fail = (code: string | undefined) =>
+			say(root, errorText(code, errors, labels.error ?? ""), "error");
+
+		async function reveal(rotate: boolean, trigger: HTMLButtonElement | null) {
+			busy(trigger, true, labels.working);
+			say(root, "");
+			const result = await callRoute(base, "feeds/token", rotate ? { rotate: true } : {});
+			busy(trigger, false);
+			if (!result.ok || typeof result.token !== "string") return fail(result.error);
+			if (field) field.value = feedUrl(window.location.origin, feedPath, result.token);
+			if (panel) panel.hidden = false;
+			if (show) show.hidden = true;
+			field?.focus();
+			field?.select();
+			if (rotate) say(root, labels.rotated ?? "", "success");
+		}
+
+		show?.addEventListener("click", () => reveal(false, show));
+		button("rotate")?.addEventListener("click", (event) => {
+			if (!window.confirm(labels.confirmRotate ?? "")) return;
+			reveal(true, event.currentTarget as HTMLButtonElement);
+		});
+		button("copy")?.addEventListener("click", async () => {
+			if (!field) return;
+			try {
+				await navigator.clipboard.writeText(field.value);
+			} catch {
+				field.select();
+				document.execCommand?.("copy");
+			}
+			say(root, labels.copied ?? "", "success");
+		});
+		button("revoke")?.addEventListener("click", async (event) => {
+			if (!window.confirm(labels.confirmRevoke ?? "")) return;
+			const trigger = event.currentTarget as HTMLButtonElement;
+			busy(trigger, true, labels.working);
+			const result = await callRoute(base, "feeds/revoke");
+			busy(trigger, false);
+			if (!result.ok) return fail(result.error);
+			if (field) field.value = "";
+			if (panel) panel.hidden = true;
+			if (show) {
+				show.hidden = false;
+				show.focus();
+			}
+			say(root, labels.revoked ?? "", "success");
+		});
+	});
+</script>

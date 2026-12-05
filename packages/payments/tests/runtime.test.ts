@@ -656,7 +656,14 @@ describe("account deletion", () => {
 		expect(purged.body).toEqual({
 			ok: true,
 			cancelled: 1,
-			deleted: { customers: 1, grants: 1, linked_emails: 0, orders: 0, preferences: 0 },
+			deleted: {
+				customers: 1,
+				grants: 1,
+				linked_emails: 0,
+				orders: 0,
+				preferences: 0,
+				feed_tokens: 0,
+			},
 			anonymised: { orders: 0 },
 		});
 		expect(stripeRequests("/subscriptions/sub_A").at(-1)?.method).toBe("DELETE");

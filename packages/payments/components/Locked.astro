@@ -1,0 +1,93 @@
+---
+/**
+ * The "this is for supporters" panel, for a page a reader can't read yet:
+ * the tier it needs, a link to the support page, and a sign-in link for
+ * visitors who aren't signed in. It takes nothing of the locked entry, so
+ * none of it can end up in the markup.
+ *
+ * Its own markup is the same for everyone except the sign-in link, which
+ * follows `signedIn`; on a cached page leave `signedIn` out to always show it.
+ *
+ * ```astro
+ * {access.allowed ? <article>…</article> : <Locked tier="Supporter" signedIn={access.signedIn} />}
+ * ```
+ *
+ * The default slot replaces the body text.
+ */
+import { signInUrl } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	title: string;
+	body: string;
+	/** The tier it needs, shown when `tier` is given. `{tier}` is replaced. */
+	tier: string;
+	support: string;
+	signIn: string;
+	/** Shown before the sign-in link. */
+	signInHint: string;
+}
+
+interface Props {
+	/** The tier's name (or a tier with a `name`); leave it out for "any supporter". */
+	tier?: string | { name: string } | null;
+	/** Whether a reader is signed in; the sign-in link shows unless this is true. */
+	signedIn?: boolean;
+	/** The support page. Default "/support". */
+	supportPath?: string;
+	signInPath?: string;
+	/** Where sign-in returns to. Default: this page. */
+	returnPath?: string;
+	/** The heading's level. Default 2. */
+	headingLevel?: 2 | 3 | 4 | 5 | 6;
+	labels?: Partial<Labels>;
+	class?: string;
+}
+
+const {
+	tier,
+	signedIn,
+	supportPath = "/support",
+	signInPath = "/sign-in",
+	returnPath = `${Astro.url.pathname}${Astro.url.search}`,
+	headingLevel = 2,
+	labels: given = {},
+	class: className,
+} = Astro.props;
+
+const tierName = typeof tier === "string" ? tier : (tier?.name ?? null);
+const labels: Labels = {
+	title: "For supporters",
+	body: "Become a supporter to read this.",
+	tier: "Tier: {tier} or higher",
+	support: "Become a supporter",
+	signIn: "Sign in",
+	signInHint: "Already a supporter?",
+	...given,
+};
+const Heading = `h${headingLevel}` as "h2";
+const id = `mm-payments-locked-${Math.random().toString(36).slice(2, 8)}`;
+const hasBody = Astro.slots.has("default");
+---
+
+<section
+	class:list={["mm-payments mm-payments-panel mm-payments-locked", className]}
+	data-mm-payments="locked"
+	aria-labelledby={id}
+>
+	<Heading id={id} class="mm-payments-locked-title">{labels.title}</Heading>
+	{hasBody ? <div class="mm-payments-locked-body"><slot /></div> : <p class="mm-payments-locked-body">{labels.body}</p>}
+	{tierName && <p class="mm-payments-locked-tier mm-payments-muted" data-mm-payments="locked-tier">{labels.tier.replace("{tier}", tierName)}</p>}
+	<p class="mm-payments-actions">
+		<a class="mm-payments-button" href={supportPath} data-mm-payments="locked-support">
+			{labels.support}
+		</a>
+	</p>
+	{
+		signedIn !== true && (
+			<p class="mm-payments-muted">
+				{labels.signInHint} <a href={signInUrl(signInPath, returnPath)} data-mm-payments="locked-sign-in">{labels.signIn}</a>
+			</p>
+		)
+	}
+</section>

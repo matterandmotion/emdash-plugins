@@ -1,0 +1,144 @@
+---
+/**
+ * The linked-email confirmation page's content (the plugin's
+ * `linkConfirmPath`, `/account/emails/confirm` by default): the link in the
+ * email opens it with `?token=…`, and a button confirms the address for the
+ * signed-in reader (`emails/confirm`). A button, not confirming on load, so
+ * mail scanners that open links confirm nothing. Signed-out readers get a
+ * sign-in link that comes back here.
+ *
+ * For signed-in readers the token never goes into the markup (the script
+ * reads it from the address bar); signed out, the sign-in link carries this
+ * page's address, token included, to come back. The page is personal: send
+ * `Cache-Control: private, no-store` (`noStore(Astro)`).
+ */
+import { routeBase, signInUrl, sitePath } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	title: string;
+	intro: string;
+	confirm: string;
+	working: string;
+	/** `{email}` is replaced. */
+	done: string;
+	account: string;
+	signedOut: string;
+	signIn: string;
+	missing: string;
+	error: string;
+}
+
+interface Props {
+	/** Whether a reader is signed in. Default: from `Astro.locals.user`. */
+	signedIn?: boolean;
+	/** The account page, linked after confirming. Default "/account". */
+	accountPath?: string;
+	signInPath?: string;
+	/** The heading's level, or 0 for none. Default 1. */
+	headingLevel?: 0 | 1 | 2 | 3;
+	pluginId?: string;
+	labels?: Partial<Labels>;
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	signedIn = Boolean((Astro.locals as { user?: unknown }).user),
+	accountPath = "/account",
+	signInPath = "/sign-in",
+	headingLevel = 1,
+	pluginId,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+
+const labels: Labels = {
+	title: "Confirm your email address",
+	intro: "Add this address to your account? Memberships paid with it will count here.",
+	confirm: "Confirm this address",
+	working: "Confirming…",
+	done: "Added {email} to your account.",
+	account: "Back to your account",
+	signedOut: "Sign in to the account that asked to add this address, then confirm it here.",
+	signIn: "Sign in",
+	missing: "This link is incomplete. Open the link from the email again, or ask for a new one on your account page.",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"invalid-token":
+		"This link doesn't work for the account you're signed in to. Sign in to the account that asked for it, or ask for a new link.",
+	expired: "This link has expired. Ask for a new one on your account page.",
+	"linked-elsewhere": "This address already belongs to another account.",
+	"sign-in": "Please sign in first.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+const hasToken = Boolean(Astro.url.searchParams.get("token"));
+const Heading = headingLevel > 0 ? (`h${headingLevel}` as "h1") : null;
+const account = sitePath(accountPath, "/account");
+---
+
+<section
+	class:list={["mm-payments mm-payments-email-confirm", className]}
+	data-mm-payments="email-confirm"
+	data-endpoint={routeBase(pluginId)}
+	data-labels={JSON.stringify(labels)}
+	data-errors={JSON.stringify(errors)}
+>
+	{Heading && <Heading>{labels.title}</Heading>}
+	{
+		!hasToken ? (
+			<p data-mm-payments="email-confirm-missing">
+				{labels.missing} <a href={account}>{labels.account}</a>
+			</p>
+		) : !signedIn ? (
+			<p data-mm-payments="email-confirm-signed-out">
+				{labels.signedOut}{" "}
+				<a href={signInUrl(signInPath, `${Astro.url.pathname}${Astro.url.search}`)}>{labels.signIn}</a>
+			</p>
+		) : (
+			<>
+				<p>{labels.intro}</p>
+				<p>
+					<button type="button" class="mm-payments-button" data-mm-payments-action="confirm">
+						{labels.confirm}
+					</button>
+				</p>
+				<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+				<p data-mm-payments="email-confirm-done" hidden>
+					<a href={account}>{labels.account}</a>
+				</p>
+			</>
+		)
+	}
+</section>
+
+<script>
+	import { callRoute, errorText } from "../astro/ui";
+	import { busy, jsonData, onEach, say } from "./client";
+
+	onEach('[data-mm-payments="email-confirm"]', (root) => {
+		const button = root.querySelector<HTMLButtonElement>('[data-mm-payments-action="confirm"]');
+		const done = root.querySelector<HTMLElement>('[data-mm-payments="email-confirm-done"]');
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const base = root.dataset.endpoint ?? "";
+		button?.addEventListener("click", async () => {
+			const token = new URLSearchParams(window.location.search).get("token") ?? "";
+			busy(button, true, labels.working);
+			say(root, "");
+			const result = await callRoute(base, "emails/confirm", { token });
+			if (result.ok && typeof result.email === "string") {
+				button.hidden = true;
+				if (done) done.hidden = false;
+				say(root, (labels.done ?? "").replace("{email}", result.email), "success");
+				return;
+			}
+			busy(button, false);
+			say(root, errorText(result.error, errors, labels.error ?? ""), "error");
+		});
+	});
+</script>

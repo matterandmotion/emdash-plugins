@@ -1,5 +1,6 @@
 import { hmacSha256, toHex, utf8 } from "@matterandmotion/emdash-plugin-toolkit";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { feedTokenHash } from "../src/feeds.js";
 import { linkedEmailKey } from "../src/links.js";
 import {
 	chargeUrl,
@@ -8,11 +9,13 @@ import {
 	STRIPE_API,
 	subscriptionUrl,
 } from "../src/providers/stripe.js";
+import { forgetCommentRule } from "../src/settings.js";
 import { SITEVERIFY_URL } from "../src/turnstile.js";
 import {
 	countingContext,
 	DAY,
 	type Doc,
+	hook,
 	LIMIT,
 	type Options,
 	responses,
@@ -394,5 +397,141 @@ describe("Ko-fi retries", () => {
 			attempts: 2,
 		});
 		expect(world.doc("orders", "kofi:tx-retry")).toMatchObject({ kind: "donation", amount: 300 });
+	});
+});
+
+describe("bridge calls of the comment hook and the feed routes", () => {
+	const counts: Record<string, number> = {};
+	const STAFF = { id: "editor-1", email: "editor@example.com", role: 40 };
+	const OTHER = { id: "user-2", email: "nobody@example.com", role: 10 };
+	const users = [USER, STAFF, OTHER];
+	const comment = (collection: string, authorUserId: string | null) => ({
+		comment: {
+			collection,
+			contentId: "entry-1",
+			parentId: null,
+			authorName: "Reader",
+			authorEmail: "reader@example.com",
+			authorUserId,
+			body: "Hello",
+			ipHash: null,
+			userAgent: null,
+		},
+		metadata: {},
+	});
+	/** A supporter world with the rule on for `chapters` and a linked email to look up. */
+	const world = (options: Options = {}) => {
+		const w = seeded({
+			...options,
+			users,
+			settings: { supporterCommentCollections: "chapters", ...options.settings },
+		});
+		w.seed("linked_emails", "k1", {
+			email: "other@example.org",
+			status: "confirmed",
+			userId: USER.id,
+			requestedBy: USER.id,
+		});
+		return w;
+	};
+
+	beforeEach(() => forgetCommentRule());
+
+	it("comment:beforeCreate makes no bridge calls on an unlisted collection once cached", async () => {
+		const w = world();
+		const cold = await hook(w, "comment:beforeCreate", comment("posts", USER.id));
+		expect(cold.result).toBeUndefined();
+		expect(cold.calls).toBe(1);
+		const warm = await hook(w, "comment:beforeCreate", comment("posts", null));
+		expect(warm).toEqual({ result: undefined, calls: 0 });
+		counts["comment:beforeCreate, unlisted (cached)"] = warm.calls;
+		counts["comment:beforeCreate, unlisted (cold)"] = cold.calls;
+
+		// Any route that reads the settings fills the cache too.
+		forgetCommentRule();
+		await run(w, "checkout/options", {});
+		expect((await hook(w, "comment:beforeCreate", comment("posts", USER.id))).calls).toBe(0);
+	});
+
+	it("comment:beforeCreate on a listed collection", async () => {
+		for (const [label, userId, expected] of [
+			["anonymous", null, false],
+			["staff", STAFF.id, undefined],
+			["supporter", USER.id, undefined],
+			["not a supporter", OTHER.id, false],
+		] as const) {
+			counts[`comment:beforeCreate, ${label}`] = await worst(async (options) => {
+				forgetCommentRule();
+				const out = await hook(world(options), "comment:beforeCreate", comment("chapters", userId));
+				expect(out.result, label).toBe(expected);
+				return out;
+			});
+		}
+	});
+
+	it("feeds/token, feeds/revoke and feeds/verify", async () => {
+		counts["feeds/token (first)"] = await worst(async (options) => {
+			const out = await run(world(options), "feeds/token", {}, { user: USER });
+			expect(out.result).toMatchObject({ ok: true, token: expect.any(String) });
+			return out;
+		});
+		counts["feeds/token (again)"] = await worst(async (options) => {
+			const w = world(options);
+			await run(w, "feeds/token", {}, { user: USER });
+			return run(w, "feeds/token", {}, { user: USER });
+		});
+		counts["feeds/token rotate"] = await worst(async (options) =>
+			run(world(options), "feeds/token", { rotate: true }, { user: USER }),
+		);
+		counts["feeds/revoke"] = await worst(async (options) =>
+			run(world(options), "feeds/revoke", {}, { user: USER }),
+		);
+		for (const [label, input] of [
+			["any tier", {}],
+			["a tier", { tier: "supporter" }],
+			["a product", { product: "artbook" }],
+		] as const) {
+			counts[`feeds/verify, ${label}`] = await worst(async (options) => {
+				const w = world(options);
+				const token = "a".repeat(52);
+				w.seed("feed_tokens", USER.id, {
+					userId: USER.id,
+					token,
+					tokenHash: await feedTokenHash(token),
+					createdAt: "x",
+				});
+				w.seed(
+					"grants",
+					"stripe:pi_1",
+					grantDoc({ kind: "product", sourceId: "pi_1", refs: ["stripe:price_book"] }),
+				);
+				const out = await run(w, "feeds/verify", { token, ...input });
+				expect(out.result, label).toMatchObject({
+					ok: true,
+					userId: USER.id,
+					tiers: ["supporter"],
+					products: ["artbook"],
+					readableTiers: ["supporter"],
+				});
+				return out;
+			});
+		}
+		counts["feeds/verify, unknown token"] = await worst(async (options) =>
+			run(world(options), "feeds/verify", { token: "b".repeat(52) }),
+		);
+		counts["feeds/verify, malformed"] = await worst(async (options) =>
+			run(world(options), "feeds/verify", { token: "not a token" }),
+		);
+		expect(counts["feeds/verify, malformed"]).toBe(0);
+	});
+
+	it("reports every count", () => {
+		console.log(
+			Object.entries(counts)
+				.map(([name, calls]) => `${calls.toString().padStart(3)}  ${name}`)
+				.join("\n"),
+		);
+		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(14);
+		for (const [name, calls] of Object.entries(counts)) expect(calls, name).toBeLessThan(LIMIT);
 	});
 });

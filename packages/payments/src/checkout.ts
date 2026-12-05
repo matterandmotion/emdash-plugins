@@ -53,12 +53,34 @@ async function started(
 	return { ok: false, error: "stripe-error" };
 }
 
-function tipItem(ctx: PluginContext, settings: PaymentsSettings, amount: number) {
+/** Stripe keeps metadata values up to 500 characters. */
+export const MAX_TIP_MESSAGE = 500;
+
+/**
+ * A tip's optional message: trimmed, control characters removed; null when
+ * empty; `false` when it isn't text or is too long.
+ */
+export function tipMessage(value: unknown): string | null | false {
+	if (value === undefined || value === null) return null;
+	if (typeof value !== "string") return false;
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
+	const text = value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+	if (text === "") return null;
+	return text.length <= MAX_TIP_MESSAGE ? text : false;
+}
+
+function tipItem(
+	ctx: PluginContext,
+	settings: PaymentsSettings,
+	amount: number,
+	message: string | null,
+) {
 	return {
 		kind: "tip" as const,
 		amount,
 		currency: settings.currency,
 		label: `Tip for ${siteName(ctx)}`,
+		message,
 	};
 }
 
@@ -113,7 +135,10 @@ export async function startCheckout(
 	);
 }
 
-/** `{ amount }` in the smallest unit: a one-off tip from a signed-in reader. */
+/**
+ * `{ amount, message? }`, the amount in the smallest unit: a one-off tip from
+ * a signed-in reader. The message is kept with the order (never public).
+ */
 export async function startTip(
 	input: Record<string, unknown>,
 	user: RouteUser,
@@ -123,6 +148,8 @@ export async function startTip(
 	if ("error" in ready) return { ok: false, error: ready.error };
 	const { settings, client } = ready;
 	if (!tipAllowed(settings, input.amount)) return { ok: false, error: "invalid-amount" };
+	const message = tipMessage(input.message);
+	if (message === false) return { ok: false, error: "invalid-message" };
 	if (!(await withinLimit(stores(ctx).limits, `stripe:${ready.user.id}`, STRIPE_CALLS_PER_HOUR))) {
 		return { ok: false, error: "rate-limited" };
 	}
@@ -131,7 +158,7 @@ export async function startTip(
 	return started(
 		ctx,
 		await client.createPaymentSession({
-			item: tipItem(ctx, settings, input.amount),
+			item: tipItem(ctx, settings, input.amount, message),
 			userId: ready.user.id,
 			successUrl: absoluteUrl(ctx, settings.successPath),
 			cancelUrl: absoluteUrl(ctx, settings.cancelPath),
@@ -207,7 +234,7 @@ export async function openPortal(user: RouteUser, ctx: PluginContext) {
 type GuestItem =
 	| { kind: "tier"; slug: string }
 	| { kind: "product"; slug: string }
-	| { kind: "tip"; amount: number };
+	| { kind: "tip"; amount: number; message: string | null };
 
 function guestItem(
 	input: Record<string, unknown>,
@@ -222,10 +249,12 @@ function guestItem(
 			const slug = parseProductSlug(input.product);
 			return slug ? { kind: "product", slug } : { error: "unknown-product" };
 		}
-		case "tip":
-			return tipAllowed(settings, input.amount)
-				? { kind: "tip", amount: input.amount }
-				: { error: "invalid-amount" };
+		case "tip": {
+			if (!tipAllowed(settings, input.amount)) return { error: "invalid-amount" };
+			const message = tipMessage(input.message);
+			if (message === false) return { error: "invalid-message" };
+			return { kind: "tip", amount: input.amount, message };
+		}
 		default:
 			return { error: "invalid-kind" };
 	}
@@ -233,8 +262,9 @@ function guestItem(
 
 /**
  * `{ kind: "tier", tier, price? }`, `{ kind: "product", product, price? }` or
- * `{ kind: "tip", amount }`, with `email?` to prefill and `turnstileToken`
- * when Turnstile is on: a checkout for a reader who isn't signed in.
+ * `{ kind: "tip", amount, message? }`, with `email?` to prefill and
+ * `turnstileToken` when Turnstile is on: a checkout for a reader who isn't
+ * signed in.
  */
 export async function guestCheckout(
 	input: Record<string, unknown>,
@@ -303,7 +333,7 @@ export async function guestCheckout(
 		if (!price) return { ok: false, error: "no-price" };
 		payment = { kind: "product", priceId: price, product: item.slug };
 	} else {
-		payment = tipItem(ctx, settings, item.amount);
+		payment = tipItem(ctx, settings, item.amount, item.message);
 	}
 	return started(
 		ctx,

@@ -42,6 +42,8 @@ export interface Options {
 	contended?: boolean;
 	settings?: Record<string, unknown>;
 	responses?: Map<string, { status?: number | undefined; body: unknown }>;
+	/** Site users `ctx.users.get` finds (capability users:read). */
+	users?: Array<{ id: string; email: string; name?: string | null; role: number }>;
 }
 
 export function countingContext(options: Options = {}) {
@@ -165,6 +167,12 @@ export function countingContext(options: Options = {}) {
 			}),
 		},
 		email: { send: counted(() => undefined) },
+		users: {
+			get: counted((id: string) => {
+				const user = options.users?.find((item) => item.id === id);
+				return user ? { name: null, createdAt: new Date(0).toISOString(), ...user } : null;
+			}),
+		},
 		log: { debug: log, info: log, warn: log, error: log },
 		site: { name: "Demo", url: "https://example.com", locale: "en" },
 		url: (path: string) => `https://example.com${path}`,
@@ -211,6 +219,21 @@ export async function run(
 		},
 		world.ctx,
 	);
+	return { result, calls: world.counter.calls };
+}
+
+type Hook = { handler: (event: unknown, ctx: PluginContext) => Promise<unknown> };
+
+/** Runs a hook with a fresh count; returns its result and the calls it made. */
+export async function hook(
+	world: ReturnType<typeof countingContext>,
+	name: string,
+	event: unknown,
+) {
+	const entry = (plugin.hooks as Record<string, Hook>)[name];
+	if (!entry) throw new Error(`No hook ${name}`);
+	world.counter.calls = 0;
+	const result = await entry.handler(event, world.ctx);
 	return { result, calls: world.counter.calls };
 }
 

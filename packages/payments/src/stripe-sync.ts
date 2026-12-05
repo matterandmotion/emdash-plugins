@@ -208,7 +208,7 @@ async function applyPayment(
 		email: payment.email,
 		visibility: "private",
 		name: null,
-		message: null,
+		message: payment.message,
 		paidAt: new Date(paidAt).toISOString(),
 		createdAt: stamp,
 		updatedAt: stamp,

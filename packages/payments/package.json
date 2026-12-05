@@ -11,13 +11,15 @@
 			"default": "./dist/index.mjs"
 		},
 		"./sandbox": "./dist/plugin.mjs",
-		"./astro": "./astro/index.ts"
+		"./astro": "./astro/index.ts",
+		"./components/*": "./components/*"
 	},
 	"files": [
 		"dist/*.mjs",
 		"dist/*.d.mts",
 		"dist/manifest.json",
 		"astro",
+		"components",
 		"emdash-plugin.jsonc",
 		"README.md"
 	],

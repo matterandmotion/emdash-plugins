@@ -1,0 +1,256 @@
+---
+/**
+ * The signed-in reader's linked email addresses, for an account page: the
+ * addresses they proved they pay with (on Patreon, Ko-fi, or a checkout made
+ * without signing in), open requests, a form that emails a confirmation link
+ * to another address (`emails/link`), remove buttons (`emails/unlink`), and
+ * their choice of supporter emails (`emails/preferences`).
+ *
+ * Personal: put it only on pages that send `Cache-Control: private,
+ * no-store` (`noStore(Astro)`). Signed out it renders the `signedOut` text.
+ *
+ * Pass `state` from `getLinkedEmails(Astro)`, or leave it out and the
+ * component reads it itself. The confirmation link opens the page set as
+ * the plugin's `linkConfirmPath` (`/account/emails/confirm` by default):
+ * put `EmailConfirm` there.
+ */
+import { getLinkedEmails, type LinkedEmail } from "../astro/index";
+import { formatDate, routeBase } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	intro: string;
+	/** Before the account's own address. `{email}` is replaced. */
+	account: string;
+	confirmed: string;
+	/** `{date}` is replaced. */
+	pending: string;
+	remove: string;
+	/** The remove button's accessible name. `{email}` is replaced. */
+	removeLabel: string;
+	cancel: string;
+	/** `{email}` is replaced. */
+	cancelLabel: string;
+	field: string;
+	add: string;
+	working: string;
+	/** After a request: the same whatever the address, as the plugin's answer is. */
+	sent: string;
+	/** `{email}` is replaced. */
+	removed: string;
+	none: string;
+	preference: string;
+	saved: string;
+	signedOut: string;
+	unavailable: string;
+	error: string;
+}
+
+interface Props {
+	/** From `getLinkedEmails(Astro)`; read here when left out. */
+	state?: { emails: LinkedEmail[]; supporterEmails: boolean } | null;
+	/** The account's own address, shown above the list. Default: the signed-in user's. */
+	accountEmail?: string | null;
+	/** Show the supporter-emails choice. Default true. */
+	preferences?: boolean;
+	pluginId?: string;
+	locale?: string;
+	labels?: Partial<Labels>;
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	preferences = true,
+	pluginId,
+	locale,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+const user = (Astro.locals as { user?: { email?: string } | null }).user ?? null;
+const state =
+	Astro.props.state !== undefined
+		? Astro.props.state
+		: user
+			? await getLinkedEmails(Astro, pluginId ? { pluginId } : {})
+			: null;
+const accountEmail =
+	Astro.props.accountEmail !== undefined ? Astro.props.accountEmail : (user?.email ?? null);
+
+const labels: Labels = {
+	intro:
+		"Pay with another address (on Patreon, on Ko-fi, or without signing in)? Add it here, so those memberships count for this account.",
+	account: "Your account's address: {email}",
+	confirmed: "Linked",
+	pending: "Waiting for confirmation (link valid until {date})",
+	remove: "Remove",
+	removeLabel: "Remove {email}",
+	cancel: "Cancel",
+	cancelLabel: "Cancel the request for {email}",
+	field: "Another email address",
+	add: "Send a confirmation link",
+	working: "Sending…",
+	sent: "If that address can be added, a confirmation link is on its way to it. Open it while signed in to this account.",
+	removed: "Removed {email}.",
+	none: "No other addresses yet.",
+	preference: "Email me about supporter news, such as early access",
+	saved: "Saved.",
+	signedOut: "Sign in to manage your email addresses.",
+	unavailable: "Your email addresses can't be shown right now. Please try again later.",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	"invalid-email": "That doesn't look like an email address.",
+	"own-email": "That's already your account's address.",
+	"email-not-configured": "This site can't send email yet, so addresses can't be added.",
+	"rate-limited": "Too many requests. Please try again in an hour.",
+	"too-many": "You've added as many addresses as you can. Remove one first.",
+	"send-failed": "The email couldn't be sent. Please try again later.",
+	"sign-in": "Your session has ended. Please sign in again.",
+	network: "Network error. Please check your connection and try again.",
+	...givenErrors,
+};
+const uid = Math.random().toString(36).slice(2, 8);
+const fill = (text: string, values: Record<string, string>) =>
+	text.replace(/\{(\w+)\}/g, (match, key: string) => values[key] ?? match);
+---
+
+<div
+	class:list={["mm-payments mm-payments-linked-emails", className]}
+	data-mm-payments="linked-emails"
+	data-endpoint={routeBase(pluginId)}
+	data-labels={JSON.stringify(labels)}
+	data-errors={JSON.stringify(errors)}
+>
+	{
+		!user ? (
+			<p class="mm-payments-muted">{labels.signedOut}</p>
+		) : !state ? (
+			<p class="mm-payments-muted">{labels.unavailable}</p>
+		) : (
+			<>
+				<p class="mm-payments-muted">{labels.intro}</p>
+				{accountEmail && <p>{fill(labels.account, { email: accountEmail })}</p>}
+				<ul class="mm-payments-list" data-mm-payments="linked-emails-list">
+					{state.emails.map((item) => (
+						<li class="mm-payments-item" data-email={item.email} data-status={item.status}>
+							<span>
+								<span>{item.email}</span>{" "}
+								<span class="mm-payments-muted">
+									·{" "}
+									{item.status === "confirmed"
+										? labels.confirmed
+										: fill(labels.pending, { date: formatDate(item.expiresAt ?? null, locale) ?? "" })}
+								</span>
+							</span>
+							<button
+								type="button"
+								class="mm-payments-button mm-payments-secondary"
+								data-mm-payments-remove={item.email}
+								aria-label={fill(item.status === "confirmed" ? labels.removeLabel : labels.cancelLabel, {
+									email: item.email,
+								})}
+							>
+								{item.status === "confirmed" ? labels.remove : labels.cancel}
+							</button>
+						</li>
+					))}
+				</ul>
+				<p class="mm-payments-muted" data-mm-payments-none hidden={state.emails.length > 0}>
+					{labels.none}
+				</p>
+				<form class="mm-payments-inline" data-mm-payments="linked-emails-add" novalidate>
+					<label class="mm-payments-field">
+						<span>{labels.field}</span>
+						<input type="email" name="email" required autocomplete="email" inputmode="email" />
+					</label>
+					<button type="submit" class="mm-payments-button">{labels.add}</button>
+				</form>
+				{preferences && (
+					<label class="mm-payments-check">
+						<input
+							type="checkbox"
+							data-mm-payments="supporter-emails"
+							checked={state.supporterEmails}
+							aria-describedby={`mm-payments-pref-${uid}`}
+						/>
+						<span id={`mm-payments-pref-${uid}`}>{labels.preference}</span>
+					</label>
+				)}
+				<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+			</>
+		)
+	}
+</div>
+
+<script>
+	import { callRoute, errorText } from "../astro/ui";
+	import { busy, jsonData, onEach, say } from "./client";
+
+	onEach('[data-mm-payments="linked-emails"]', (root) => {
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const base = root.dataset.endpoint ?? "";
+		const list = root.querySelector<HTMLUListElement>('[data-mm-payments="linked-emails-list"]');
+		const none = root.querySelector<HTMLElement>("[data-mm-payments-none]");
+		const form = root.querySelector<HTMLFormElement>('[data-mm-payments="linked-emails-add"]');
+		const preference = root.querySelector<HTMLInputElement>('[data-mm-payments="supporter-emails"]');
+		const fail = (code: string | undefined) =>
+			say(root, errorText(code, errors, labels.error ?? ""), "error");
+
+		form?.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const input = form.querySelector<HTMLInputElement>("input[name=email]");
+			const button = form.querySelector<HTMLButtonElement>("button[type=submit]");
+			const email = input?.value.trim() ?? "";
+			if (!email || !input?.checkValidity()) {
+				input?.setAttribute("aria-invalid", "true");
+				fail("invalid-email");
+				input?.focus();
+				return;
+			}
+			input.removeAttribute("aria-invalid");
+			busy(button, true, labels.working);
+			say(root, "");
+			const result = await callRoute(base, "emails/link", { email });
+			busy(button, false);
+			if (!result.ok) return fail(result.error);
+			input.value = "";
+			say(root, labels.sent ?? "", "success");
+		});
+
+		list?.addEventListener("click", async (event) => {
+			const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+				"[data-mm-payments-remove]",
+			);
+			const email = button?.dataset.mmPaymentsRemove;
+			if (!button || !email) return;
+			busy(button, true);
+			say(root, "");
+			const result = await callRoute(base, "emails/unlink", { email });
+			if (!result.ok) {
+				busy(button, false);
+				return fail(result.error);
+			}
+			button.closest("li")?.remove();
+			if (none && list.children.length === 0) none.hidden = false;
+			say(root, (labels.removed ?? "").replace("{email}", email), "success");
+			form?.querySelector<HTMLInputElement>("input[name=email]")?.focus();
+		});
+
+		preference?.addEventListener("change", async () => {
+			const wanted = preference.checked;
+			preference.disabled = true;
+			say(root, "");
+			const result = await callRoute(base, "emails/preferences", { supporterEmails: wanted });
+			preference.disabled = false;
+			if (!result.ok) {
+				preference.checked = !wanted;
+				return fail(result.error);
+			}
+			say(root, labels.saved ?? "", "success");
+		});
+	});
+</script>

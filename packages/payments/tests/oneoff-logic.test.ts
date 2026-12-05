@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decideProduct, isActive } from "../src/access.js";
+import { tipMessage } from "../src/checkout.js";
 import { kofiMembershipEnd } from "../src/kofi-sync.js";
 import type { Grant, Order } from "../src/ledger.js";
 import { clientNetwork, requestIp } from "../src/network.js";
@@ -89,6 +90,37 @@ describe("one-off checkouts", () => {
 			"payment_intent_data[metadata][userId]": "u1",
 			"payment_intent_data[metadata][kind]": "tip",
 		});
+	});
+
+	it("carries a tip's message in the metadata, and reads it back", () => {
+		const params = paymentParams({
+			item: {
+				kind: "tip",
+				amount: 500,
+				currency: "usd",
+				label: "Tip for Demo",
+				message: "Thanks for the stories",
+			},
+			userId: null,
+			customerId: null,
+			email: null,
+			...urls,
+		});
+		const form = Object.fromEntries(new URLSearchParams(formEncode(params)));
+		expect(form["metadata[message]"]).toBe("Thanks for the stories");
+		expect(form["payment_intent_data[metadata][message]"]).toBe("Thanks for the stories");
+		const session = {
+			...paymentSession({ kind: "tip" }),
+			metadata: { kind: "tip", message: "Thanks for the stories" },
+		};
+		expect(readPaymentSession(session)?.message).toBe("Thanks for the stories");
+		expect(readPaymentSession(paymentSession({ kind: "tip" }))?.message).toBeNull();
+		expect(tipMessage(undefined)).toBeNull();
+		expect(tipMessage("  ")).toBeNull();
+		expect(tipMessage(" Hi\u0007 there ")).toBe("Hi there");
+		expect(tipMessage("x".repeat(500))).toHaveLength(500);
+		expect(tipMessage("x".repeat(501))).toBe(false);
+		expect(tipMessage(42)).toBe(false);
 	});
 
 	it("buys a product price, reusing a customer; guests carry no user", () => {

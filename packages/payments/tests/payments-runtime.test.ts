@@ -176,6 +176,19 @@ describe("one-off checkouts", () => {
 			ok: false,
 			error: "invalid-amount",
 		});
+		expect((await call("checkout/tip", { amount: 700, message: "x".repeat(501) })).body).toEqual({
+			ok: false,
+			error: "invalid-message",
+		});
+		// A message rides along in the session's metadata.
+		await host.http.respond(
+			`${STRIPE_API}/checkout/sessions`,
+			json({ id: "cs_y", url: CHECKOUT_URL }),
+		);
+		await call("checkout/tip", { amount: 700, message: " Keep going! " });
+		expect(form(requests("/checkout/sessions")[1]?.body)).toMatchObject({
+			"metadata[message]": "Keep going!",
+		});
 		expect((await call("checkout/tip", { amount: 700 }, null)).status).toBe(401);
 	});
 
@@ -642,6 +655,7 @@ describe("account data with orders", () => {
 				],
 				memberships: [expect.objectContaining({ kind: "product", refs: ["stripe:price_book"] })],
 				preferences: { supporterEmails: false },
+				privateFeed: { exists: false, createdAt: null },
 			},
 		});
 
@@ -649,7 +663,14 @@ describe("account data with orders", () => {
 		expect(purged.body).toEqual({
 			ok: true,
 			cancelled: 0,
-			deleted: { customers: 1, grants: 1, linked_emails: 0, orders: 2, preferences: 1 },
+			deleted: {
+				customers: 1,
+				grants: 1,
+				linked_emails: 0,
+				orders: 2,
+				preferences: 1,
+				feed_tokens: 0,
+			},
 			anonymised: { orders: 2 },
 		});
 		const orders = (await host.inspect.storage.list("orders")) as Array<{
@@ -674,7 +695,14 @@ describe("account data with orders", () => {
 		const again = await asAdmin("account/purge", { userId: reader.id, email: reader.email });
 		expect(again.body).toMatchObject({
 			ok: true,
-			deleted: { customers: 0, grants: 0, linked_emails: 0, orders: 0, preferences: 0 },
+			deleted: {
+				customers: 0,
+				grants: 0,
+				linked_emails: 0,
+				orders: 0,
+				preferences: 0,
+				feed_tokens: 0,
+			},
 		});
 	});
 });

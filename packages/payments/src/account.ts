@@ -144,8 +144,8 @@ async function readerOrders(ctx: PluginContext, ledger: ReaderLedger) {
 
 /**
  * Account deletion: cancels the reader's live Stripe subscriptions, then
- * deletes their customers, grants, linked emails and preferences, and
- * replaces their orders with anonymised totals. Nothing is deleted if a
+ * deletes their customers, grants, linked emails, preferences and private
+ * feed token, and replaces their orders with anonymised totals. Nothing is deleted if a
  * cancellation fails, so the caller can retry. Patreon pledges and Ko-fi
  * memberships aren't touched: supporters manage them there.
  */
@@ -173,7 +173,7 @@ export async function purgeAccount(input: Record<string, unknown>, ctx: PluginCo
 			cancelled++;
 		}
 	}
-	const { customers, grants, linkedEmails, orders, preferences } = stores(ctx);
+	const { customers, grants, linkedEmails, orders, preferences, feedTokens } = stores(ctx);
 	const [emails, owned] = await Promise.all([
 		accountEmails(ctx, reader.userId),
 		readerOrders(ctx, ledger),
@@ -195,6 +195,7 @@ export async function purgeAccount(input: Record<string, unknown>, ctx: PluginCo
 	const emailIds = [...new Set([...emails.confirmed, ...emails.pending].map((item) => item.id))];
 	const deletedEmails = emailIds.length > 0 ? await linkedEmails.deleteMany(emailIds) : 0;
 	const deletedPreferences = await preferences.deleteMany([reader.userId]);
+	const deletedFeedTokens = await feedTokens.deleteMany([reader.userId]);
 	return {
 		ok: true,
 		cancelled,
@@ -204,6 +205,7 @@ export async function purgeAccount(input: Record<string, unknown>, ctx: PluginCo
 			linked_emails: deletedEmails,
 			orders: deletedOrders,
 			preferences: deletedPreferences,
+			feed_tokens: deletedFeedTokens,
 		},
 		/** Orders kept as anonymised totals (amount, currency, kind, day). */
 		anonymised: { orders: deletedOrders },
@@ -212,17 +214,19 @@ export async function purgeAccount(input: Record<string, unknown>, ctx: PluginCo
 
 /**
  * Account export: what the plugin holds about the reader (customers, grants,
- * orders, linked emails and preferences), without provider secrets or link
- * tokens.
+ * orders, linked emails, preferences and whether a private feed URL exists),
+ * without provider secrets, link tokens or the feed token.
  */
 export async function exportAccount(input: Record<string, unknown>, ctx: PluginContext) {
 	const reader = readerFrom(input);
 	if (!reader.userId) return { ok: false, error: "no-user" };
 	const ledger = await readerLedger(ctx, reader);
-	const [emails, owned, preference] = await Promise.all([
+	const { preferences, feedTokens } = stores(ctx);
+	const [emails, owned, preference, feed] = await Promise.all([
 		accountEmails(ctx, reader.userId),
 		readerOrders(ctx, ledger),
-		stores(ctx).preferences.get(reader.userId),
+		preferences.get(reader.userId),
+		feedTokens.get(reader.userId),
 	]);
 	return {
 		ok: true,
@@ -267,6 +271,8 @@ export async function exportAccount(input: Record<string, unknown>, ctx: PluginC
 				})),
 			],
 			preferences: { supporterEmails: preference?.supporterEmails ?? true },
+			// Whether a private feed URL exists, never its token.
+			privateFeed: { exists: feed !== null, createdAt: feed?.createdAt ?? null },
 		},
 	};
 }
