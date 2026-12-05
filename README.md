@@ -6,21 +6,21 @@ Each package works on its own on any EmDash site, whether that's a blog, a web s
 
 All packages are free and open source (MIT). There are no paid tiers.
 
-> **Status: phase 0 (foundations).** Nothing is published yet. The design is in [docs/architecture.md](docs/architecture.md), and feedback is welcome in issues.
+> **Status: pre-release (0.x).** Five packages are on npm; four more were built in phase 2 and aren't published yet. The design is in [docs/architecture.md](docs/architecture.md), and feedback is welcome in issues.
 
 ## Packages
 
-| Package | What it does |
-|---|---|
-| `@matterandmotion/emdash-payments` | Stripe, Patreon and Ko-fi. Supporter tiers, tips, access checks, patron-only comments, private feeds |
-| `@matterandmotion/emdash-readers` | Reader accounts with magic-link sign-in, account pages, data export and deletion |
-| `@matterandmotion/emdash-series` | Series and chapters for any collection: automatic numbering, navigation, structured data |
-| `@matterandmotion/emdash-releases` | Release schedules, buffer alerts, hiatus mode, early access, members-only entries |
-| `@matterandmotion/emdash-bookmarks` | Bookmarks, continue reading, follows |
-| `@matterandmotion/emdash-notify` | "Email me when there's something new" for each series, sent through Resend |
-| `@matterandmotion/emdash-engagement` | Likes, views, top lists |
-| `@matterandmotion/emdash-feeds` | RSS, Atom and JSON Feed with images, a feed per series, private supporter feeds |
-| `@matterandmotion/emdash-plugin-toolkit` | Helpers for writing EmDash plugins: schema checks, idempotency, crypto, migrations |
+| Package | What it does | Status |
+|---|---|---|
+| [`@matterandmotion/emdash-payments`](packages/payments) | Stripe, Patreon and Ko-fi: supporter tiers, tips and purchases (also for guests), one access check for gated pages, supporter-only comments, private supporter feeds, admin pages | Not published yet |
+| [`@matterandmotion/emdash-readers`](packages/readers) | Reader accounts with magic-link sign-in, display names, account pages, data export and deletion, and a guard that keeps readers out of the admin and media API | Not published yet |
+| [`@matterandmotion/emdash-series`](packages/series) | Series and chapters for any collection: automatic numbering, navigation, structured data | On npm |
+| [`@matterandmotion/emdash-releases`](packages/releases) | Early access and members-only entries, release schedules with slot reservations, hiatus mode, low-buffer alerts | Not published yet |
+| [`@matterandmotion/emdash-bookmarks`](packages/bookmarks) | Bookmarks, continue reading and follows, with a guest mode that merges into the account on sign-in | Not published yet |
+| [`@matterandmotion/emdash-notify`](packages/notify) | "Email me when there's something new" for everything, a collection or a series, through Resend or the site's own email; early-access emails for supporters | On npm |
+| [`@matterandmotion/emdash-engagement`](packages/engagement) | Likes, views, top lists | On npm |
+| [`@matterandmotion/emdash-feeds`](packages/feeds) | RSS, Atom and JSON Feed with images, for site-wide, per-series and private supporter feeds | On npm |
+| [`@matterandmotion/emdash-plugin-toolkit`](packages/plugin-toolkit) | Helpers for writing EmDash plugins: schema checks, idempotency, typed storage and rate limits, crypto, migrations | On npm |
 
 ## Where it runs
 

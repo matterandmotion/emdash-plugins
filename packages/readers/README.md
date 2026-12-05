@@ -2,7 +2,7 @@
 
 Reader accounts for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers sign in with a link sent to their email address; the first link creates their account. Accounts are ordinary EmDash users with the **Subscriber** role, so comments, `Astro.locals.user` and private plugin routes work for them as they do for anyone. Readers choose a public display name to comment under, and can download their data and delete their account from the account page. A guard keeps readers out of the admin, the media library API and MCP.
 
-> **Status: pre-release (0.x), not on npm yet.** Options, settings and routes may change between minor versions.
+> **Status: pre-release (0.x).** Options, settings and routes may change between minor versions.
 
 ```
 pnpm add @matterandmotion/emdash-readers

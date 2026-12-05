@@ -176,7 +176,9 @@ Hub-only routes need `plugins:manage`, which readers never have; site code calls
 - Capabilities: `content:read`, `content:revisions:read`, `content:write` (to set `early_access_at`), `schema:read` and `email:send` (alerts).
 - Members-only drafts that existed before the plugin was installed are picked up the next time they are saved.
 
-## Upgrading from an earlier pre-release
+## Upgrading from a build before 0.1.0
+
+Only for sites that ran a preview build or a packed tarball from before the first npm release.
 
 - **Run `rebuild` once.** Early-access windows stored before `openAt` existed get it the next time their entry is saved, or from `rebuild` (repeat with `next` until it is null). Until then `gated/opened` doesn't list them, so supporter emails skip them. An entry whose early access has already started gets the time its window was last stored; one still waiting gets its `earlyAccessAt`.
 - **`getEarlyEntry()` results.** `not-found` and `not-yet` are gone, and `locked` carries nothing: render one page for `locked` whatever the reason, with one status (a page that answered 404 for `not-found` should render its locked page instead). The entry's series, tier and dates are only in an `open` result. `GatedSummary` and `GatedEntry` gained `openAt`.

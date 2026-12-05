@@ -1,6 +1,6 @@
 # Architecture plan
 
-**Status:** draft v0.2 · **Date:** 2026-12-01 · **Targets:** EmDash ≥ 1.6.0
+**Status:** v0.3, phase 2 built · **Date:** 2026-12-05 · **Targets:** EmDash ≥ 1.6.0 (`emdash-readers`: ≥ 1.7.0)
 
 `emdash-plugins` is a set of general-purpose plugins and libraries for [EmDash CMS](https://github.com/emdash-cms/emdash). They cover:
 - series and releases, including early access;
@@ -37,7 +37,7 @@ Decision IDs (D…) and platform-fact IDs (P…) are shared with the `emdash-web
 
 ## 2. Platform facts that drive this design
 
-Facts P1–P18 were found on EmDash 1.6.0. For 1.7.0 (4 December 2026) the source behind each was compared with 1.6.0 and the packages' tests and smoke checks were run again; the rows say what changed. P19–P25 are new in 1.7.0 or were found during that upgrade. The kit's `docs/emdash-upgrades.md` lists what changed in each release.
+Facts P1–P18 were found on EmDash 1.6.0. For 1.7.0 (4 December 2026) the source behind each was compared with 1.6.0 and the packages' tests and smoke checks were run again; the rows say what changed. P19–P25 are new in 1.7.0 or were found during that upgrade. The kit's `docs/emdash-upgrades.md` lists what changed in each release. P26 and on were found on 1.7.0 while building phase 2; only those that shape a plugin's design are listed, so their numbers skip.
 
 | # | Fact (EmDash 1.7.0) | Consequence |
 |---|---|---|
@@ -66,6 +66,21 @@ Facts P1–P18 were found on EmDash 1.6.0. For 1.7.0 (4 December 2026) the sourc
 | P23 | Since 1.7.0 a state-changing plugin route on Cloudflare can answer `503 STORAGE_INDEXES_NOT_READY` while the plugin's storage indexes are being created, instead of hanging. The storage API itself (`compareAndSet`, `updateIf`, indexed `where`/`orderBy`) is unchanged. | Callers treat a 503 from a plugin route as "try again". Webhook providers retry on their own. |
 | P24 | Since 1.7.0 the console email provider, the dev bypass and `/_emdash/api/dev/*` exist only under `astro dev`. A built site never gets them, whatever `NODE_ENV` it was built with, so without an email provider `ctx.email` is undefined and core's email routes answer `503 EMAIL_NOT_CONFIGURED`. | End-to-end tests that read emails run against `astro dev`; smoke tests of built sites expect no email. |
 | P25 | Since 1.7.0 Block Kit `form` blocks can't contain `repeater` fields: for sandboxed plugins' admin pages and widgets, and every plugin's content-editor panels, the whole response fails with `INVALID_BLOCK_RESPONSE`. `number_input` now accepts decimals such as `5.25`. | Plugin admin pages use repeated rows of fields, or tables, instead of repeaters in forms. |
+| P26 | Sandboxed plugins on Cloudflare get 30 subrequests and 50 ms CPU **per invocation** (`DEFAULT_LIMITS` in `@emdash-cms/cloudflare`'s sandbox runner). Every bridge call counts: storage, KV, settings, `ctx.log.*`, `ctx.http.fetch`, `ctx.email`, `ctx.users`, `ctx.cron`; `putMany` is one call, and `ctx.url()` and `ctx.site` are local. The plugin-test host doesn't enforce the limit. A call-counting `Proxy` around `ctx` works sandboxed and in-process. | Every handler meters its own calls, plans for 28 and stops with its place saved (`next`, `incomplete`, a continuation task). Budget tests run each route, hook and cron task at its worst case against a counting context. |
+| P29 | `locals.emdash.handlePluginApiRoute(pluginId, method, path, request, user?)`: the fifth argument becomes `routeCtx.user`, so site code can run a private route in-process as the signed-in reader. Permissions aren't checked in-process. Failures come back as values: a disabled or unknown plugin gives `NOT_FOUND` with no status, a missing route `ROUTE_NOT_FOUND` 404, a thrown error `INTERNAL_ERROR` 500, and a storage-index wait `503 STORAGE_INDEXES_NOT_READY` before the body is read. | `/astro` helpers run reader routes as the reader and hub-only routes as trusted code. Callers treat `NOT_FOUND` as "plugin off" (`emdash-readers` then turns reader sign-in off) and other failures as "unavailable". |
+| P30 | Plugin storage `where` and `orderBy` accept only fields named in a declared index, composite ones included (others throw "Cannot query on non-indexed field"). `query` caps `limit` at 100 and pages with keyset cursors (a bad cursor throws); without `orderBy`, rows come in `(created_at, id)` order, and all `orderBy` fields must sort the same way. Index changes in the manifest are applied when the plugin updates. `{ gt: … }` never matches a null field. | Every query has a declared index behind it, composite where it filters and sorts. Open-ended dates are stored as `9999-12-31T23:59:59.999Z`, not null. |
+| P43 | A storage `query` with `where: { f: { in: [...] } }` isn't chunked: on D1 (about 100 bound parameters) a list of about 98 values fails with `too many SQL variables`. `getMany` and `deleteMany` chunk by 50 themselves. | `in` lists hold 50 values or fewer. |
+| P44 | Plugin routes get `routeCtx.requestMeta` (`{ ip, userAgent, referer, geo }`), the IP resolved as core does it (`CF-Connecting-IP` on Cloudflare, then the trusted proxy headers), sandboxed and in-process. | Public routes that write rate-limit by a keyed hash of the client's network (IPv6 by /64), and fall back to site-wide caps when there's no IP. |
+| P46 | EmDash never resolves `locals.user` on auth-provider routes (they're public API paths); pages an integration injects outside `/_emdash` do get the session user. On pages, only the session cookie signs anyone in: a bearer token sets `locals.user` only on `/_emdash/api/*`. Private plugin routes always answer `private, no-store` and refuse anonymous callers with 401 before the CSRF check; without a `permission` they need `plugins:manage`. | `emdash-readers`' account pages and actions are injected Astro routes, not auth-provider routes. Its guard sees bearer-token readers on the API. |
+| P60 | `plugin:activate` runs once, when a configured plugin's state row is first created; updates never run it again. `ctx.cron.schedule(name, { schedule: <ISO time> })` makes a one-shot task that's deleted after it succeeds and retried after 1, 2, 4, 8 and 16 minutes when it fails; a one-shot can't reschedule itself. Disabling a plugin pauses its cron tasks. | Cron tasks added in a later version are also scheduled lazily, from a route that runs anyway. Long jobs continue through a second, differently named one-shot task. |
+| P62 | Without a site URL (`siteUrl`, `EMDASH_SITE_URL`, or the one setup stores; a production Node site refuses setup without one), `ctx.site.url` is empty in cron tasks and in-process hub calls, and `ctx.url()` returns a bare path. | Plugins that email links refuse without a site URL (notify's `supporters/queue` answers `no-site-url`), and admin pages show placeholders such as `https://<your site>/…`. |
+| P64 | (Testing.) With plugin-test 0.2.14, several runtime test files sharing one vitest worker can lose the pool's WebSocket to workerd (1009 "Message is too large"), and the later files never run. | Packages with many runtime test files run one worker per file (`maxWorkers`). |
+| P75 | `comment:beforeCreate` runs for every comment, staff included, and its event carries no role (`ctx.users.get` needs `users:read`). Returning `false` answers `403 COMMENT_REJECTED`; a thrown error lets the comment through under `errorPolicy: "continue"` and fails it with 500 under `"abort"`. No hook fires when a plugin's settings change. | `emdash-payments`' supporter-only comment rule uses `"abort"` so it never fails open, and caches its settings for 30 s. |
+| P76 | EmDash 1.7.0's `CommentForm` posts a signed-in user's `name` as the author name and shows no name field, and the API requires one (`min(1)`), so an account without a name gets `400 Invalid request data`. | `emdash-readers` asks readers for a display name (on first sign-in and on the account page) and offers a prompt in place of the form. |
+| P78 | A registry update that adds a capability stops with `CAPABILITY_ESCALATION` until an admin confirms ("{plugin} is requesting additional permissions"). Config installs aren't asked. | A release that adds a capability says so in its changelog. |
+| P84 | Astro's route cache serves the anonymous render to signed-in visitors on a hit, and stores nothing rendered with `locals.user` (P8). `routeRules` patterns compile to regular expressions, so a dynamic segment (`/[series]`) also matches static routes such as `/account`. | Components on cacheable pages hold nothing personal and ask the server from the browser. Sites opt pages into the cache one by one (`Astro.cache.set`) rather than by pattern, and reader pages never. |
+| P130 | A `url` settings field only checks `URL.canParse` on save: `http:` and `javascript:` addresses are accepted, and so is an empty value. | Plugins check the scheme in code (`emdash-payments` takes `https://` only). |
+| P150 | EmDash creates no SQL indexes for auth-provider storage: declared indexes only allow the fields in `query` and `count`, which scan the provider's rows. | Auth providers keep their storage small and prune it (`emdash-readers` prunes expired tokens hourly). |
 
 ---
 
@@ -128,26 +143,28 @@ flowchart TB
 
 **Naming.** All packages are published under npm scope `@matterandmotion` as `emdash-<name>`. Repo folders are `packages/<name>`, and plugin IDs are `mm-<name>` ([§12](#12-conventions)).
 
-| Package | Kind | Owns | Phase |
-|---|---|---|---|
-| `emdash-plugin-toolkit` | library | — (helpers, migration engine) | 0 |
-| `emdash-series` | standard plugin + `/astro` + content profile | per-series number counters | 1 |
-| `emdash-feeds` | library | — | 1 |
-| `emdash-notify` | standard plugin + `/astro` | subscribers, send queue, send log | 1 |
-| `emdash-engagement` | standard plugin + `/astro` | like/view counters, top lists | 1 |
-| `emdash-readers` | native: auth provider + Astro integration + middleware | — (readers are core users) | 2 |
-| `emdash-bookmarks` | standard plugin + `/astro` | bookmarks, reading progress, follows | 2 |
-| `emdash-releases` | standard plugin + `/astro` + content profile | cadence rules, slot reservations, hiatus state | 2 |
-| `emdash-payments` | standard plugin + `/astro` | customers, orders, subscriptions, grants, tiers, feed tokens, webhook log | 2 |
-| `emdash-syndicate` | standard plugin | post log | 3 |
-| `emdash-transcripts` | standard plugin | transcript submissions, moderation queue | 3 |
-| `emdash-protected-media` | native package | private bucket, signed URLs | 3 (if needed) |
-| `emdash-storefront` | standard plugin | product catalog, delivery | 3+ |
-| `emdash-activitypub` | native package + Astro integration | followers, outbox | 4 |
+| Package | Kind | Owns | Phase | Status (5 December 2026) |
+|---|---|---|---|---|
+| `emdash-plugin-toolkit` | library | — (helpers, migration engine) | 0 | on npm, 0.1.0 |
+| `emdash-series` | standard plugin + `/astro` + content profile | per-series number counters | 1 | on npm, 0.1.1 |
+| `emdash-feeds` | library | — | 1 | on npm, 0.1.0 |
+| `emdash-notify` | standard plugin + `/astro` | subscribers, send queue, send log, supporter deliveries | 1 | on npm, 0.2.0; 0.3.0 is next |
+| `emdash-engagement` | standard plugin + `/astro` | like/view counters, top lists | 1 | on npm, 0.1.1 |
+| `emdash-readers` | native: auth provider + Astro integration + middleware | sign-in tokens and rate limits (readers are core users) | 2 | built, not published yet |
+| `emdash-bookmarks` | standard plugin + `/astro` | bookmarks, reading progress, follows | 2 | built, not published yet |
+| `emdash-releases` | standard plugin + `/astro` + content profile | early-access windows, slot holds | 2 | built, not published yet |
+| `emdash-payments` | standard plugin + `/astro` + components | customers, grants, orders, tiers, products, linked emails, feed tokens, webhook log | 2 | built, not published yet |
+| `emdash-syndicate` | standard plugin | post log | 3 | planned |
+| `emdash-transcripts` | standard plugin | transcript submissions, moderation queue | 3 | planned |
+| `emdash-protected-media` | native package | private bucket, signed URLs | 3 (if needed) | planned |
+| `emdash-storefront` | standard plugin | product catalog, delivery | 3+ | planned |
+| `emdash-activitypub` | native package + Astro integration | followers, outbox | 4 | planned |
 
 The phases line up with the product roadmap of the first consumer ([§13](#13-roadmap)).
 
 ### 5.1 `emdash-plugin-toolkit` (library)
+
+**Status:** on npm (0.1.0, 2 December 2026); unchanged in phase 2. Standard plugins bundle it (a devDependency, P16); `emdash-readers` depends on it at run time. The [package README](../packages/plugin-toolkit/README.md) documents what's built. The Block Kit setup-check page and the test helpers below aren't built yet.
 
 A small, tree-shakeable library that's bundled into every plugin. It is also published for anyone writing EmDash plugins. It provides:
 
@@ -161,7 +178,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.2 `emdash-series` (standard plugin)
 
-**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template. The [package README](../packages/series/README.md) documents its settings, routes and limits.
+**Status:** on npm (0.1.0 on 2 December 2026, now 0.1.1), used by the demo site and the webcomic template. The [package README](../packages/series/README.md) documents its settings, routes and limits.
 
 **Purpose.** Gives any collection a serial structure. An installment collection holds numbered entries of a series; chapters are just another installment collection. It has no knowledge of early access.
 
@@ -189,127 +206,136 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.3 `emdash-releases` (standard plugin)
 
+**Status:** built in phase 2, not on npm yet (version 0.0.0, private; the first release will be 0.1.0). Used by the demo site (`/early`, `/early/[slug]`, the release status on `/episodes`) and the webcomic template. The [package README](../packages/releases/README.md) documents its settings, routes and limits.
+
 **Purpose.** Decides when installments come out and who sees them first: release schedules, early access and members-only content.
 
-**Status (phase 2, built):** the early-access window, members-only drafts, the hub-only `gated/entry` and `gated/list` routes, release schedules with `slots/reserve` and `slots/release`, hiatus mode, the public `status` route, hourly buffer alerts, the `/astro` helpers (`getEarlyEntry`, `listEarlyAccess`, `getReleaseStatus`, `noStore`) and the profile. Checked end to end on the demo site's dev server: a scheduled episode and a members-only draft stayed out of listings, feeds, search and the REST API, opened only for a signed-in reader, and the early link redirected after release. The demo's production smoke test shows a series schedule and a hiatus through the status route. What changed from the design below:
-- **A `windows` index in plugin storage.** For unpublished entries the content table keeps the create-time values, so a field filter on `early_access_at` can't find what is open. The hooks keep one document per entry instead, and `gated/entry` re-checks the live row before serving anything.
-- **Closed records stay.** Publishing or trashing keeps a dormant record, so an old early-access link redirects to the public page, and a reschedule can tell the `early_access_at` the plugin wrote from one an editor typed (only the plugin's own value is recomputed).
-- **Members-only is per entry.** Only an entry's own `members_only` gates a draft. A series-wide flag would expose every unfinished draft in the series, so the series has no `members_only` field.
-- **Series settings come from a KV cache** (`ctx.content.get()` looks entries up by ID only), refreshed when a series is published.
-- **The site calls the hub routes** through `locals.emdash.handlePluginApiRoute`, or `withEmDashRuntime()` on anonymous requests, whose `locals.emdash` lacks it. `getEarlyEntry()` calls the site's `canRead(tier)` and returns content only when it says yes.
-- **Safe by default (fixes F1, F5).** Only an `open` result of `getEarlyEntry()` says anything about the entry (title, slug, content, series, tier, dates); the types make reading them in any other state an error. Since F5, an entry not open yet, one `canRead` refuses and a slug that doesn't exist all give one empty `locked` answer, and the site renders one page for it with one status, so a guessed slug (made from a title) can't confirm an unpublished entry (review R-22). `listEarlyAccess()` takes the same `canRead` and names only the entries it allows, newest first; the rest come back `locked`, for a count. The hub routes still answer with titles (supporter feeds and emails need them), except `gated/entry` before an entry opens.
-- **`gated/opened` and `openAt`** (supporter emails, [§7.1](#71-early-access-and-supporter-only-content)): early windows record when they opened, and the hub-only route lists those that opened in a time range, without content.
-- **A `rebuild` route** stores windows for entries scheduled before the plugin was installed, and recomputes the plugin's own dates after a series' `early_access_days` changes, as many per call as its bridge calls allow (about six). Each window is stored before the entry's `early_access_at` is written, and remembers the value being replaced (`replaced`), so a call cut short at any step is safe to repeat (review R-8).
-- **Schedules and hiatus live on the series entry** (`release_schedule` such as "Mon, Thu 09:00 America/New_York", `on_hiatus`, `hiatus_until`, `hiatus_note`), so editors change them in the admin. Time zones go through `Intl`, including daylight-saving gaps and repeats.
-- **Slot holds expire** (30 minutes by default) and live in a `slots` storage collection keyed `<collection>:<series>:<time>`: `compareAndSet` creates one, `updateIf` takes over an expired one. A hiatus with an end date moves reservations past it; an open-ended one refuses them.
-- **Buffer alerts** go to an `alertEmail` setting through `ctx.email`, at most once a day per series, from an hourly cron task: one email per run lists every series due, and one KV document records who was alerted; with more series than one run can count, runs take them in turn (review R-9).
-- **The `status` route** gives times only (schedule, hiatus, next release), never what is scheduled; it caches answers for a minute and doesn't remember unknown series. A series that isn't published answers `found: false`, and the site-wide next release counts only published series' entries (review R-21).
-- **Bridge-call budgets (fix F5).** Every handler wraps `ctx` in a meter that counts its bridge calls (P4), and loops stop with two calls to spare: `rebuild` returns `next`, `slots/reserve` returns fewer slots with `complete: false` (and the token for every hold written, even after an error), `status` says `incomplete`. Budget tests run every route, hook and cron task at its worst case against a counting context (review R-23).
-- **Scheduled entries are read by series, soonest first (fix F5).** `slots/reserve`, `status` and the buffer counts filter on the indexed series field (`fieldFilters`) and order by `scheduledAt`, so a long queue elsewhere can't hide a series' entries; without the index they read every series soonest first and only trust what they read (review R-11). `gated/list` filters by collection and series in the query and orders by `openAt`, which members-only windows now record too (reviews R-20, R-24).
+**Early access and members-only entries**
+- **Unpublished until public.** An early-access entry stays *scheduled* for its public release, and a members-only entry stays a *draft* with its own `members_only` ticked. Neither reaches listings, feeds, search, the REST API or structured data ([§7.1](#71-early-access-and-supporter-only-content)). Only an entry's own flag gates a draft: a series-wide flag would expose every unfinished draft in the series, so the series has none.
+- **The window.** In `content:afterSchedule` the plugin sets `early_access_at = scheduledAt − early_access_days`, taking the days from the entry's series. It writes with the flat form `ctx.content.update(collection, id, { early_access_at })` (`{ data: {...} }` throws), which lands in the draft revision that core publishes on schedule (V11). A date an editor typed is kept; a reschedule recomputes only the plugin's own value. Series settings come from a KV cache refreshed when a series is published and on a miss, because `ctx.content.get()` looks entries up by ID only.
+- **A `windows` index in plugin storage**, one document per entry, kept current by the content hooks (`afterSchedule`, `afterSave`, `afterUnschedule`, `afterPublish`, `afterUnpublish`, `afterRestore`, `afterDelete`). It's needed because, for unpublished entries, the content table keeps the values the entry was created with, so a field filter on `early_access_at` can't find what is open. Publishing or trashing keeps a dormant record, so an old early-access link redirects to the public page. Each window records `openAt`: its `earlyAccessAt`, or the time it was stored if that was later, and an entry that stays open keeps its first `openAt`.
+- **`rebuild`** (admin) stores windows for entries scheduled before the plugin was installed, and recomputes the plugin's dates after a series' `early_access_days` changes, about six entries a call. A window is stored before the entry's `early_access_at` is written and remembers the value it replaces, so a call cut short at any step is safe to repeat.
 
-- **Cadence.** Rules per series, such as "Mon & Thu 09:00 America/New_York". The private route `slots/reserve?n=` **reserves** the next free slots, using `compareAndSet` on slot keys so concurrent reservations can't collide.
-- **Buffer alerts.** It counts the scheduled entries still waiting. Below a threshold it sends an admin alert (one `ctx.email`) and shows a dashboard warning.
-- **Hiatus mode.** Pauses slot reservations. A public `status` route feeds the template's banner and countdown.
-- **Early-access window.** In `content:afterSchedule`, it sets `early_access_at = scheduledAt − early_access_days`, taking the days from the entry's series entry. It only does this when the field is empty, checking the **draft revision**, not `get()`. The write uses the flat input form `ctx.content.update(collection, id, { early_access_at })`; `{ data: {...} }` throws. The write lands in the draft revision, and core publishes that revision on schedule (V11).
-- **Trusted read path.** Hub-only routes with `permission: "plugins:manage"`, which readers can't call directly:
-  - `gated/entry`: returns a scheduled or members-only entry with its latest data, but only once `early_access_at <= now`. For unpublished entries `ctx.content.get()` returns the **create-time** data, so the route returns `draftRevisionId ? (await getRevision(draftRevisionId)).data : item.data` (`content:revisions:read`, V6);
-  - `gated/list`: lists what is currently in early access.
+**Trusted read path.** Hub-only routes (`permission: "plugins:manage"`) that readers can't call. Site code calls them in-process through `locals.emdash.handlePluginApiRoute`, or `withEmDashRuntime()` on anonymous requests, whose `locals.emdash` lacks it (P29):
+- **`gated/entry`** re-checks the live row and, once the window is open, returns the entry with its latest data: `draftRevisionId ? (await getRevision(draftRevisionId)).data : item.data` (`content:revisions:read`, V6), because `get()` returns the create-time data of unpublished entries. Before the window opens it answers `not-yet` with no title or slug.
+- **`gated/list`** lists what is open now, filtered by collection and series and ordered by `openAt`, newest first, without content.
+- **`gated/opened`** lists early-access windows that opened in a time range, for supporter emails ([§7.1](#71-early-access-and-supporter-only-content)).
 
-  The site calls these only after `payments` has said yes ([§7.1](#71-early-access-and-supporter-only-content)).
-- **Scheduling.** It only schedules through `ctx.content.schedule()` and never changes status through `update()`.
+The hub routes answer with titles, which supporter feeds and emails need. The `/astro` helpers are **safe by default**:
+- **`getEarlyEntry()`** calls the site's `canRead(tier)` and returns content only in an `open` result; the types make reading a title in any other state an error. An entry that isn't open yet, one `canRead` refuses and a slug that doesn't exist all give the same empty `locked` answer, so the site renders one page with one status and a guessed slug (slugs are usually made from titles) can't confirm that an unpublished entry exists.
+- **`listEarlyAccess()`** takes the same `canRead` and names only the entries it allows; the rest come back `locked`, for a count.
+
+**Schedules, slots and hiatus.** These live on the series entry, so editors change them in the admin.
+- **`release_schedule`**, such as "Mon, Thu 09:00 America/New_York". Time zones go through `Intl`, including daylight-saving gaps (moved forward) and repeats (the first one); a schedule without a zone uses the `timeZone` setting.
+- **`slots/reserve`** (admin) holds up to 12 free release times, for 30 minutes by default, in a `slots` collection keyed `<collection>:<series>:<time>`. `compareAndSet` creates a hold and `updateIf` takes over an expired one, so concurrent reservations can't collide. Scheduling an entry at a held time ends that hold, and `slots/release` lets go of the rest.
+- **Hiatus** (`on_hiatus`, `hiatus_until`, `hiatus_note`). With an end date, reservations start after it; an open-ended hiatus refuses them.
+- **Buffer alerts.** An hourly cron task (`buffer-check`) counts each scheduled series' queue. Series below `bufferThreshold` that aren't on hiatus are listed in one email to `alertEmail` (`ctx.email`), at most once a day per series; one KV document records who was alerted. With more series than one run can count, runs take them in turn. The admin `overview` shows the same report.
+- **The public `status` route** gives times only (schedule, hiatus, next release), never what is scheduled. It caches answers for a minute and doesn't remember unknown series. A series that isn't published answers `found: false`, and the site-wide next release counts only published series' entries.
+- **Scheduled entries are read by series, soonest first.** `slots/reserve`, `status` and the buffer counts filter on the indexed series field (`fieldFilters`) and order by `scheduledAt`, so a long queue elsewhere can't hide a series' entries. Without the index they read every series soonest first and trust only what they read.
+
+**Bridge-call budgets.** Every handler wraps `ctx` in a meter that counts its bridge calls (P26), and loops stop with two calls to spare: `rebuild` returns `next`, `slots/reserve` returns fewer slots with `complete: false` (and the token of every hold it wrote, even after an error), and `status` says `incomplete`. Budget tests run every route, hook and cron task at its worst case against a counting context.
+
+**The plugin never changes an entry's status.** It only writes `early_access_at`; scheduling and publishing stay with editors and core.
 
 ### 5.4 `emdash-payments` (standard plugin)
 
-**Purpose.** Brings money in and decides access, for any site. The full design is in [§9](#9-payments-design).
+**Status:** built in phase 2, not on npm yet (version 0.0.0, private; the first release will be 0.1.0). Tested against sample Stripe, Patreon and Ko-fi payloads and fake provider APIs in the EmDash test runtime (sandboxed), in the demo site's smoke test and leak suite, and in a browser on the demo site. No real Stripe, Patreon or Ko-fi account has been connected yet. The demo site uses it for `/support`, `/account/membership`, `/account/emails/confirm`, `/feed/supporters.xml` and supporter-only comments. The [package README](../packages/payments/README.md) documents its settings, routes, components and limits, and [§9](#9-payments-design) the design.
 
-**Status (phase 2, core built; not released):** the ledger, Stripe webhooks, the access decision, `checkout/create`, `portal`, `access/me`, the hub-only `access/check` and `account/purge`, tier routes, the webhook log and overview, an hourly sweep, and the `/astro` helpers (`getAccess`, `tierCheck` for `emdash-releases`, `getTiers`, `noStore`). Tested against sample Stripe events and a fake Stripe API in the EmDash test runtime; no Stripe account is connected yet. The demo site's `/support` page lists tiers through the hub route. **Patreon and linked emails (phase 2, built; not released):** `webhooks/patreon`, the nightly reconcile, Patreon tiers in `tiers/save`, the `patreon/campaigns` and `patreon/sync` admin routes, the `emails/*` routes, and the hub-only `account/export`; tested against sample Patreon payloads and a fake Patreon API, with no Patreon account connected yet. **One-off payments, refunds, Ko-fi and supporters (phase 2, built; not released):** `orders` and `products`, `checkout/tip`, `checkout/product`, the public `checkout/guest` (rate limited per network and site-wide, optional Turnstile), refunds and disputes with sticky revocations (`grants/list`, `grants/revoke`, `grants/clear-revocation`), `webhooks/kofi` (donations, memberships, shop orders), the public `supporters/wall`, the hub-only `supporters/list` and `checkout/options`, `emails/preferences`, product checks in `access/check`, and orders in `account/export` and `account/purge`; tested against sample Stripe and Ko-fi payloads and fakes, with no account connected. **Admin pages and manual grants (phase 2, built; not released):** Block Kit pages (overview and setup, tiers, products, supporters with a reader view, orders, linked emails, the webhook log) and a dashboard widget (memberships per tier and known recurring revenue), served by the `admin` route; access granted by hand (`grants/manual`, and on the Supporters page); Stripe prices read when a tier is saved; tested in the sandboxed test host (which validates every Block Kit response) and in a browser on the demo site. **Comment rule, feed tokens and components (phase 2, built; not released):** the optional `comment:beforeCreate` rule (supporter-only comments on listed collections, `users:read`), private feed tokens (`feeds/token`, `feeds/revoke`, the hub-only `feeds/verify`, purge and export), tip messages, the `/astro` feed helpers (`verifyFeedToken`, `feedTokenFrom`, `privateFeedHeaders`) and account helpers (`getMyAccess`, `getLinkedEmails`), and seven `.astro` components (`SupportButton`, `TipJar`, `Locked`, `Memberships`, `LinkedEmails`, `PrivateFeed`, `EmailConfirm`); used on the demo site (`/support`, `/account/membership`, `/account/emails/confirm`, `/feed/supporters.xml`, supporter-only comments on episodes), checked in the sandboxed test host, the smoke test, the leak suite and a browser. What changed from the design in [§9](#9-payments-design) is listed under [§9.2](#92-ledger-plugin-storage).
+**Purpose.** Brings money in and decides access, for any site.
 
 **Providers.** v1 supports Stripe, Patreon and Ko-fi. Polar, Paddle, Memberful and Buy Me a Coffee come later. Lemon Squeezy is skipped because it shuts down on 2027-03-31.
 
-**Routes:**
+**What it does**
+- **Stripe:** subscriptions through Checkout (`checkout/create`), tips (`checkout/tip`) and purchases (`checkout/product`), also for guests (`checkout/guest`); the customer portal; refunds and disputes that revoke access.
+- **Patreon:** memberships from webhooks and a nightly reconcile. **Ko-fi:** donations, memberships, shop orders and commissions from webhooks.
+- **Access:** one decision for every page (`access/check`, `getAccess()`, `tierCheck()` for `emdash-releases`), by user ID, then by proven and linked emails ([§8](#8-identity-and-access-model)). Tiers map provider prices and tiers to a rank; products map one-off items to a slug.
+- **Readers' own data:** linked emails confirmed by email, supporter-email preferences, a private feed token, and the hub-only `account/export` and `account/purge` for `emdash-readers`.
+- **Supporters:** the hub-only `supporters/list` for supporter emails, a public `supporters/wall` of Ko-fi donations marked public, and an optional supporter-only comment rule.
+- **Admin:** Block Kit pages, a dashboard widget and access granted by hand.
 
-| Route | Access | Notes |
-|---|---|---|
-| `webhooks/stripe`, `webhooks/patreon`, `webhooks/kofi` | public | raw-body routes |
-| `checkout/create` | private (`content:read`) | binds the checkout to the signed-in reader via `client_reference_id` |
-| `checkout/guest` | public | for guests; they're matched later by email |
-| `access/me`, `portal` | private | use `ctx.user` only |
-| `access/check`, `account/purge`, `feeds/verify` | hub-only (`plugins:manage`) | called by the site |
-| `admin` | private (`plugins:manage`) | the Block Kit admin pages and dashboard widget |
+**Routes** (all under `/_emdash/api/plugins/mm-payments/`; the README lists their inputs and answers):
 
-**Other pieces:**
-- **Hook.** An optional `comment:beforeCreate` rule limits commenting on chosen collections to tier holders. It needs `users:read`.
-- **Cron.** Sweeps expired grants and reconciles Patreon in chunks.
-- **Admin.** Block Kit pages for Providers, Tiers, Supporters, Grants, Linked emails and the Webhook log, plus a dashboard widget for supporters and recurring revenue. (As built: Payments overview, Tiers, Products, Supporters with grants and a reader view, Orders, Linked emails and Webhook log; see §9.2.)
-- **`/astro` helpers.** `getAccess(Astro, { tier })`, plus `<SupportButton>`, `<TipJar>` and `<Locked>`.
+| Access | Routes |
+|---|---|
+| Public | `webhooks/stripe`, `webhooks/patreon`, `webhooks/kofi` (raw body, signed or token-checked), `checkout/guest` (rate limited, optional Turnstile), `supporters/wall` (cached for 5 minutes) |
+| Private (`content:read`), the signed-in reader only | `checkout/create`, `checkout/tip`, `checkout/product` (bound to the reader through `client_reference_id`), `portal`, `access/me`, `emails/link`, `emails/confirm`, `emails/unlink`, `emails/list`, `emails/preferences`, `feeds/token`, `feeds/revoke` |
+| Hub-only (`plugins:manage`), called by site code in-process | `access/check`, `feeds/verify`, `supporters/list`, `checkout/options`, `comments/rule`, `account/export`, `account/purge` |
+| Administrators (`plugins:manage`) | `tiers/list`, `tiers/save`, `tiers/delete`, `products/list`, `products/save`, `products/delete`, `grants/list`, `grants/revoke`, `grants/manual`, `grants/clear-revocation`, `events`, `patreon/campaigns`, `patreon/sync`, `overview`, `admin` (the Block Kit pages and widget) |
+
+**Other pieces**
+- **Hook.** An optional `comment:beforeCreate` rule limits commenting on chosen collections to supporters (P75). It needs the `users:read` capability.
+- **Cron.** `sweep` (hourly at :20: expired grants, rate limits and tombstones), `patreon-reconcile` (nightly at 03:15, continued by `patreon-reconcile-next`) and `stats` (hourly at :40, continued by `stats-next`).
+- **Admin.** Block Kit pages: Payments overview and setup, Tiers, Products, Supporters (with grants and a reader view), Orders, Linked emails and the Webhook log, in a `Payments` sidebar group, plus a "Supporters" dashboard widget (memberships per tier and known recurring revenue).
+- **`/astro`.** `getAccess()`, `tierCheck()`, `getTiers()`, `getCheckoutOptions()`, `getCommentRule()`, `getSupporterWall()`, `getMyAccess()`, `getLinkedEmails()`, the feed helpers `verifyFeedToken()`, `feedTokenFrom()` and `privateFeedHeaders()`, and `noStore()`. `./astro/ui` exports the components' DOM-free logic (`callRoute`, `startCheckout`, `signInUrl`, …) for sites' own components.
+- **Components** (`components/*.astro`, TypeScript source, styled by `--mm-payments-*` custom properties): `SupportButton`, `BuyButton`, `TipJar`, `SupportLinks` and `Locked` hold nothing personal (the click asks the server), so they're safe on cached pages; `Memberships`, `LinkedEmails`, `PrivateFeed` and `EmailConfirm` render the reader's own data and belong on uncached pages.
 
 ### 5.5 `emdash-readers` (native: auth provider + Astro integration + middleware)
 
-**Purpose.** Public reader accounts that are real EmDash users with the **Subscriber** role.
+**Status:** built in phase 2, not on npm yet (version 0.0.0, private; the first release will be 0.1.0). It needs EmDash 1.7.0 or later. The demo site uses all of it. Checked on the demo's dev server by `e2e/readers-e2e.mjs` (108 checks) and `e2e/account-e2e.mjs` (58 checks), by the leak suite, and on the built site by the smoke test. The [package README](../packages/readers/README.md) documents setup, settings, options, pages, routes and limits.
 
-**As built (phase 2, core; not released):** magic-link sign-in with the three sign-up policies, rate limits and optional Turnstile, the `/sign-in`, `/sign-in/check-email`, `/account` and `/sign-out` pages, display names, and `readerGuard()`. The demo site uses all of it. Checked on the demo's dev server by `e2e/readers-e2e.mjs` (108 checks) and `e2e/leak-suite.mjs` (0 leaks in 187 probes each for an anonymous visitor, a Subscriber session and a Subscriber bearer token), and on the built site by the smoke test. Account export and deletion (`purgeTargets`) are built too, checked by `e2e/account-e2e.mjs` (58 checks) and the smoke test. What changed from the design below:
-- **Three parts to register.** `readers()` returns a native settings plugin (`mm-readers`), the auth provider and the Astro integration. The plugin holds the admin settings (policy, allowed domains, invited addresses, Turnstile keys, the hourly email cap); the sign-in routes read them in-process through two hub-only routes, and the Turnstile secret never leaves the plugin.
-- **The settings fail closed** (fix chunk F7, review S-2). The sign-in routes never fall back to the `readers()` options, which would drop the invite list, the allowed domains and Turnstile. When `handlePluginApiRoute` answers `NOT_FOUND` (the plugin is disabled, or was never registered; P123), reader sign-in is **off**: `/sign-in` says so and send and verify answer `403 SIGN_IN_OFF`. Any other failure refuses that request with `503 SIGN_IN_UNAVAILABLE`. Verify checks before using the link up, so the link works again later. Account pages, export, deletion, sign-out and the guard don't read the settings and keep working for signed-in readers.
-- **Invite-only** means existing accounts plus an invite list in the settings, because EmDash's own invites end in passkey registration.
-- **Staff accounts get no reader link.** Contributors and above sign in through the admin. Verify checks the role again after loading the account (F7, S-5), so a link doesn't sign in to an account promoted since, nor to a staff account created since for a new-account link's address.
-- **The link opens a confirm button** (`/sign-in?token=`) instead of signing in on `GET`, so mail scanners can't use tokens up. The send route answers before it looks the address up, with one message for every address (P20). The confirm page names the account (the address the link went to) and, when another reader is signed in in that browser, says the link signs them out there (F7, S-6, against forwarded links); a used, expired or refused link shows why instead. Pages whose URL carries a token send `Referrer-Policy: no-referrer`.
-- **Pages** render in the site's layout when `readers({ layout })` names one, and a site page at the same path replaces the injected one.
-- **The guard leaves media files open** (`/_emdash/api/media/file/*`): they're public by key for everyone, and pages embed them.
-- **Rate limits** are 3 links per address per 15 minutes and 20 per client network per hour (IPv6 by /64), counted under salted hashes in auth-provider storage, plus a site-wide cap on sign-in emails (the `signInEmailsPerHour` setting, default 100; F7, S-8). A `+tag` counts as the plain address for the per-address limit. The client IP comes from Cloudflare's headers or EmDash's trusted proxy headers; without either, there's no per-client limit, as in core, and the site-wide cap is the backstop. The cap is read before the response (the same for every address) and counted only when an email is actually sent.
-- **Tokens** (F7, S-7) carry a keyed hash of their address (`emailHash`, with the site's salt) and the account ID, both declared as indexes; only new-account links keep the address. Deleting an account deletes its tokens by both, before the user row, so no new-account link sent before the account existed can create it again. Expired tokens and windows are pruned after every sign-in, on 5% of sends and by the plugin's hourly `prune` cron task (which reaches the auth-provider storage through `withEmDashRuntime`; the settings route schedules it on sites activated before it existed). EmDash 1.7.0 doesn't create SQL indexes for auth-provider storage, so these queries scan the provider's token rows.
-- **The toolkit is a regular dependency.** The package is compiled with `tsc`, which doesn't bundle (P16 is about plugin-cli builds).
-- **Account export** (`POST /account/export`) is a JSON download: the account record, the reader's comments (read from `_emdash_comments`, no IP hashes) and each purge target's `account/export`, where a missing or failing target is listed, not fatal. Five an hour per account.
-- **Account deletion** is confirmed by an emailed link to `/account/delete?token=` (a deletion token in the sign-in token store under its own `delete:` prefix: hashed, single-use, 15 minutes), with a confirm button that works in any browser. Confirming purges the targets in `purgeTargets` order with `{ userId, email }`, retrying `incomplete` up to 20 times and stopping at the first failure, with no rollback; the failure page offers a retry with a fresh token. The order is the site's choice, with targets whose purge can't be undone outside the site last (F7, S-9): the demo uses bookmarks, notify, payments, since payments cancels Stripe subscriptions. Targets are called in-process with `handlePluginApiRoute`, through `withEmDashRuntime` when the confirming browser isn't signed in.
-- **The user is deleted** with the auth adapter's `deleteUser()` (P22), only after every purge succeeded; the foreign keys delete passkeys, tokens (bearer tokens stop working), OAuth accounts and edit locks, and unlink comments. The confirming browser's session is destroyed; other sessions stop signing in because the user is gone. Staff (Contributor and above) can't delete themselves here.
-- **Display names** (fix chunk F2). EmDash 1.7's `CommentForm` posts a signed-in user's `name` and has no name field, and the API refuses an empty one (P76), so readers created with `name: null` couldn't comment. The confirm page of a link that creates the account asks for an optional name (only that page knows the account is new, after the link was followed); the account page's "Display name" section (`POST /account/name`, same-origin, 10 changes an hour) sets, changes or removes it, through the auth adapter's `updateUser`. Names are trimmed, whitespace collapsed, 1–50 code points, no control, line-break or invisible format characters, nothing email-shaped. Names copying staff aren't blocked (EmDash marks every account's comment alike; admins rename accounts). `needsDisplayName()` plus `DisplayNamePrompt` replace the form for nameless readers; `/browser` wraps EmDash's `GET /_emdash/api/auth/me` for client-side checks. Staff are untouched.
-- **What stays:** comments (unlinked, under the name and address given; the pages say so), Patreon memberships (managed on Patreon; the pages say so when `mm-payments` is a target), and anonymous rate-limit counters. `emdash-notify` 0.3 adds `account/export` and answers `account/purge` in the contract shape; its finished notices no longer keep the last address emailed.
+**Purpose.** Public reader accounts that are real EmDash users with the **Subscriber** role. Comments, `Astro.locals.user` and private plugin routes work for them natively.
 
-- **Sign-in.** An `AuthProviderDescriptor` for magic-link sign-in (verified locally, V4).
-  - The sign-up policy is configurable: open, invite-only or allowed domains.
-  - Includes its own rate limits and optional Turnstile, because core's rate limiter is internal.
-  - A reader who signs in with a magic link has proven they control that email.
-  - **Tokens.** Sign-in tokens live in auth-provider storage (`getAuthProviderStorage`), not core's token tables. Core's own sign-up verification route would otherwise accept them.
-  - **Sessions.** A session starts with `await session.regenerate()`, then `session.set("user", { id })`, as core's own sign-ins do since 1.7.0 (P19). This is an undocumented convention (core's `startUserSession` is internal), so CI pins it against each EmDash release.
-  - **Email.** It needs an EmDash email provider: the SMTP built-in or an `email:deliver` provider plugin. Without one, production sends fail with `EMAIL_NOT_CONFIGURED`.
-- **Pages.** `/sign-in`, `/account` and `/sign-out`, injected through the **Astro integration**. Sites can override them. Auth-provider `routes` are only for `/_emdash/api/auth/<id>/*` endpoints: routes outside `/_emdash` get no `locals` (no user, no runtime).
-- **`readerGuard()`.** A middleware helper that the site calls from `src/middleware.ts`, which runs after EmDash's auth. It blocks readers (any role below Contributor) from `/_emdash/api/media*`, `/_emdash/api/mcp*` and `/_emdash/admin*` (P9, D16).
-- **Account export and deletion.** The site passes **purge targets** in config:
+**Three parts to register.** `readers()` returns:
+- **a native settings plugin** (`mm-readers`) with the admin settings: the sign-up policy, allowed domains, invited addresses, Turnstile keys and the site-wide email cap. The sign-in routes read them in-process through two hub-only routes, and the Turnstile secret never leaves the plugin;
+- **the auth provider** (`AuthProviderDescriptor`, verified locally in V4) with the `send` and `verify` routes under `/_emdash/api/auth/readers/`;
+- **the Astro integration**, which injects the pages. Auth-provider routes never get `locals.user` (P46), so everything that needs the signed-in reader is an injected Astro route.
 
-  ```js
-  readers({ purgeTargets: ["mm-bookmarks", "mm-notify", "mm-payments"] })
-  ```
+The package is compiled with `tsc`, not bundled, so the toolkit is a regular dependency (P16 is about plugin-cli builds). The plugin and provider run in-process only.
 
-  `readers` then calls each target's hub-only `account/purge` route through `withEmDashRuntime` and deletes the user afterwards. Two caveats:
-  - `payments` cancels any active Stripe subscriptions before it purges.
-  - Comments can't be deleted through the plugin API, and the account page says so.
-- **Later.** "Sign in with Patreon" (OAuth), which links a reader's Patreon membership.
+**Sign-in**
+- **Magic links.** The send route answers before it looks the address up, with one message for every address (P20). The email links to `/sign-in?token=`, which shows a confirm button instead of signing in on `GET`, so mail scanners can't use tokens up. The confirm page names the account (the address the link went to) and, when another reader is signed in in that browser, says the link signs them out there, against forwarded links. A used, expired or refused link shows why. Pages whose URL carries a token send `Referrer-Policy: strict-origin`: the token never leaves in a `Referer`, and the browser still sends the page's origin with the confirm button's form post, which EmDash's origin check requires (with `no-referrer`, browsers send `Origin: null` and every confirmation was refused).
+- **Sign-up policies:** open, invite-only (existing accounts plus an invite list in the settings, because EmDash's own invites end in passkey registration) or allowed domains. A reader who follows a link has proven they control the address.
+- **Tokens** live in auth-provider storage (`getAuthProviderStorage`), not core's token tables, which core's own sign-up verification route would accept. They're 256 random bits stored as a hash, single-use, 15 minutes. Each carries a keyed hash of its address (`emailHash`, with the site's salt) and the account ID, both declared as indexes; only new-account links keep the address. Expired tokens and rate-limit windows are pruned after every sign-in, on 5% of sends and by the plugin's hourly `prune` cron task, which reaches auth-provider storage through `withEmDashRuntime` (the settings route schedules it on sites activated before it existed, P60). EmDash creates no SQL indexes for auth-provider storage (P150), so these queries scan the provider's token rows.
+- **Sessions** start with `await session.regenerate()`, then `session.set("user", { id })`, as core's own sign-ins do since 1.7.0 (P19). This is an undocumented convention (core's `startUserSession` is internal), so the tests pin it against each EmDash release.
+- **Staff get no reader link.** Contributors and above sign in through the admin. Verify checks the role again after loading or creating the account, so a link doesn't sign in to an account promoted since, nor to a staff account created since for a new-account link's address.
+- **Rate limits** are 3 links per address per 15 minutes and 20 per client network per hour (IPv6 by /64), counted under salted hashes in auth-provider storage, plus a site-wide cap on sign-in emails (`signInEmailsPerHour`, default 100). A `+tag` counts as the plain address for the per-address limit. The client IP comes from Cloudflare's headers or EmDash's trusted proxy headers; without either there's no per-client limit, as in core, and the site-wide cap is the backstop. Optional Turnstile on the form. Core's rate limiter is internal, so the package has its own.
+- **The settings fail closed.** The sign-in routes never fall back to the `readers()` options, which would drop the invite list, the allowed domains and Turnstile. When `handlePluginApiRoute` answers `NOT_FOUND` (the plugin is disabled or was never registered, P29), reader sign-in is **off**: `/sign-in` says so, and send and verify answer `403 SIGN_IN_OFF`. Any other failure refuses that request with `503 SIGN_IN_UNAVAILABLE`. Verify checks before using the link up, so the link works later. Account pages, export, deletion, sign-out and the guard don't read the settings and keep working for signed-in readers.
+- **Email.** It needs an EmDash email provider: the SMTP built-in or an `email:deliver` provider plugin. Without one, the sign-in page says so and the send route answers `503 EMAIL_NOT_CONFIGURED`. Sites whose admin signs in through an external provider such as Cloudflare Access get `400 NOT_SUPPORTED` on auth-provider routes (P20), so reader sign-in only works on sites with EmDash's own sign-in.
+
+**Pages.** `/sign-in`, `/sign-in/check-email`, `/account`, `/account/name`, `/sign-out`, `/account/export`, `/account/delete` and `/account/deleted`, all `private, no-store`. They render in the site's layout when `readers({ layout })` names one. A site page at the same path replaces the injected one (the integration skips paths the site already has); the package's components (`AccountShell`, `SignInForm`, `DeleteAccount`, …) let a site's own page reuse the pieces.
+
+**Display names.** EmDash's `CommentForm` needs a name (P76), so readers created without one couldn't comment. The confirm page of a link that creates the account asks for an optional name (only that page knows the account is new, after the link was followed); the account page's "Display name" section (`POST /account/name`, same-origin, 10 changes an hour) sets, changes or removes it through the auth adapter's `updateUser`. Names are trimmed with whitespace collapsed, 1–50 code points, with no control, line-break or invisible formatting characters and nothing email-shaped. Names copying staff aren't blocked (EmDash marks every account's comment alike; admins rename accounts). `needsDisplayName()` and `DisplayNamePrompt` replace the form for nameless readers, and `/browser` wraps EmDash's `GET /_emdash/api/auth/me` for client-side checks. Staff are left alone.
+
+**`readerGuard()`.** A middleware helper that the site calls from `src/middleware.ts`, which runs after EmDash's auth. It answers `403` to readers (any role below Contributor), by session or bearer token, on `/_emdash/api/media*`, `/_emdash/api/mcp*` and `/_emdash/admin*` (P9, D16). Media files (`/_emdash/api/media/file/*`) stay open: they're public by key for everyone, and pages embed them.
+
+**Account export and deletion.** The site lists the plugins that hold reader data as **purge targets**, in the order deletion runs:
+
+```js
+readers({ purgeTargets: ["mm-bookmarks", "mm-notify", "mm-payments"] })
+```
+
+Each target implements the hub-only `account/export` and `account/purge` routes in one shared shape (D21).
+- **Export** (`POST /account/export`, five an hour) downloads JSON: the account record, the reader's comments (read from `_emdash_comments`, without IP hashes) and each target's `account/export`. A missing or failing target is listed, not fatal.
+- **Deletion** is confirmed by an emailed link to `/account/delete?token=` (a deletion token in the sign-in token store under its own `delete:` prefix: hashed, single-use, 15 minutes), with a confirm button that works in any browser. Confirming purges the targets in `purgeTargets` order with `{ userId, email }`, retrying `incomplete` up to 20 times and stopping at the first failure, with no rollback; the failure page offers a retry with a fresh token. Targets whose purge can't be undone outside the site go last: payments cancels Stripe subscriptions. Targets are called in-process, through `withEmDashRuntime` when the confirming browser isn't signed in.
+- **The user is deleted** with the auth adapter's `deleteUser()` (P22), only after every purge succeeded, and after the account's other tokens (by account ID and by address hash, so a new-account link sent before the account existed can't create it again). The foreign keys delete passkeys, tokens (bearer tokens stop working), OAuth accounts and edit locks, and unlink comments. The confirming browser's session is destroyed; other sessions stop signing in because the user is gone. Staff can't delete themselves here.
+- **What stays:** comments (unlinked, under the name and address given; the pages say so, since comments can't be deleted through the plugin API), Patreon memberships (managed on Patreon; the pages say so when `mm-payments` is a target), and anonymous rate-limit counters.
+
+**Later.** "Sign in with Patreon" (OAuth), which would link a reader's Patreon membership.
 
 ### 5.6 `emdash-bookmarks` (standard plugin)
 
+**Status:** built in phase 2, not on npm yet (version 0.0.0, private; the first release will be 0.1.0). Used by the demo site (episode pages, `/library`) and the webcomic template. See the [package README](../packages/bookmarks/README.md).
+
 **Purpose.** Per-reader bookmarks, reading progress ("continue reading") and follows, stored in plugin storage and keyed by user ID.
 
-- **Signed-in readers.** Private routes (`permission: "content:read"`) receive `ctx.user`. Components call them with `X-EmDash-Request: 1`.
-- **Guests.** Guest data lives in `localStorage` and is merged into the account on sign-in.
-- **Purge.** Provides an `account/purge` route (hub-only).
-
-**As built (phase 2; not released).** See the [package README](../packages/bookmarks/README.md). What the design above didn't spell out:
-- **Storage.** `bookmarks` (one per reader and entry), `progress` (one per reader and series, or per entry outside a series; the series comes from the entry's own `series` field), `follows` (a series in a collection, or a whole collection) and `readers` (one per reader with their counts). Every query filters on `userId` through a composite index (`[userId, createdAt]`, `[userId, collection, createdAt]`, `[userId, updatedAt]`).
-- **Published only.** Writes check the entry with `ctx.content.get()` and refuse anything not `published` with the same `not-found` as an unknown ID. A series or collection can be followed once it has a published entry (one indexed `ctx.content.list()`). Early-access entries can be bookmarked once they're public.
+- **Storage.** `bookmarks` (one per reader and entry), `progress` (one per reader and series, or per entry outside a series; the series comes from the entry's own `series` field), `follows` (a series in a collection, or a whole collection) and `readers` (one per reader, with their counts). Every query filters on `userId` through a composite index (`[userId, createdAt]`, `[userId, collection, createdAt]`, `[userId, updatedAt]`).
+- **Published entries only.** Writes check the entry with `ctx.content.get()` and refuse anything not `published` with the same `not-found` as an unknown ID. A series or collection can be followed once it has a published entry (one indexed `ctx.content.list()`). Early-access entries can be bookmarked once they're public.
 - **Caps** (500 bookmarks, progress in 100 series and 100 follows by default; settings) are counts in the reader's `readers` document, changed only by guarded `updateIf` deltas. A write stores first (`compareAndSet`) and then counts, deleting again when full, so a half-finished request leaves the count low, never high; reaching a cap recounts the reader's documents and corrects the count.
-- **Reader routes are all `POST`** with `permission: "content:read"`, and use `routeCtx.user` only. A `state` route answers a page's bookmarks, follows and progress in one call.
-- **Guests.** A framework-free browser module (`/browser`, plain JS) asks the server whether the visitor is signed in (a 401 means guest), so entry pages stay cacheable. Guest data is versioned JSON in `localStorage`, capped in the browser, and merged six items per request, to stay inside a sandboxed request's 30 bridge calls. The `merge` route checks every item, keeps the newer progress, respects the caps and is idempotent.
-- **`/astro` helpers** call the reader routes in-process with `locals.emdash.handlePluginApiRoute(…, locals.user)` (the fifth argument becomes `routeCtx.user`) and resolve entries with `getEmDashEntry`, so unpublished entries drop out.
-- **`account/export` and `account/purge`** follow the shared purge-target shape. `email` is ignored, since data is keyed by user ID. A purge that runs out of its call budget answers `{ ok: false, error: "incomplete" }`; calling it again finishes the job.
+- **Reader routes are all `POST`** with `permission: "content:read"`, and use `routeCtx.user` only. Components call them with `X-EmDash-Request: 1`. A `state` route answers a page's bookmarks, follows and progress in one call.
+- **Guests.** A framework-free browser module (`/browser`, plain JS) asks the server whether the visitor is signed in (a 401 means guest), so entry pages stay cacheable. Guest data is versioned JSON in `localStorage`, capped in the browser, and merged into the account after sign-in six items per request, to stay inside a sandboxed request's 30 bridge calls. The `merge` route checks every item, keeps the newer progress, respects the caps and is idempotent.
+- **`/astro` helpers** call the reader routes in-process with `locals.emdash.handlePluginApiRoute(…, locals.user)` (P29) and resolve entries with `getEmDashEntry`, so unpublished entries drop out.
+- **`account/export` and `account/purge`** (hub-only) follow the purge-target shape (D21). `email` is ignored, since data is keyed by user ID. A purge that runs out of its call budget answers `{ ok: false, error: "incomplete" }`; calling it again finishes the job.
 
 ### 5.7 `emdash-notify` (standard plugin)
 
-**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md). **Supporter emails (phase 2, built; in the next minor release):** the hub-only `supporters/queue` and `supporters/task` routes, a `supporters` cron task and scope, `sendSupporterEmails()` in `/astro` and the `supporterEmails()` task plugin; see [§7.1](#71-early-access-and-supporter-only-content).
+**Status:** on npm (0.1.0 on 2 December 2026, 0.2.0 the same day with sending through the site's own email), used by the demo site and the webcomic template (`/subscribe`). See the [package README](../packages/notify/README.md). **0.3.0 is next** (built in phase 2): supporter emails (the hub-only `supporters/queue` and `supporters/task` routes, a `supporters` cron task and scope, `sendSupporterEmails()` in `/astro` and the `supporterEmails()` task plugin; see [§7.1](#71-early-access-and-supporter-only-content)), `account/export` and the purge-target shape for `account/purge` (D21), and the fixes from the phase 2 review.
 
 **Purpose.** "Email me when there's a new entry," for everything, one collection, or one series.
 
 **Routes**
 - **Subscription routes (public, token-based):** `subscribe`, `confirm` (double opt-in), `manage`, and `unsubscribe` (RFC 8058 one-click on POST; GET redirects to the site's manage page so link scanners can't unsubscribe anyone). Site pages call them in-process through the `/astro` helpers (`locals.emdash.handlePublicPluginApiRoute`), so they work as plain HTML forms.
 - **Email-provider webhooks:** Resend's `email.bounced` (permanent) and `email.complained`, verified with Svix signatures.
+- **Hub-only, for site code:** `supporters/queue` (one message to up to 50 supporters, at most once per address and per site user) and `supporters/task` (the supporter-email task's lease and progress).
 - **Admin:** `stats`, `export`, `account/export`, `account/purge`. The account routes find a reader's data by the account email and, for supporter records and waiting supporter emails of their other addresses, by a keyed hash of the user ID stored when site code queued them; purging keeps a keyed hash of each address that had opted out, bounced or complained (`suppressions`), so an address that comes back through payments isn't emailed again.
 
 **Tokens.** A link token is `<subscription id>.<HMAC>` under a key the plugin creates once in KV. Nothing secret is stored per subscription, and unsubscribe links never expire.
@@ -329,7 +355,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.8 `emdash-engagement` (standard plugin)
 
-**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site (episode pages) and the webcomic template (comic pages). See the [package README](../packages/engagement/README.md).
+**Status:** on npm (0.1.0 on 2 December 2026, now 0.1.1), used by the demo site (episode pages) and the webcomic template (comic pages). See the [package README](../packages/engagement/README.md).
 
 **Purpose.** Likes, views and top lists, with a read-through funnel in phase 3.
 
@@ -341,18 +367,18 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 
 ### 5.9 `emdash-feeds` (library)
 
-**Status:** released as 0.1.0 on npm (2 December 2026), used by the demo site (`/episodes/feed.xml`, `/episodes/feed.json`) and the webcomic template (`/feed.xml`, `/<series>/feed.xml`). See the [package README](../packages/feeds/README.md).
+**Status:** on npm (0.1.0, 2 December 2026), used by the demo site (`/episodes/feed.xml`, `/episodes/feed.json`) and the webcomic template (`/feed.xml`, `/<series>/feed.xml`). See the [package README](../packages/feeds/README.md).
 
 **Purpose.** RSS 2.0, Atom and JSON Feed builders for template endpoints. The template queries entries and maps them to feed items; the library renders, escapes and serves them.
 
 - **Feeds.** Site-wide, per series and per chapter: the same builder with a different query.
 - **Images.** Includes image enclosures and `media:content` thumbnails.
 - **Published entries only.** Templates build feeds from `getEmDashCollection`, which returns published entries.
-- **Private supporter feeds** (optional) use a token-bearing URL per reader:
-  1. The site endpoint uses `withEmDashRuntime`, because feed readers are anonymous.
-  2. It calls `payments` `feeds/verify`.
-  3. If access is granted, it fetches early-access entries from `releases` `gated/list`.
-  4. It responds with `Cache-Control: private, no-store`.
+- **Private supporter feeds** (optional) use a token-bearing URL per reader, built by a site endpoint (the demo's `/feed/supporters.xml?token=…`):
+  1. The endpoint is anonymous (feed readers never sign in), so the `/astro` helpers reach the plugins through `withEmDashRuntime`.
+  2. `verifyFeedToken()` calls `payments` `feeds/verify`, which checks the token and the reader's access live.
+  3. `listEarlyAccess()` (over `releases` `gated/list`) lists the open entries, naming only those the token's reader may read.
+  4. It responds with `Cache-Control: private, no-store` (`privateFeedHeaders()`), and the same 404 for every failure.
 
 ### 5.10 Later packages
 
@@ -395,15 +421,30 @@ A seed that uses one is rejected at setup. The toolkit's `findReservedSlugs()` c
 
 ### 6.2 Release profile (`emdash-releases`)
 
-**Series fields:** `early_access_days` (integer), `early_access_tier` (string). (A series-wide `members_only` was dropped; see §5.3.)
+`@matterandmotion/emdash-releases/profile` exports `releaseProfile()` (and `SERIES_FIELDS`, `INSTALLMENT_FIELDS`) in the toolkit's `CollectionDefinition` shape.
+
+**Series fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `early_access_days` | integer (0–366) | Days of early access before release; 0 or empty means none. |
+| `early_access_tier` | string | The tier needed for the series' early access. |
+| `release_schedule` | string | Posting days and time, such as `Mon, Thu 09:00 America/New_York`. Optional. |
+| `on_hiatus` | boolean | Pauses slot reservations and buffer alerts. |
+| `hiatus_until` | datetime | When the hiatus ends. Optional. |
+| `hiatus_note` | string | Shown to readers during the hiatus. Optional. |
+
+A series-wide `members_only` was dropped ([§5.3](#53-emdash-releases-standard-plugin)).
 
 **Installment fields:**
 
 | Field | Type | Notes |
 |---|---|---|
-| `early_access_at` | datetime, **indexed** | When supporters can read a still-unpublished entry. |
+| `early_access_at` | datetime, **indexed** | When supporters can read a still-unpublished entry. Filled in when the entry is scheduled; editable. |
 | `access_tier` | string | Overrides the series tier. For a members-only entry, it's the tier needed permanently. |
 | `members_only` | boolean | The entry never publishes and is always served through the gated path. |
+
+The plugin also reads the installment's series field (setting `seriesField`, default `series`), which `emdash-series`' profile indexes; reading scheduled entries by series needs that index.
 
 ### 6.3 Versioning and migrations
 
@@ -425,37 +466,45 @@ A seed that uses one is rejected at setup. The toolkit's `findReservedSlugs()` c
 - sitemaps, feeds, listings or `nav`;
 - Open Graph and JSON-LD.
 
-Supporters reach these entries only through a site route that is always `no-store`, by convention `/early/...`:
+Supporters reach these entries only through a site route that is always `no-store`, by convention `/early/...`. The page asks `releases` first, and asks `payments` only about an entry that is open:
 
 ```mermaid
 sequenceDiagram
   actor Reader
   participant Page as Site route /early/...
-  participant Pay as emdash-payments (hub)
   participant Rel as emdash-releases (hub)
+  participant Pay as emdash-payments (hub)
 
-  Reader->>Page: GET /early/<series>/<slug>
-  Page->>Page: response is Cache-Control: private, no-store (always)
-  alt no signed-in user
-    Page-->>Reader: "Supporters read this early" + sign-in / support CTA
-  else signed in
-    Page->>Pay: handlePluginApiRoute(access/check, user, tier)
-    alt not entitled
-      Page-->>Reader: locked page + support CTA
+  Reader->>Page: GET /early/<slug>
+  Page->>Page: Cache-Control: private, no-store (always)
+  Page->>Rel: getEarlyEntry → gated/entry { collection, slug }
+  alt released
+    Rel-->>Page: released + public URL
+    Page-->>Reader: 302 to the public page
+  else not open yet, or no such entry
+    Rel-->>Page: not-yet / not-found
+    Page-->>Reader: one "for supporters" page (locked)
+  else open
+    Rel-->>Page: entry + latest draft revision, tier
+    Page->>Pay: canRead(tier) = tierCheck → access/check { userId, email, tier }
+    alt not signed in, or not entitled
+      Page-->>Reader: the same locked page, with sign-in or support links
     else entitled
-      Page->>Rel: handlePluginApiRoute(gated/entry, series, slug)
-      Rel-->>Page: entry + latest draft revision (only if early_access_at <= now)
       Page-->>Reader: full page
     end
   end
 ```
+
+The locked page is the same for every reason, with one status and nothing about the entry (no title, tier, series or dates), so a guessed slug can't confirm that an unpublished entry exists. A signed-out reader costs no `access/check` call: `tierCheck()` answers no straight away.
 
 **Release.** At the scheduled time, core publishes the entry. From then on:
 - it appears at its public URL, and the early route redirects there;
 - `notify` reacts to the publish;
 - public listings show nothing until release.
 
-**Telling supporters (phase 2, built).** When an entry opens to supporters early, the holders of its tier get one email: its title and a link to the early route, nothing of the entry itself. No plugin calls another (P2), so trusted site code joins three hub-only routes in-process, through `sendSupporterEmails()` from `emdash-notify/astro`:
+**Supporters' pages and feeds.** `listEarlyAccess()` (over `gated/list`) gives a supporters' page or private feed the open entries a reader may read, with titles and slugs only for those `canRead` allows. The demo site's `/feed/supporters.xml?token=…` checks the token with `payments`' `feeds/verify` (through `verifyFeedToken()`, whose `canRead` uses the tiers the token's reader holds now), lists the entries with `listEarlyAccess()`, and answers `private, no-store`, with the same 404 for every failure.
+
+**Telling supporters.** When an entry opens to supporters early, the holders of its tier get one email: its title and a link to the early route, nothing of the entry itself. No plugin calls another (P2), so trusted site code joins three hub-only routes in-process, through `sendSupporterEmails()` from `emdash-notify/astro`:
 
 ```mermaid
 sequenceDiagram
@@ -478,9 +527,9 @@ sequenceDiagram
 ```
 
 - **Opened, not just due.** A window's `openAt` is its `earlyAccessAt`, or the time it was stored if that was later (an entry scheduled with its early access already running), so the time-range read misses neither. `gated/opened` reads up to a minute behind now, so a window being written isn't skipped, and re-checks each entry's row.
-- **At most once.** The watermark and the run's progress live in notify under a lease, so runs never overlap and a run cut short continues. Notify keeps one delivery per (entry, address) and per (entry, user), keyed by hashes, so a repeated run or a reader with two payment addresses still gets one email. The first run only records the time. A Resend batch is keyed by its deliveries, marked with that key before the request, and retried alone under it.
-- **Its own scope.** Each supporter address gets a `supporters` subscription record in notify: stopping supporter emails (manage page, `List-Unsubscribe`) is separate from the public announcements; payments' `emails/preferences` opt-out is honoured before the list reaches notify. Addresses never leave the server except to the email provider, and a delivery forgets its address once sent.
-- **Running it.** The `supporterEmails()` plugin (native, from `emdash-notify/supporters`) runs the task on EmDash's own cron on both Node and Cloudflare. On Cloudflare a site can instead extend `EmDashWorker` and run `sendSupporterEmails()` from its own Cron Trigger (P21), which keeps the work out of EmDash's cron run; the demo site does that, and uses the plugin on Node.
+- **At most once.** The watermark and the run's progress live in notify under a lease, so runs never overlap and a run cut short continues. Notify keeps one delivery per (entry, address) and per (entry, user), keyed by hashes, so a repeated run or a reader with two payment addresses still gets one email. The first run only records the time, so turning this on never emails about entries that opened before. A Resend batch is keyed by its deliveries, marked with that key before the request, and retried alone under it.
+- **Its own scope.** Each supporter address gets a `supporters` subscription record in notify: stopping supporter emails (manage page, `List-Unsubscribe`) is separate from the public announcements, and payments' `emails/preferences` opt-out is honoured before the list reaches notify. Addresses never leave the server except to the email provider, and a delivery forgets its address once sent.
+- **Running it.** The `supporterEmails()` plugin (native, from `emdash-notify/supporters`) runs the task on EmDash's own cron, on Node and on Cloudflare. On Cloudflare a site can instead extend `EmDashWorker` and run `sendSupporterEmails()` from its own Cron Trigger (P21), which keeps the work out of EmDash's cron run; the demo site does that, and uses the plugin on Node. Members-only drafts aren't announced (a draft can be marked before it's finished).
 
 ### 7.2 Becoming a supporter with Stripe
 
@@ -493,35 +542,40 @@ sequenceDiagram
 
   Reader->>Comp: choose tier "Supporter"
   Comp->>Pay: POST checkout/create {tier} (private, session)
-  Pay->>Stripe: Checkout Session (client_reference_id = userId, customer_email)
+  Pay->>Stripe: Checkout Session (client_reference_id = userId; the reader's customer, or customer_email)
   Pay-->>Comp: { url }
   Comp->>Stripe: browser redirect to Checkout
-  Stripe->>Pay: webhook (raw bytes) → verify → event "received"
-  Pay->>Stripe: re-fetch subscription (authoritative state)
-  Pay->>Pay: customer (CAS on email hash, userId) → subscription → grant → event "applied"
-  Reader->>Pay: GET access/me (private) → grants by userId, then verified email
+  Stripe->>Pay: webhook (raw bytes) → verify signature → event "received"
+  Pay->>Stripe: re-read the subscription (expand customer)
+  Pay->>Pay: customer stripe:cus_… (userId, email) → grant stripe:sub_… (prices, period) → event "applied"
+  Reader->>Pay: access/me, or the site's getAccess() → grants by userId, then proven and linked emails
 ```
+
+- **Guests** use `checkout/guest` (public, rate limited, optional Turnstile); they're matched to an account later by email.
+- **Tips and purchases** use `checkout/tip` and `checkout/product` (Checkout `mode=payment`); a purchase writes an order and a product grant, a tip an order only.
+- **Managing the subscription** goes through Stripe's customer portal (`portal`), opened only for the customer linked to the reader.
+- **Refunds and disputes** revoke the grant behind the payment ([§9.2](#92-ledger-plugin-storage)).
 
 ### 7.3 Patreon and Ko-fi
 
 **Patreon**
-- **Webhooks.** Handles `members:pledge:*` webhooks, verified with HMAC-MD5 through the toolkit's pure-JS MD5.
-- **Nightly reconcile.** Uses API v2 (`currently_entitled_tiers`).
-  - Each cron one-shot handles about 4–6 pages when sandboxed. Each page costs a secret read, a fetch and some writes, all within the 30-call budget. In-process, each one-shot handles more.
-  - A cursor in storage keeps track of progress.
-- **Matching.** Members are matched by email. Linking by "Sign in with Patreon" comes later.
+- **Webhooks.** Any `members:*` trigger, verified with HMAC-MD5 through the toolkit's pure-JS MD5, re-reads the member from API v2 (`currently_entitled_tiers`), so a late or repeated delivery can't roll anything back.
+- **Nightly reconcile.** A cron task pages through the campaign's members (100 a page, up to five pages a run), keeps its cursor in KV, and continues a minute later through a one-shot task until the pass ends. It creates only grants that give access and closes those of patrons who left or stopped paying. `patreon/sync` (admin) starts a pass at once, for the first import.
+- **Matching.** Members are matched by email: the account email or a linked email the reader confirmed. "Sign in with Patreon" comes later.
+- **Tokens.** The creator access token expires and isn't refreshed automatically yet; until a new one is pasted into the settings, reconciles and re-reads fail.
 
 **Ko-fi**
-- **Webhooks.** Form-encoded, verified by `verification_token`. They cover donations, subscriptions and shop orders.
-- **Subscription grants** expire after the billing month plus a grace period, unless they're renewed.
+- **Webhooks.** Form-encoded, with a `verification_token` compared in constant time. They cover donations, commissions, memberships and shop orders.
+- **Memberships** give access for a month after each payment plus a grace period. Ko-fi has no read API, cancellations or refund events: memberships lapse, and refunds are revoked by hand.
+- **Shop orders** become product grants; **donations** marked public can appear on the supporters wall.
 
 ### 7.4 Reader sign-in and library
 
-1. A reader enters their email on `/sign-in`.
-2. The `emdash-readers` provider sends a magic link. On first use it creates a **Subscriber**, if the sign-up policy allows.
+1. A reader enters their email on `/sign-in`; the page answers the same for every address.
+2. The `emdash-readers` provider emails a link. Following it opens a confirm button; confirming signs the reader in, creating a **Subscriber** first if the sign-up policy allows (and asking for an optional display name).
 3. `Astro.locals.user` is then set on every page.
-4. `emdash-bookmarks` components call private routes that receive `ctx.user`.
-5. `payments` `access/me` resolves grants by **user ID first** ([§8](#8-identity-and-access-model)).
+4. `emdash-bookmarks` components call private routes that receive `ctx.user`. Guest bookmarks kept in the browser merge into the account.
+5. `payments` `access/me` and the site's `getAccess()` resolve grants by **user ID first** ([§8](#8-identity-and-access-model)).
 
 ---
 
@@ -532,159 +586,177 @@ sequenceDiagram
 **Reader guard**
 - Subscribers hold `content:read` and `media:read` by default. A Subscriber can also approve an OAuth device-flow code and mint a `content:read media:read` **bearer token**.
 - Without a guard, a Subscriber's session or token can list the whole media library, including images of unpublished entries, and open the admin (V7, V12).
-- The site calls `readerGuard()` from `emdash-readers` in its `src/middleware.ts`. It blocks readers from the media API, MCP and the admin, for both **sessions and bearer tokens**, since bearer auth also sets `locals.user`.
-- With the guard on, the leak probe found **no leaks** for anonymous visitors, Subscriber sessions or Subscriber tokens, across 118 probes each (V12, local).
+- The site calls `readerGuard()` from `emdash-readers` in its `src/middleware.ts`. It blocks readers from the media API, MCP and the admin, for both **sessions and bearer tokens**, since bearer auth also sets `locals.user` on the API (P46).
+- With the guard on, the leak suite finds **no leaks**: six identities (anonymous, anonymous with the edit-mode cookie, a Subscriber's session and bearer token, a supporter's session and bearer token) each get 0 leaks in about 320 probes on the demo site, in CI (V12).
 - `/_emdash/api/content*` stays open to readers, because it only returns **published** entries and supporter-only entries are never published.
 
 **How a payment is linked to a reader**
-1. **By user ID.** A checkout started while signed in carries `client_reference_id = userId`.
-2. **By proven email.** Plugins can't see `emailVerified`, so the site passes it in hub calls. It's true by construction for magic-link readers.
-3. **By linked email.** A reader who paid from another address (Patreon, Ko-fi, guest checkout) links it from `/account`. `payments` emails a confirmation link to that address and records it in `linked_emails` once it's confirmed.
+1. **By user ID.** A checkout started while signed in carries `client_reference_id = userId`, and the customer is stored with that user.
+2. **By proven email.** Plugins can't see `emailVerified`, so the site passes the account email in hub calls. It's proven by construction for magic-link readers.
+3. **By linked email.** A reader who paid from another address (Patreon, Ko-fi, guest checkout) links it from their account page. `payments` emails a confirmation link to that address; the site's confirm page (`/account/emails/confirm`) has a button that calls `emails/confirm`, which works only for the account that asked. Confirmed addresses count like the account email.
+4. **By hand.** An admin can grant a tier or product to a user ID or an address (`grants/manual`).
+
+A customer found only by email counts only when it isn't linked to another user.
 
 **Gating**
-- **Content** is gated in site routes (`getAccess()`) or hub-only plugin routes. A **public** plugin route never decides access.
-- **Comments** are gated by the `payments` rule.
-- **Feeds** are gated by per-reader tokens, which can be rotated.
+- **Content** is gated in site routes (`getAccess()`, `tierCheck()`) or hub-only plugin routes. A **public** plugin route never decides access.
+- **Comments** are gated by the optional `payments` rule (`comment:beforeCreate`), which pages can read with `getCommentRule()` to show the right form.
+- **Feeds** are gated by a token per reader, which they can rotate or revoke; `feeds/verify` checks access live on every request.
 
 **Caching**
 - Every response that varies by reader, or must not be shared, sends `Cache-Control: private, no-store`.
-- Public pages are cached. Signed-in readers also get the cached public HTML, which is correct because it's public. Confirmed on Cloudflare (V5): signed-in renders are never stored, but once an anonymous copy is cached, signed-in requests receive that copy. So any page that personalises on `locals.user` must not have a cache route rule at all, and must send `no-store`.
-- Personal touches load client-side.
+- Public pages are cached. Signed-in readers also get the cached public HTML, which is correct because it's public. Confirmed on Cloudflare (V5): signed-in renders are never stored, but once an anonymous copy is cached, signed-in requests receive that copy (P84). So any page that personalises on `locals.user` must not be cached at all, and must send `no-store`.
+- Personal touches load client-side (bookmarks, the comment form's state, the signed-in check through `/_emdash/api/auth/me`).
 
 ---
 
 ## 9. Payments design
 
+This is `emdash-payments` as built in phase 2. Where it departs from the first design, the reason is given in place.
+
 ### 9.1 Why one plugin owns money and access
 
 Plugin storage is private, and cross-plugin calls only happen from trusted site code. If payments and access were separate plugins, the site would have to broker data between them on every access check. So `emdash-payments` owns the whole path from payment to grant.
 
-It stays modular **inside**, at the library level. Each part sits behind an interface:
-- provider adapters: `src/providers/{stripe,patreon,kofi}.ts`;
-- the ledger: `src/ledger/*`;
-- access rules: `src/access/*`.
+It stays modular **inside**, at the library level:
+- provider adapters: `src/providers/{stripe,patreon,kofi}.ts` (signatures, payload parsing and API calls), with the syncing in `stripe-sync.ts`, `patreon-sync.ts` and `kofi-sync.ts`;
+- the ledger: `src/ledger.ts` (customers, grants, guarded writes), `orders.ts`, `tiers.ts`, `products.ts`, `manual.ts`;
+- access rules: `src/access.ts` (`decideAccess`, `isActive`) and `context.ts` (`readerLedger`).
 
-Adding Polar or Paddle means adding one adapter file.
+Adding Polar or Paddle means adding one adapter and one sync file.
 
 ### 9.2 Ledger (plugin storage)
 
 | Collection | Key | Indexes | Contents |
 |---|---|---|---|
-| `events` | `<provider>_<eventId>` | provider, state, receivedAt | `state`: `received` → `applied`, plus a payload summary |
-| `customers` | `sha256(normalized email)` | **unique** userId, **unique** stripeCustomerId, **unique** patreonUserId | email, userId?, provider IDs |
-| `linked_emails` | `sha256(email)` | userId | the user an extra email belongs to, and when it was confirmed |
-| `subscriptions` | `<provider>_<id>` | customer, status, currentPeriodEnd | provider, tierId, status, period, `sourceUpdatedAt` |
-| `orders` | `<provider>_<id>` | customer, createdAt | one-off payments (tips, product purchases) |
-| `grants` | `<source>_<sourceId>_<tierOrProduct>` | customer, status, validUntil | kind (`tier` / `product`), validFrom, validUntil, `sourceUpdatedAt` |
-| `tiers` | slug | rank | name, rank, provider mappings (Stripe price IDs, Patreon tier IDs, Ko-fi tier names) |
-| `feed_tokens` | random token | userId | rotated on demand |
+| `events` | `<provider>:<event id>` | state, receivedAt, (state, receivedAt), (provider, receivedAt), (provider, state, receivedAt) | `state` (`received` → `applied` or `ignored`), type, the object ID and a note; no personal data; deleted after 90 days |
+| `customers` | `<provider>:<customer id>` (`stripe:cus_…`, `patreon:<user id>`, `kofi:<email hash>`, `manual:…`) | userId, email, (provider, userId), (provider, email) | email, userId when known |
+| `grants` | `<provider>:<id>` (`stripe:sub_…`, `stripe:pi_…`, `patreon:<member id>`, `kofi:…`, `manual:…`) | customer, status, (status, validUntil), revokedAt, (status, createdAt), (provider, status, createdAt) | kind (`membership` / `product`), the provider refs paid for, status, `validUntil`, provider status and period, `sourceUpdatedAt`, optional `revokedReason`/`revokedAt` |
+| `orders` | `<provider>:<payment id>` (`stripe:pi_…`, `stripe:cs_…`, `kofi:<transaction id>`) | customer, email, paidAt, (visibility, paidAt), (kind, paidAt), (status, paidAt) | one-off payments: amount, currency, kind, status, amount refunded, refs, customer, user, email, `visibility`; anonymised totals after a purge |
+| `tiers` | slug | rank | name, rank, description, refs (`stripe:price_…`, `patreon:<tier id>`, `kofi:<tier name>`), Stripe price amounts |
+| `products` | slug | — | name, refs (`stripe:price_…`, `kofi:shop:<code>`) |
+| `linked_emails` | SHA-256 of the address | userId, requestedBy, (status, expiresAt) | pending or confirmed link of an extra address to a user |
+| `preferences` | user ID | email | supporter-email opt-out |
+| `feed_tokens` | user ID | tokenHash | the reader's private feed token |
+| `tombstones` | `purged:…` / `revoked:…` | expiresAt | what a purge keeps, with no personal data |
+| `limits` | hashed key | expiresAt | rate-limit windows |
+
+**What changed from the first design, and why**
+- **Customers are keyed by provider customer ID**, not by an email hash, with indexed `userId` and `email` fields. Provider IDs are stable while emails change, and two webhooks for the same customer still land on the same key. Writes merge field by field (`updateIf` with an existing-document guard, then `compareAndSet`), so an event that doesn't know the user never erases a link another event wrote.
+- **One grant per subscription or purchase, and no `subscriptions` collection.** A grant records the provider *refs* paid for (`stripe:price_…`, `patreon:<tier id>`, …), not a tier. Tiers and products map refs to access at check time, so changing a tier's prices applies to existing supporters at once. A ref belongs to one tier or one product, never both (`tiers/save` and `products/save` check each other).
+- **Products are their own small collection** (slug → refs), checked with `access/check { product }` and `getAccess(Astro, { product })`, rather than one-time prices in `tiers`: products have no rank, and a page asks for one by slug.
+- **`feed_tokens` is keyed by user ID** (one token per reader) and indexed by the token's SHA-256, not keyed by the token.
+- **`visibility` is a string** (`public` only for Ko-fi donations marked public), because boolean `where` values aren't safe to rely on across D1 and Postgres.
+- Open-ended grants (manual grants without an end) store `validUntil` `9999-12-31T23:59:59.999Z`, because queries for current grants compare `validUntil` with now and a null never matches (P30).
 
 **Write rules**
-- **Customers are keyed by an email hash** and written with `compareAndSet`, so two simultaneous webhooks for a new customer can't collide.
-- **Grant and subscription writes check `sourceUpdatedAt`** with `updateIf`, so events that arrive out of order never overwrite newer state.
-- **Stripe events trigger a re-fetch** of the authoritative object.
+- **Events are recorded with `compareAndSet`** before anything else, so a redelivery finds its record ([§9.3](#93-webhook-processing)).
+- **Grant writes check `sourceUpdatedAt`** with `updateIf`, so events that arrive out of order never overwrite newer state. For Stripe it's the time of the re-read; for Ko-fi the payment's own timestamp.
+- **Orders are written insert-if-absent**, so a payment counts once whatever is redelivered.
+- **Revocations are sticky.** Provider syncs never write `revokedReason`/`revokedAt` (`grantChanges` strips them); only an admin clears them (`grants/clear-revocation`).
 
-**Access decision**
-1. Gather the reader's customers: by user ID, then by proven and linked emails.
-2. Take their active grants (status active, `validUntil > now`).
-3. Compare the highest tier rank against the required rank.
+**Access decision** (`readerLedger` + `decideAccess`)
+1. Gather the reader's customers: by user ID, then by the proven account email and confirmed linked emails. A customer found by email counts only when it isn't linked to another user.
+2. Take their current grants (status `active`, `validUntil > now`, not revoked). Customers are paged 100 a call and grants read by lists of at most 50 customers (P43), newest first, within a budget of 10 reads; the answer says whether everything was read.
+3. Map the grants' refs to tiers and products, and compare the highest tier rank with the required rank (`minRank` 1 means any tier; an unknown tier can't be met).
 
-**As built (Stripe core, phase 2).** What changed from the table above:
-- **Customers are keyed by provider customer ID** (`stripe:cus_…`), with indexed `userId` and `email` fields, not by an email hash. Provider IDs are stable while emails change, and two webhooks for the same customer still land on the same key. Writes merge field by field (`updateIf` with an existing-document guard, then `compareAndSet`), so an event that doesn't know the user never erases a link another event wrote. A customer matched by email counts only when it isn't linked to another user.
-- **One grant per subscription, no separate `subscriptions` collection.** The grant (`stripe:sub_…`) carries the provider status, the period end and whether it renews, and records the provider *prices* paid for (`refs`, such as `stripe:price_…`), not a tier. Tiers map prices to access at check time, so changing a tier's prices applies to existing supporters at once. A price can belong to one tier only.
-- **Every subscription event re-reads the subscription** (`expand[]=customer`), and the grant write is guarded by the time of that read (`sourceUpdatedAt`), so late and out-of-order events can't roll state back. Requests pin Stripe API version `2025-03-31.basil` (periods per subscription item); webhook payloads are read only for stable fields, in any version.
-- **Access windows:** active and trialing subscriptions give access to the period end plus two days for the renewal to arrive (exactly the period end when cancelled at period end); `past_due` gives `graceDays` (default 3) from the start of the unpaid period; any other status ends access. Refunds and disputes don't revoke by themselves yet: cancelling the subscription immediately in Stripe does.
-- **`orders` and `feed_tokens` aren't declared yet**; they come with one-off payments and gated feeds (`linked_emails` came with Patreon, below).
-- **Events keep no personal data** (event ID, type, state, the object ID and a note) and are deleted after 90 days.
+#### Stripe
+- **Requests pin** Stripe API version `2025-03-31.basil` (periods per subscription item). Webhook payloads are read only for stable fields, in any version. Signatures are `t=…,v1=…` HMAC-SHA256 over the raw body.
+- **Every subscription and invoice event re-reads the subscription** (`GET /v1/subscriptions/:id?expand[0]=customer`), and the grant write is guarded by the time of that read, so late and out-of-order events can't roll state back. A subscription that gives no access and that the ledger doesn't have writes nothing (no customer, no grant).
+- **Access windows:** active and trialing subscriptions give access to the period end plus two days for the renewal to arrive (exactly the period end when cancelled at period end); `past_due` gives `graceDays` (default 3) from the start of the unpaid period; any other status ends access.
+- **Checkouts** (`checkout/create`, `checkout/tip`, `checkout/product`) set `client_reference_id` to the user and reuse the reader's own customer: the one linked to the user ID, else one with the account email linked to nobody, never one found only through a linked email (a checkout on it would tie it to this user for good). `access/me` adds `managedElsewhere` for memberships paid through another address, and the portal opens only for the reader's own customer.
+- **One-off checkouts** use `mode=payment` with `customer_creation=always` (or the reader's customer), so every purchase and tip has a customer the ledger can match. Tips use `price_data` (settings `tipMin`, `tipMax`, `tipPresets`; `submit_type=donate`) and an optional message (500 characters, kept on the order, never public). `checkout.session.completed` and `checkout.session.async_payment_succeeded` re-read the session (`expand[]=line_items&expand[]=payment_intent.latest_charge`); an `unpaid` session waits for the async event. A purchase's grant (`stripe:pi_…`) records the prices bought and has no end date unless every price has `access_days` metadata. Subscription renewals aren't orders.
+- **Guest checkout** (`checkout/guest`, public) starts a tier, product or tip checkout with no user. It reads a site-wide counter first (`guestCheckoutsPerHour`, default 30, 0 = off; refusing `busy` without writing), then checks Turnstile when a secret is set, then a per-network limit (5 an hour, keyed by an HMAC of the client's network from `routeCtx.requestMeta.ip`, P44, IPv6 by /64), then counts the request site-wide. Guests are matched later by email.
+- **Tier prices.** `tiers/save` reads new Stripe prices (up to 12 a save, in parallel) and stores their amount, currency and interval on the tier, for the widget's revenue figure. Unknown and one-time prices are refused.
 
-**As built (Patreon and linked emails, phase 2).**
-- **Patreon webhooks** (`webhooks/patreon`) check `X-Patreon-Signature`, the hex HMAC-MD5 of the raw body keyed with the webhook secret, with the toolkit's pure-JS MD5 and constant-time compare (P11). Patreon sends no event ID, so a delivery is recorded as `patreon:<first 32 hex digits of SHA-256(trigger + "\n" + raw body)>`; Patreon's retries resend the same body and find the same record. Any `members:*` trigger (the six `members:` and `members:pledge:` ones) re-reads the member (`GET /api/oauth2/v2/members/{id}` with `currently_entitled_tiers`, `user` and `campaign`), so a late or repeated delivery can't roll anything back; a 404 ends the stored grant (Patreon deletes only memberships that never paid). Other triggers are recorded as ignored. A 503 from the route (not set up, or `STORAGE_INDEXES_NOT_READY`, P23) records nothing, and a failure to apply answers 500 with the event left `received`, so Patreon's retries (30 s up to a week) apply it.
-- **Customers** are `patreon:<user id>` with the member's email (needs `campaigns.members[email]`, which a creator's own token has) and no user ID; they match readers by email only. **Grants** are `patreon:<member id>`, `kind: "membership"`, with refs `patreon:<tier id>` from `currently_entitled_tiers`. Validity comes from `patron_status`, `last_charge_status`, `next_charge_date` (or the last charge date plus `pledge_cadence` months) and `graceDays`; the plugin README has the table. Undated active memberships (gifts, trials) get 35 days from the read, renewed by the reconcile once they end within 14 days. Free members (no patron status) leave no records.
-- **Nightly reconcile:** a recurring cron task (`15 3 * * *`) starts a pass over `GET /campaigns/{id}/members` (100 a page); each run reads up to five pages, keeps its cursor and the position within a page in KV (`state:patreon-reconcile`), and schedules a one-shot continuation a minute later until the pass ends (15 minutes after a retryable Patreon error; the next night after any other). A run plans for 24 bridge calls (P4): a page costs a fetch and one `getMany` of its grants; writes happen only for grants that change (customers in one `getMany` plus one `putMany`, grants one guarded write each), so the first import writes about 16 new patrons a run. It creates only grants that give access, so a campaign's past patrons aren't copied in, and it closes grants of patrons who left (`former_patron`) or stopped paying. A member missing from the list entirely keeps access only until the validity computed from its last read. `patreon/sync` (admin) starts a pass at once.
-- **Tiers** take `patreonTiers` (tier IDs) next to `stripePrices`; a Patreon tier gives one site tier. Settings `patreonAccessToken` and `patreonWebhookSecret` are secrets; `patreonCampaignId` is plain. Stripe setup problems are listed unless only Patreon is set up; Patreon's only once one of its settings is filled in.
-- **`linked_emails`** is declared, keyed by the SHA-256 (hex) of the normalised address, with indexed `userId`, `requestedBy` and `(status, expiresAt)`. A request (`emails/link`, `content:read`) writes a `pending` document and emails a link to the site page `linkConfirmPath` (default `/account/emails/confirm?token=…`) through `ctx.email` (capability `email:send`). The token is `<email key>.<expiry>.<HMAC over key, expiry and the requesting user ID>` under a random KV key, valid 24 hours, so it names neither the user nor the address and works only for the account that asked. The page confirms with a button calling `emails/confirm` (a private route; a plain link click can't send `X-EmDash-Request`, and a button keeps mail scanners from confirming), not a raw GET route with a 303 redirect. An address already confirmed for any account gets the same `{ ok: true }` and no email; requests are limited to 5 an hour per account and 3 emails an hour per address (silently). Confirmed addresses join the account email in `readerLedger`, so `access/check`, `access/me` and `getAccess` count them.
-- **`account/export`** (hub-only) returns the reader's customers, memberships and linked emails in the purge-target shape; **`account/purge`** also deletes linked emails (`deleted.linked_emails`) and cancels nothing on Patreon. A patron's Patreon records come back on the next webhook or reconcile while they're still a patron, unlinked from any account.
+#### Refunds and disputes
+- `charge.refunded` (full) and `charge.dispute.created` mark the order (partial refunds only mark it) and revoke the grant behind the payment: the product grant keyed by the payment intent, or, for an invoice payment, the subscription's grant. With the pinned API version, Charge and PaymentIntent no longer carry `invoice`, so the path is charge (or dispute) → `payment_intent` → `GET /v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=pi_…&expand[]=data.invoice` → the invoice's subscription. Payloads from endpoints on older versions carry `charge.invoice`.
+- A revocation for a subscription not stored yet writes a revoked stub, so the subscription stays revoked when it arrives. The plugin's own one-off checkouts set `payment_intent_data.metadata.kind`, which Stripe copies to the Charge, so a refund or dispute that overtakes its checkout answers 500 and Stripe retries until the order exists. Refunds of payments the plugin didn't make are ignored.
+- Revoking access never cancels a Stripe subscription; admins decide that in Stripe.
 
-**As built (one-off payments, refunds, Ko-fi and supporters, phase 2).**
-- **`orders`** is declared, keyed `<provider>:<payment id>` (`stripe:pi_…`, or `stripe:cs_…` for a fully discounted checkout; `kofi:<kofi_transaction_id>`), with indexed `customer`, `email`, `paidAt` and `(visibility, paidAt)`. An order holds the amount (smallest unit), currency, kind (`tip`, `product`, `donation`, `shop`, `commission`), status (`paid`, `partially_refunded`, `refunded`, `disputed`), the amount refunded, the refs bought, the customer, user and email when known, and `visibility` (`public` only for Ko-fi donations marked public, the only orders that keep a name and message). No card or address data. Orders are written with an insert-if-absent, so a payment counts once whatever is redelivered. Subscription renewals (Stripe invoices, Ko-fi membership payments) aren't orders. The table's `customer`, `createdAt` index became these, and `public` became the string `visibility`, because boolean `where` values aren't safe to rely on across D1 and Postgres.
-- **Grants gained `kind: "product"`** (no separate grant per tier or product, unlike the table above) and an optional sticky **`revokedReason`/`revokedAt`**. `isActive` treats a revoked grant as no access. Provider syncs (`writeGrant`, the Patreon reconcile) never write those two fields (`grantChanges` strips them), so only an admin clears them (`grants/clear-revocation`); `grants/revoke` sets one by hand.
-- **Products** are a small `products` collection (slug → refs `stripe:price_…` and `kofi:shop:<direct link code>`), checked with `access/check { product }` and `getAccess(Astro, { product })`, rather than one-time prices in `tiers`: products have no rank, and a page asks for one by slug. A price or shop item belongs to one tier or one product, never both (`tiers/save` and `products/save` check each other). A purchase's grant (`stripe:pi_…`, `kofi:<transaction id>`) records the refs bought, so changing a product's items applies to earlier buyers, as for tiers. No end date, unless every Stripe price bought has `access_days` metadata.
-- **One-off checkouts** use Checkout `mode=payment` with `customer_creation=always` (or the reader's customer), so every purchase and tip has a customer the ledger matches by user or email like a subscription. Tips use `price_data` (currency, `tipMin`/`tipMax`/`tipPresets` settings, `submit_type=donate`). `checkout.session.completed` and `checkout.session.async_payment_succeeded` in payment mode re-read the session (`expand[]=line_items&expand[]=payment_intent.latest_charge`); an `unpaid` session waits for the async event; the latest charge's refunds and disputes are applied at once, so a refund delivered before the checkout event still ends access.
-- **Guest checkout** (`checkout/guest`, public) starts a tier, product or tip checkout with no user. Per-network limit: 5 an hour, keyed by an HMAC (under the plugin's KV link key) of the client's network from `routeCtx.requestMeta.ip` (IPv6 by /64, as in `emdash-readers`; skipped when EmDash resolves no IP); then optional Turnstile (`turnstileSecretKey`, siteverify on `challenges.cloudflare.com`); then a site-wide cap (`guestCheckoutsPerHour`, default 30, 0 = off), checked after Turnstile so failed checks can't use it up. Guests are matched later by email (account email or linked emails), as before.
-- **Refunds and disputes.** `charge.refunded` (full: `refunded: true`) and `charge.dispute.created` mark the order (partial refunds only mark it; the refunded amount only grows; a disputed order stays disputed) and revoke the grant behind the payment: the product grant keyed by the payment intent, or for an invoice payment the subscription's grant. Path for the pinned `2025-03-31.basil`, where Charge and PaymentIntent lost `invoice`: charge (or dispute) → `payment_intent` → `GET /v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=pi_…&expand[]=data.invoice` → the invoice's `parent.subscription_details.subscription`. Payloads from endpoints on older versions carry `charge.invoice`, read with `GET /v1/invoices/:id`. A dispute without `payment_intent` reads the charge first. A revocation for a subscription not yet stored writes a revoked stub (status ended, `sourceUpdatedAt` 0), so the subscription stays revoked when it arrives. Refunds of payments the plugin didn't make are ignored.
-- **Ko-fi** (`webhooks/kofi`, public raw route): the form field `data` holds the JSON; `verification_token` is compared in constant time with the `kofiVerificationToken` secret (503 until set, 401 when wrong, nothing stored). Deliveries are recorded once by `message_id` (`kofi:<message_id>` events), payments once by `kofi_transaction_id`. Customers are `kofi:<first 32 hex of SHA-256(email)>`. Donations and commissions become orders; shop orders become orders plus a product grant with refs `kofi:shop:<direct_link_code>` (lowercased); membership payments write `kofi:member-<email hash>` grants with refs `kofi:<tier name>` (trimmed, spaces collapsed, lowercased; `tiers/save` takes `kofiTiers` names) valid to one month after the payment plus `graceDays`, written with the payment's `timestamp` as `sourceUpdatedAt`, so a late older payment never rolls a membership back. Ko-fi has no read API, no cancellations and no refunds: memberships lapse, and refunds are revoked by hand. Ko-fi resends a delivery that isn't answered 200 "a reasonable number of times with the same message_id" (its help centre), so a failure (500, left `received`) or a 503 before the plugin runs (P23) is applied on a retry.
-- **Supporters.** `supporters/list` (hub-only) pages through active grants (50 a page: D1 allows about 100 bound parameters, and a page's addresses go into one `in` query), keeps those whose refs give the tier or a higher one, resolves each customer's user (directly, or through a confirmed linked email), and leaves out revoked grants and readers who opted out (`preferences`, keyed by user ID with the account email, set by `emails/preferences`), by user or by email; the `supporterEmails` setting (default on) can turn the route off. `supporters/wall` (public, cached 5 minutes) lists public Ko-fi donations' names and messages when `supporterWall` is on. `/astro` adds `getCheckoutOptions` and `getSupporterWall`.
-- **`account/export`** adds orders and preferences; **`account/purge`** deletes the reader's orders and writes anonymised totals under random `anon:<hex>` keys (amount, currency, kind, status, amount refunded, and the day only; no payment ID, customer, user, email, name or message), deleting before writing so a failure loses totals rather than keeping personal data. It reports `deleted.orders`, `deleted.preferences` and `anonymised.orders`.
-- **Bridge calls** of every new route and webhook are counted in `tests/routes-budget.test.ts`, normally and with every first conditional write lost to a concurrent writer; the largest is `account/purge` at 16 (one live subscription, 20 orders), then `checkout/guest` at 12 and a Stripe purchase webhook at 13.
+#### Patreon
+- **Webhooks** (`webhooks/patreon`) check `X-Patreon-Signature`, the hex HMAC-MD5 of the raw body keyed with the webhook secret, with the toolkit's pure-JS MD5 and constant-time compare (P11). Patreon sends no event ID, so a delivery is recorded as `patreon:<first 32 hex digits of SHA-256(trigger + "\n" + raw body)>`; Patreon's retries resend the same body and find the same record. Any `members:*` trigger re-reads the member (`GET /api/oauth2/v2/members/{id}` with `currently_entitled_tiers`, `user` and `campaign`); a 404 ends the stored grant. Other triggers are recorded as ignored.
+- **Customers** are `patreon:<user id>` with the member's email (which needs `campaigns.members[email]`, which a creator's own token has) and no user ID; they match readers by email only. **Grants** are `patreon:<member id>` with refs `patreon:<tier id>` from `currently_entitled_tiers`. Validity comes from `patron_status`, `last_charge_status`, `next_charge_date` (or the last charge date plus `pledge_cadence` months) and `graceDays`; the README has the table. Undated active memberships (gifts, trials) get 35 days from the read, renewed by the reconcile. Free members leave no records.
+- **Nightly reconcile** (`15 3 * * *`): each run reads up to five pages of `GET /campaigns/{id}/members` (100 a page), keeps its cursor and its position within a page in KV, and schedules a one-shot continuation a minute later until the pass ends (15 minutes after a retryable Patreon error; the next night after any other). A run plans for 24 bridge calls; writes happen only for grants that change, so the first import writes about 16 new patrons a run. It creates only grants that give access, so a campaign's past patrons aren't copied in, and it closes grants of patrons who left or stopped paying. A member missing from the list entirely keeps access only until the validity computed from its last read.
+- **Settings:** `patreonAccessToken` and `patreonWebhookSecret` (secrets), `patreonCampaignId`; `patreon/campaigns` lists the token's campaign IDs. The creator token isn't refreshed automatically.
 
-**As built (admin pages and manual grants, phase 2).**
-- **Block Kit admin.** The manifest declares seven `admin.pages` (`/overview`, `/tiers`, `/products`, `/supporters`, `/orders`, `/linked-emails`, `/webhooks`, all in a `Payments` sidebar group) and one widget (`supporters`), and the `admin` route (POST JSON, `plugins:manage`) answers every interaction (`src/admin-ui.ts`, pages in `src/pages/`). Pages are stateless: each answer is the whole page, rebuilt from what the interaction carries (filter forms' values, a button's `value`, a table cursor that also carries the filters). Forms get a fresh `block_id` per render (the admin keeps a form's state per `block_id`), and the edit form's `block_id` names what it edits. No repeaters in forms (P25): one field per kind of reference. Block Kit types are written out in `src/ui.ts` instead of a dependency on `@emdash-cms/blocks`; the sandboxed test host validates every response.
-- **Manual grants** (`src/manual.ts`): customer `manual:user-<user id>` (matched by user ID) or `manual:email-<first 32 hex of SHA-256(email)>` (matched by proven addresses, like a patron); grant `manual:<customer id>.tier-<slug>` or `.product-<slug>`, `kind` `membership` or `product`, with the ref `tier:<slug>` or `product:<slug>`, which `tiersOf` and `productsOf` read directly (provider refs never start with those). Deterministic keys, so granting the same thing again replaces it (`put`, revocation cleared). `endsOn` (`YYYY-MM-DD`) gives access to the end of that day, UTC; no end date stores `validUntil` `9999-12-31T23:59:59.999Z`, because queries for current grants compare `validUntil` with now and a null never passes (exports and `access/me` show it as null). `note` and `grantedBy` (the admin's user ID) are kept; the note is in `account/export`. `parseGrantKey` accepts `manual:`. Purge, export, the sweep and `supporters/list` need no changes.
-- **Tier prices.** `tiers/save` reads new Stripe prices (`GET /v1/prices/:id`, up to 12 a save, in parallel; prices already read stay, as a price's amount never changes) and stores `prices: { <price id>: { amount, currency, interval, intervalCount } }` on the tier. Unknown prices (404) and one-time prices are refused; other failures save the tier without the amount and say so. The restricted key needs Read for Prices.
-- **Widget figures** (`src/stats.ts`): a pass over current grants (`status: active`, `validUntil > start`), ten pages of 100 a run, kept in KV (`state:supporter-stats`); cron task `stats` hourly at :40 starts one, `stats-next` continues a minute later until it ends; the widget counts inline the first time and on **Count again**. Per tier: active memberships, renewing ones (not cancelled at the period end, not manual), and Stripe list prices per month by currency; Patreon (whose tier amounts the plugin doesn't keep), Ko-fi and unread prices are counted as unpriced.
-- **New indexes.** `grants`: `revokedAt`, `(status, createdAt)`, `(provider, status, createdAt)` (Supporters filters, newest first; revoked = `revokedAt > ""`); `events`: `(provider, receivedAt)`, `(provider, state, receivedAt)` (`events` takes `provider`); `orders`: `(kind, paidAt)`, `(status, paidAt)`.
-- **Bridge calls** of every page load and action are counted in `tests/admin-budget.test.ts` on a busy site (1,200 current memberships, 1,100 orders); the largest are saving a tier with 20 new prices (17), granting by hand from a reader's page and the widget's **Count again** (15), and a counting run (14).
+#### Ko-fi
+- **Webhooks** (`webhooks/kofi`, public raw route): the form field `data` holds the JSON, and `verification_token` is compared in constant time with the `kofiVerificationToken` secret (503 until set, 401 when wrong, nothing stored). Deliveries are recorded once by `message_id`, payments once by `kofi_transaction_id`.
+- **Customers** are `kofi:<first 32 hex of SHA-256(email)>`. Donations and commissions become orders; shop orders become orders plus a product grant with refs `kofi:shop:<direct_link_code>`; membership payments write `kofi:member-<email hash>` grants with refs `kofi:<tier name>` (normalised), valid to one month after the payment plus `graceDays`, written with the payment's timestamp as `sourceUpdatedAt`, so a late older payment never rolls a membership back.
+- Ko-fi has no read API, no cancellations and no refund events: memberships lapse, and refunds are revoked by hand. Ko-fi resends a delivery that isn't answered 200, so a failure (500, the event left `received`) is applied on a retry.
 
-**As built (comment rule, feed tokens and components, phase 2).**
-- **Supporter-only comments.** Settings `supporterCommentCollections` (collection slugs, comma separated) and `supporterCommentTier` (a slug; empty is any tier). The `comment:beforeCreate` hook (`errorPolicy: "abort"`, so a listed collection never fails open) refuses anonymous comments there, lets Contributors and above through (role from `ctx.users.get`, hence the new `users:read` capability), and checks everyone else with `readerLedger` + `decideAccess` (user ID, account email, confirmed linked emails), like `access/check`. Returning `false` makes EmDash answer `403 COMMENT_REJECTED` ("Comment was rejected"), which EmDash's `CommentForm` shows; the hook runs for every comment, staff included. No settings-change hook exists, so the rule is kept in module memory for 30 s (per process, or per sandbox isolate), refreshed by every `loadSettings`: a comment on an unlisted collection costs 0 bridge calls once cached, 1 otherwise; listed ones up to 7. A changed setting applies within 30 s.
-- **`feed_tokens`** is keyed by **user ID** (one token per reader, insert-if-absent), not by the token as in the table above, and indexed by `tokenHash` (SHA-256 hex). The token (32 random bytes, lowercase base32) is stored as is, so the account page can show the URL again: it guards entries kept in the same database, so a hash would protect nothing against a database reader, and show-once would break every feed reader each time. Lookups go by the hash, then a constant-time compare. `feeds/token` (create or `rotate`), `feeds/revoke` (private), `feeds/verify` (hub-only; `{ token, tier?, product? }` → `{ ok, userId, tiers, products, readableTiers }`, access checked live, the same `{ ok: false }` for every failure). `account/purge` deletes it (`deleted.feed_tokens`), `account/export` says only whether it exists.
-- **Tips** take an optional `message` (500 characters, Stripe metadata's limit), kept on the order, never public.
-- **`/astro`** adds `verifyFeedToken`/`feedTokenFrom`/`privateFeedHeaders`, `getMyAccess`/`getLinkedEmails` (a reader's own route run in-process with the user as `handlePluginApiRoute`'s fifth argument, P29), and `prices` on `getTiers`. **Components** ship as `components/*.astro` (export `./components/*`, like `emdash-readers`), styled by `--mm-payments-*` custom properties; their logic is in `astro/ui.ts` (unit tested). `SupportButton`, `TipJar` and `Locked` hold nothing personal (the click asks the server), the account components render server-side and belong on uncached pages.
-- **Bridge calls** (`tests/routes-budget.test.ts`): `feeds/verify` 8, `feeds/token` 3, the comment hook 0 / 1 / up to 7, `account/purge` now 17.
+#### Linked emails and preferences
+- A request (`emails/link`, `content:read`) writes a `pending` document and emails a link to the site page `linkConfirmPath` (default `/account/emails/confirm?token=…`) through `ctx.email`. The token is `<email key>.<expiry>.<HMAC over key, expiry and the requesting user ID>` under a random KV key, valid 24 hours, so it names neither the user nor the address and works only for the account that asked. The page confirms with a button calling `emails/confirm` (a private route, so a plain link click can't do it and mail scanners can't confirm).
+- An address already confirmed for any account gets the same `{ ok: true }` and no email. Requests are limited to 5 an hour per account (answered before anything that depends on the address) and 3 emails an hour per address (silently).
+- `emails/preferences` stores a reader's opt-out of supporter emails (`preferences`, keyed by user ID with the account email).
 
-**As built (review fixes, phase 2, fix chunk F3).** From the P2-12a review (R-2, R-3, R-5, R-6, R-12 to R-16):
-- **`tombstones`** (new collection, indexed `expiresAt`, pruned by the sweep) is what `account/purge` keeps, with no personal data: `purged:<SHA-256 of stripe:cus_…>` for each deleted Stripe customer (a year), which `saveCustomer` checks, so a Stripe event after a purge (its own cancellation, a late renewal or payment) is recorded as ignored instead of writing the user ID and email back (a payment becomes an order without customer, user, email or message); and `revoked:<SHA-256 of the grant key>` → reason (`refunded`, `disputed`, or `revoked by an admin` for an admin's own wording) and time (three years) for each deleted revoked grant, re-applied when a provider creates that grant again: `writeGrant`'s create path (Stripe, Ko-fi, the Patreon webhook) looks it up, and the reconcile reads a page's in one `getMany`. `grants/clear-revocation` deletes it. Manual grants leave none.
-- **No records for subscriptions that give no access and that the ledger doesn't have** (`syncSubscription`, as the Patreon reconcile already did): an ended subscription seen for the first time writes no customer and no grant. A subscription checkout's customer is written by the subscription's sync (one `saveCustomer`, not two).
-- **`readerLedger`** pages customers (100 a call) and reads grants by lists of at most 50 customers (D1's ~100 parameters, P43), newest first (`orderBy createdAt desc`), within a call budget (default 10 reads), and says whether it read everything (`complete`). Access checks read only grants that can give access (`status: "active"`); `account/purge`, `account/export` and the admin read every grant; `access/me` adds the newest 20 ended ones for its list.
-- **`account/purge`** runs in steps that each finish before the next (grants, after cancelling live Stripe subscriptions; orders, found by customer and by proven address even when the customer is gone, anonymised in one `deleteMany` + `putMany`; customers; linked emails, preferences and the feed token), within 26 bridge calls, and answers `{ ok: false, error: "incomplete", deleted }` when a step can't finish; the next call carries on (readers retries `incomplete` up to 20 times and adds up the counts). Customers go after their grants and orders and linked emails last, because they're how a retry finds the rest. A failed cancellation deletes only the grants of subscriptions already cancelled (so a retry doesn't cancel them twice) and answers `stripe-error`. `account/export` reads within a budget and adds `truncated: true` when it couldn't read everything.
-- **`stripeCustomerOf`** (checkouts and the portal) takes the customer linked to the user ID, else one with the account email linked to nobody, never one found only through a linked email: a checkout on it would set its `userId` (`client_reference_id`) for good. `access/me` adds `managedElsewhere` when a current Stripe membership is on such a customer; the portal doesn't open for it.
-- **Refunds and disputes that overtake their checkout:** the plugin's one-off checkouts set `payment_intent_data.metadata.kind`, which Stripe copies to the Charge; a refund or dispute of such a charge whose order isn't recorded answers 500 so Stripe retries (a dispute reads the charge to see it), unless its customer was purged. Chosen over a revoked stub because the retry, once the order exists, corrects both the order's status and the access, and touches nothing for charges the plugin didn't make.
-- **`checkout/guest`** reads the site-wide counter first (refusing `busy` without writing), then Turnstile, then the per-network limit, then counts the request site-wide. The hourly sweep runs within 26 calls and prunes expired limits (and tombstones) 100 a round until its budget is spent.
-- **`emails/link`** answers `too-many` before anything that depends on the address. **`supporters/list`** resolves the account email of memberships linked to a user but no address (manual grants by user ID) with `ctx.users.get`, at most 12 a call, continuing on the same page with a `s<skip>.<cursor>` cursor. Setup problems are listed per provider once one of its settings is filled in; a site with none gets one problem naming all three.
-- **Bridge calls** (`tests/review-fixes.test.ts`): the sweep 25 at most, one `account/purge` call 23 for 150 orders, 60 customers and 120 grants, `webhooks/patreon` 12; `account/purge` 18 and a Stripe purchase webhook 15 in `tests/routes-budget.test.ts`.
+#### Supporters
+- **`supporters/list`** (hub-only) pages through current grants, 50 a page (one `in` query of a page's addresses, P43), keeps those whose refs give the tier or a higher one, resolves each customer's user (directly, through a confirmed linked email, or for manual grants by user ID through `ctx.users.get`, at most 12 a call), and leaves out revoked grants and readers who opted out, by user or by email. The `supporterEmails` setting (default on) can turn it off.
+- **`supporters/wall`** (public, cached 5 minutes) lists public Ko-fi donations' names and messages when `supporterWall` is on.
 
-**As built (helpers for site templates, phase 2, fix chunk F6).** What the first site kit's template had worked around:
-- **`BuyButton`** (one product: `checkout/product`, else `checkout/guest` or the sign-in page, like `SupportButton`) and **`SupportLinks`** (the creator's Patreon and Ko-fi pages). The components offer guest checkout only when it can work (`guestOffer`: off when the site needs Turnstile and the page has no site key).
-- **Settings `patreonPageUrl` and `kofiPageUrl`** (`https://` only, parsed in code, type `url` in the admin form), public through `checkout/options`' `links`.
-- **`getCommentRule(Astro, collection)`** in `/astro`, over the new hub-only `comments/rule` (0 to 2 bridge calls): `{ supportersOnly, tier, minRank }` from the hook's own cached rule; `minRank` is 0 (open), 1 (any tier), the tier's rank, or `Infinity` when the setting names no existing tier, matching `decideAccess` (tested against it).
-- **`./astro/ui` is exported**, the components' DOM-free logic (`callRoute`, `startCheckout`, `signInUrl`, …), for sites' own components.
+#### Manual grants
+- `grants/manual` (and the Supporters admin page) grant a tier or product by hand to a user ID (customer `manual:user-<id>`) or an address (`manual:email-<first 32 hex of SHA-256(email)>`, matched like a patron). The grant `manual:<customer id>.tier-<slug>` or `.product-<slug>` carries the ref `tier:<slug>` or `product:<slug>`, read directly by `tiersOf`/`productsOf` (provider refs never start with those). Granting the same thing again replaces it and clears a revocation. `endsOn` (`YYYY-MM-DD`) gives access to the end of that day, UTC; a note and the granting admin's ID are kept.
+
+#### Supporter-only comments
+- Settings `supporterCommentCollections` (collection slugs) and `supporterCommentTier` (a slug; empty means any tier). The `comment:beforeCreate` hook (`errorPolicy: "abort"`, so a listed collection never fails open, P75) refuses anonymous comments there, lets Contributors and above through (role from `ctx.users.get`, hence `users:read`), and checks everyone else like `access/check`. Returning `false` makes EmDash answer `403 COMMENT_REJECTED`, which `CommentForm` shows.
+- No settings-change hook exists (P75), so the rule is kept in module memory for 30 s (per process, or per sandbox isolate): a comment on an unlisted collection costs no bridge calls once cached. `getCommentRule()` (hub-only `comments/rule`) gives pages the same rule: `{ supportersOnly, tier, minRank }`, matching `decideAccess`.
+
+#### Private feed tokens
+- `feeds/token` creates (or with `rotate`, replaces) a reader's token: 32 random bytes as lowercase base32, stored as is under the user ID so the account page can show the URL again (it guards entries kept in the same database, so a hash would protect nothing against a database reader, and show-once would break every feed reader each time). Lookups go by the SHA-256 index, then a constant-time compare. `feeds/revoke` deletes it.
+- `feeds/verify` (hub-only) `{ token, tier?, product? }` → `{ ok, userId, tiers, products, readableTiers }`, with access checked live and the same `{ ok: false }` for every failure.
+
+#### Account export and purge
+- **`account/export`** (hub-only) returns the reader's customers, memberships, orders, linked emails, preferences, manual-grant notes and whether a feed token exists, in the purge-target shape (D21). It reads within a budget and adds `truncated: true` when it couldn't read everything.
+- **`account/purge`** runs in steps that each finish before the next: cancel live Stripe subscriptions and delete the grants; anonymise orders (found by customer and by proven address, even when the customer is gone) into totals under random `anon:<hex>` keys (amount, currency, kind, status, amount refunded and the day only), deleting before writing so a failure loses totals rather than keeping personal data; delete customers; delete linked emails, preferences and the feed token. Customers and linked emails go late because they're how a retry finds the rest. Each call stays within 26 bridge calls and answers `{ ok: false, error: "incomplete", deleted }` when a step can't finish; the next call carries on (`emdash-readers` retries up to 20 times). A failed cancellation answers `stripe-error`. With live Stripe grants but no Stripe key it answers `not-configured`, so deletion stops rather than leave a subscription running.
+- **`tombstones`** is what a purge keeps, with no personal data: `purged:<SHA-256 of stripe:cus_…>` for each deleted Stripe customer (one year), which `saveCustomer` checks, so a later Stripe event for that customer (its own cancellation, a late renewal) writes no user ID or email back; and `revoked:<SHA-256 of the grant key>` → reason and time (three years) for each deleted revoked grant, re-applied when a provider creates that grant again. Manual grants leave none. The hourly sweep prunes expired tombstones.
+- Patreon memberships aren't cancelled: a patron's Patreon records come back on the next webhook or reconcile while they're still a patron, unlinked from any account.
+
+#### Admin pages
+- **Block Kit**, no React (D30): seven `admin.pages` (`/overview`, `/tiers`, `/products`, `/supporters`, `/orders`, `/linked-emails`, `/webhooks`, in a `Payments` sidebar group) and one widget (`supporters`), all answered by the private `admin` route (`src/admin-ui.ts`, pages in `src/pages/`). Pages are stateless: each answer is the whole page, rebuilt from what the interaction carries (filter values, a button's `value`, a table cursor that also carries the filters). Forms get a fresh `block_id` per render; no repeaters in forms (P25). Block Kit types are written out in `src/ui.ts`; the sandboxed test host validates every response (§12).
+- **The widget** counts current grants per tier (active and renewing memberships, and Stripe list prices per month by currency) in passes of ten pages of 100 a run, kept in KV, from the `stats` cron task, continued a minute later until done; it counts inline the first time and on **Count again**. Patreon, Ko-fi, manual and unread prices are counted as unpriced. Dashboard widgets aren't filtered by role, so Editors see the card but get a 403 inside it.
+
+#### Bridge calls
+Every route, webhook, cron task and admin action is counted at its worst case in `tests/routes-budget.test.ts`, `tests/admin-budget.test.ts` and `tests/review-fixes.test.ts`, normally and with every first conditional write lost to a concurrent writer. The largest: the sweep 25, one `account/purge` call 23 (150 orders, 60 customers and 120 grants), saving a tier with 20 new prices 17, a Stripe purchase webhook 15, `checkout/guest` 13, `webhooks/patreon` 12, `feeds/verify` 8 and a supporter-only comment up to 7.
 
 ### 9.3 Webhook processing
 
-1. **Verify the signature** over the raw bytes.
-2. **Record the event** with `compareAndSet(eventKey, null, {state: "received"})`. If the event already exists:
-   - with state **applied**, return 200;
+1. **Verify** the signature (Stripe, Patreon) or token (Ko-fi) over the raw bytes. A failure answers 400 or 401 and stores nothing; a plugin that isn't set up answers 503.
+2. **Record the event** with `compareAndSet(<provider>:<event id>, { state: "received" })` (Patreon: a hash of the trigger and body; Ko-fi: `message_id`). If it already exists:
+   - with state **applied** or **ignored**, return 200;
    - with state **received**, it's a retry after a failure, so continue.
-3. **Apply the event.** Re-fetch from the provider if needed, then write the customer, the subscription or order, and the grants.
-4. **Mark it applied** with `updateIf(state == "received")`, then return 200.
+3. **Apply the event.** Re-read from the provider where there is an API (Stripe subscriptions and sessions, Patreon members), then write the customer, the order and the grant.
+4. **Mark it** `applied` (or `ignored`) with `updateIf(state == "received")`, then return 200.
 
-**Failures** return 5xx, so the provider retries.
+**Failures** return 5xx, with the event left `received`, so the provider retries. A 503 `STORAGE_INDEXES_NOT_READY` (P23) comes before the plugin runs and records nothing. Events are deleted after 90 days by the sweep.
 
-**Cost.** Measured on Workers Paid (V2): a sandboxed Stripe-style webhook used 8 bridge calls (9 with a re-fetch), a median of about 1 ms CPU, and a median of about 0.55 s wall time. Each bridge call is a ~60 ms D1 round trip. Stripe allows 20 s, so there's plenty of room, but anything heavier goes to cron.
+**Cost.** Measured on Workers Paid (V2): a sandboxed Stripe-style webhook used 8 bridge calls (9 with a re-fetch), a median of about 1 ms CPU, and a median of about 0.55 s wall time. Each bridge call is a ~60 ms D1 round trip. Stripe allows 20 s. The heaviest built webhook, a Stripe purchase, uses 15 calls at its worst case.
 
 ### 9.4 Secrets and configuration
 
-- **Secrets.** These are all `type: "secret"` settings, AES-GCM encrypted and shown only as "set" or "not set":
-  - the Stripe **restricted** key;
-  - webhook signing secrets;
-  - Patreon tokens and webhook secret;
-  - the Ko-fi verification token.
-- **`allowedHosts`.** `api.stripe.com`, `www.patreon.com` and `ko-fi.com`. (As built: Ko-fi needs no API calls, so `ko-fi.com` isn't listed; `challenges.cloudflare.com` is, for Turnstile on guest checkouts.)
-- **Tiers.** Set up in the admin, mapping each provider's price, tier or product IDs.
+- **Secrets.** These are all `type: "secret"` settings, AES-GCM encrypted and shown only as "set" or "not set" (P18):
+  - the Stripe **restricted** key (write on Checkout Sessions, Customer portal and Subscriptions; read on Customers, Prices, PaymentIntents, Charges and Invoices; the README lists them) and the webhook signing secret;
+  - the Patreon creator access token and webhook secret;
+  - the Ko-fi verification token;
+  - the Turnstile secret key for guest checkout.
+- **`allowedHosts`:** `api.stripe.com`, `www.patreon.com` and `challenges.cloudflare.com` (Turnstile). Ko-fi needs no API calls.
+- **Capabilities:** `network:request`, `email:send` (linked-email confirmations) and `users:read` (the comment rule's role check and supporter emails for manual grants).
+- **Tiers and products** are set up in the admin, mapping each provider's price, tier or shop item IDs.
+- **Page addresses** `patreonPageUrl` and `kofiPageUrl` (`https://` only, checked in code, P130) are public through `checkout/options` for the `SupportLinks` component.
 
 ### 9.5 Lifecycle
 
 | Event | Handling |
 |---|---|
-| **Stripe**: subscription created, renewed or updated | Re-fetch, then extend or update the grant |
+| **Stripe**: subscription created, renewed or updated | Re-read the subscription, then write the grant (guarded by the read time) |
 | **Stripe**: cancellation | Valid until the end of the paid period |
-| **Stripe**: refund or chargeback | Revoke |
-| **Stripe**: failed payment | Grace period, then revoke |
-| **Patreon**: pledge create, update or delete | Update the grant; confirmed by the nightly reconcile (as built: any `members:*` trigger re-reads the member) |
-| **Ko-fi**: donation | Order, plus an optional "supporter wall" entry |
-| **Ko-fi**: subscription payment | Grant for 1 month plus grace |
-| **Ko-fi**: shop order | Product grant |
-| `account/purge` | Cancel active Stripe subscriptions, then delete customers, linked emails, grants and feed tokens. Keep anonymised order totals. |
+| **Stripe**: refund or chargeback | Mark the order and revoke the grant behind the payment (sticky until an admin clears it) |
+| **Stripe**: failed payment | `past_due`: `graceDays` from the start of the unpaid period, then no access |
+| **Stripe**: one-off checkout completed | Order, plus a product grant for a purchase |
+| **Patreon**: any `members:*` trigger | Re-read the member, then write or end the grant; confirmed by the nightly reconcile |
+| **Ko-fi**: donation or commission | Order, plus an optional supporters-wall entry for a public donation |
+| **Ko-fi**: membership payment | Grant for one month plus grace |
+| **Ko-fi**: shop order | Order plus product grant |
+| `account/purge` | Cancel live Stripe subscriptions, delete grants, anonymise orders, delete customers, linked emails, preferences and the feed token; keep tombstones without personal data |
 
 ---
 
@@ -734,24 +806,28 @@ emdash-plugins/
 - pnpm 11 workspaces, TypeScript 7 (strict, `exactOptionalPropertyTypes`), Node ≥ 22.16.
 - Biome formats and lints code and JSON. Markdown is left as written.
 - Builds use `@emdash-cms/plugin-cli` for standard plugins and plain `tsc` for libraries. Native packages get a bundler only if one turns out to be needed.
-- Tests use vitest with `@emdash-cms/plugin-test`, plus Playwright.
+- Tests use vitest with `@emdash-cms/plugin-test` (runtime tests run the plugin sandboxed in workerd), plus Node scripts against the demo site in `e2e/` (no browser driver).
 
 **CI**
-1. Lint and typecheck.
-2. **Neutrality check.** No package depends on, or mentions, a site kit or a vertical.
-3. Unit tests.
-4. Fixture-site e2e with plugins **in-process**, then again with plugins **sandboxed** under workerd.
-5. **Leak suite** (`e2e/leak-probe.mjs`). As a Subscriber and as an anonymous visitor, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, feeds, sitemap, OG, `nav` or the media API. The probe exists now; it joins CI once `emdash-readers` can create reader sessions on the demo site.
-6. A compatibility run against the latest EmDash minor, driven by Renovate.
-7. **Cloudflare preview.** Runs on demand and nightly once an account token is configured.
+Built (`.github/workflows/ci.yml`, on every push to `main` and every pull request):
+1. Lint (Biome) and the **neutrality check** (no package depends on, or mentions, a site kit or a vertical).
+2. Build, typecheck and tests, one package at a time (`pnpm test`); runtime tests run each plugin **sandboxed** under workerd.
+3. **Smoke test** of the demo site's Node build (`pnpm smoke`): setup seed and public pages on a fresh SQLite database, with every plugin **in-process**.
+4. **Leak suite** (`pnpm leaks`, `e2e/leak-suite.mjs`) on the same build: six identities, anonymous to supporter, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, taxonomies, menus, feeds, sitemaps, pages and their JSON-LD, the media API, MCP or the `/early` pages without access (V12).
+5. **Preview builds** through pkg.pr.new for pull requests (when the repository variable `PKG_PR_NEW` is `true`).
+
+Run by hand: `e2e/readers-e2e.mjs`, `e2e/account-e2e.mjs` and `e2e/supporter-emails-e2e.mjs` against the demo's dev server (they read emails from the dev console, P24). Not built yet: a compatibility run against the latest EmDash minor (Renovate opens the upgrade pull requests, and CI runs on them), and a **Cloudflare preview** run, on demand and nightly once an account token is configured.
 
 **Releases**
-- changesets publish each package independently to npm. Standard plugins also go to the EmDash registry.
+- Changesets versions each package independently. On every push to `main`, `.github/workflows/release.yml` opens or updates a "Version packages" pull request, or, once that is merged, publishes the new versions to npm with **trusted publishing** (OIDC) and provenance. Trusted publishing only works for a package that already exists on npm, so a package's first release is published by hand (a short-lived token or `npm stage publish`), and its trusted publisher is added just before its next release.
+- Packages that aren't ready stay `"private": true` at version 0.0.0, because the release workflow publishes every non-private package whose version isn't on npm yet (a new one fails with `E404`, since it has no trusted publisher).
+- Standard plugins will also go to the EmDash registry once the publisher identity (a DID) exists; `emdash-plugin.jsonc` holds a placeholder until then.
 - Every PR publishes **preview builds** through pkg.pr.new, so site kits can test unreleased changes before they ship.
 
 **Working with site kits**
 - `emdash-webcomic-kit` depends on **published** versions and moves forward with Renovate.
-- **Local development.** Check out both repos side by side (`~/…/emdash-plugins`, `~/…/emdash-webcomic-kit`). The kit's opt-in `dev:link` script links local builds.
+- **Unpublished packages.** While a package isn't on npm, the kit's work branch installs it from `pnpm pack` tarballs vendored into the template (`pnpm vendor:plugins` in the kit), and switches to the npm version once it's published. Pull requests here also get pkg.pr.new preview builds.
+- **Local development.** Check out both repos side by side (`~/…/emdash-plugins`, `~/…/emdash-webcomic-kit`).
 - **Breaking changes** ship with a changeset and a migration note, and the kit picks them up in a dedicated PR.
 
 ---
@@ -763,7 +839,7 @@ emdash-plugins/
 - Plugin IDs for config installs: `mm-<name>`, for example `/_emdash/api/plugins/mm-payments/webhooks/stripe`.
 - Registry installs get an `r_…` ID, which the `/astro` helpers resolve. Use **one install path per site**.
 
-**Compatibility.** Each package declares `peerDependencies: { emdash: "^1.6.0" }` and manifest `requires: { "env:emdash": ">=1.6.0" }`. The range is widened only after CI passes.
+**Compatibility.** Each package declares `peerDependencies: { emdash: "^1.6.0" }` and manifest `requires: { "env:emdash": ">=1.6.0" }`; `emdash-readers`, which relies on 1.7.0 behaviour (P19, P20), declares `^1.7.0` (and `@emdash-cms/auth` `^1.7.0`). The range is widened only after CI passes, and its floor is raised only when a package starts to need a newer EmDash.
 
 **Settings.** camelCase keys. Defaults also live in code, because EmDash returns nothing for a setting until the form is saved. Secrets always use `type: "secret"`. Every collection, field or taxonomy reference is a setting whose default matches the content profile.
 
@@ -795,9 +871,8 @@ emdash-plugins/
 **Crypto.** Always use the toolkit: WebCrypto HMAC-SHA256, pure-JS MD5 and constant-time compare. Never `node:*`, and never `subtle.timingSafeEqual`.
 
 **Data**
-- Every plugin has an admin JSON export route.
-- Plugins that store per-reader data have a hub-only `account/purge` route.
-- Every plugin offers an optional uninstall cleanup.
+- Plugins that store per-reader data have hub-only `account/export` and `account/purge` routes in the shared shape (D21).
+- An admin JSON export of everything (`emdash-notify` and `emdash-engagement` have one) and an optional uninstall cleanup are goals, not built in every plugin yet.
 
 **Accessibility and i18n.** Components meet WCAG 2.2 AA. Strings are translatable.
 
@@ -818,7 +893,7 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 |---|---|---|
 | **0. Foundations** | Repo, CI (including the neutrality check), `emdash-plugin-toolkit`, the fixture site, the leak-suite harness, preview releases, and the verification spikes in §14 | Spikes answered; fixture site runs on Node and Workers Paid |
 | **1** (done, 4 December 2026) | `emdash-series` (built), `emdash-feeds` (built), `emdash-notify` (Resend or the site's own email, built), `emdash-engagement` (built) | Published and used by the webcomic kit's phase 1 |
-| **2** (next) | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes |
+| **2** (built 5 December 2026) | `emdash-readers`, `emdash-bookmarks`, `emdash-releases`, `emdash-payments` (built, not published yet), supporter emails in `emdash-notify` | Early access works end to end with Stripe and Patreon on Cloudflare, and the leak suite passes. The leak suite passes in CI (V12); the Stripe, Patreon and Cloudflare checks need the site owner's accounts (V16–V18) |
 | **3** | `emdash-syndicate`, `emdash-transcripts`, the engagement funnel, `emdash-protected-media` if needed, `emdash-storefront` | 1.0 of the shared packages |
 | **4** | `emdash-activitypub` | — |
 
@@ -839,8 +914,13 @@ The phases follow the product roadmap of the first site kit, [`emdash-webcomic-k
 | V10 | ~~Native purge calls on D1~~ **Done.** It works from a native route and from a template endpoint, at about 120–240 ms per target. | Preview deploy |
 | V11 | ~~Scheduling hooks~~ **Done (local).** `content:afterSchedule` fires for REST scheduling and for `ctx.content.schedule()`. A flat-input `update()` of `early_access_at` survives publish. | Local spike |
 | V12 | ~~Leak baseline~~ **Done (local + Cloudflare).** Anonymous visitors got 0 leaks. A Subscriber reached unpublished images only through the media API (plus MCP with a bearer token), and no text leaked. With `readerGuard()`, 0 leaks. MCP with a Subscriber token and behaviour after the scheduled publish fires are still untested on Cloudflare. **Re-run 2026-12-04 on 1.7.0 with the `emdash-readers` package** (`e2e/leak-suite.mjs`, local dev server): a reader who signed up by magic link, as a session and as a device-flow bearer token, and an anonymous visitor each got 0 leaks in 187 probes; an admin token found the canaries in 51. **Leak suite in CI (2026-12-05, P2-11):** `e2e/leak-suite.mjs` runs on the demo site's Node build after the smoke test, and `emdash-webcomic-kit` runs the same suite on its template. Six identities (anonymous, anonymous with the edit-mode cookie, a Subscriber's session and bearer token, a supporter's session and bearer token) each got 0 leaks in about 320 probes (demo) and 390 (template), across REST, search, taxonomies, menus, feeds, sitemaps, pages and their JSON-LD, the media API, MCP and the `/early` pages; the route cache never served a supporter's render to an anonymous visitor, and preview links stayed uncached. Controls: the admin finds canaries of every group, the supporter's session reads the open early-access and members-only entries, and a Subscriber sees the published entry. Supporter feeds are skipped until they exist. A remote mode takes the identities from environment variables for the Cloudflare run, which is still to do (MCP with a Subscriber token there, and the Workers cache). | Local + preview |
+| V14 | ~~Bridge-call budgets of the phase 2 plugins~~ **Done (tests).** Every route, hook, cron task and admin action of `emdash-releases`, `emdash-payments`, `emdash-bookmarks` and `emdash-notify` runs at its worst case against a counting context, sandboxed in workerd; none goes past 28 calls (payments' largest is the sweep at 25). Not yet measured on Cloudflare. | plugin-test runtime host |
+| V15 | ~~Reader accounts end to end~~ **Done (local).** `e2e/readers-e2e.mjs` (108 checks: sign-in, policies, rate limits, display names, the guard, fail-closed settings) and `e2e/account-e2e.mjs` (58 checks: export, deletion with purge targets, retries) on the demo's dev server; sign-in pages and their caching in the smoke test. | Local dev server |
+| V16 | **Open.** Stripe in test mode on Cloudflare: checkout, the webhook endpoint and its events, the portal, a cancellation, a refund. Needs a Stripe test-mode account (the site owner enters the keys). | Demo redeploy |
+| V17 | **Open.** Patreon with a real pledge (Patreon has no sandbox): webhook, reconcile and matching by email or linked email. Ko-fi's test webhook. | Demo redeploy |
+| V18 | **Open.** On Workers: supporter emails from EmDash's cron (`supporterEmails()`), the route cache's purge after a scheduled publish (`cache.purge`, which local wrangler lacks), and the leak suite in remote mode (MCP with a Subscriber token, the Workers cache). | Demo redeploy |
 
-V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash-webcomic-kit`.
+V3 (animated GIF and large-image transforms on Cloudflare) and V13 (the comics field widget) are tracked in `emdash-webcomic-kit`.
 
 ---
 
@@ -870,5 +950,17 @@ V3 (animated GIF and large-image transforms on Cloudflare) is tracked in `emdash
 | D16 | `emdash-readers` ships `readerGuard()`, which blocks the media API, MCP and admin for readers | Subscribers hold `media:read`, and readers don't belong in the admin | Leaving core defaults |
 | D17 | Pure-JS MD5 and constant-time compare in the toolkit are the main crypto | Node's WebCrypto lacks MD5 and `timingSafeEqual`; plugin-cli rejects `node:*` | Feature detection with a `node:crypto` fallback |
 | D19 | Resend is the default and first email provider for `emdash-notify` | Easiest to set up; others can follow behind the same adapter | Brevo, Amazon SES |
+| D21 | Plugins that keep reader data implement two hub-only routes in one shape: `account/export` and `account/purge`, `{ userId, email? }` → `{ ok: true, data }` / `{ ok: true, deleted }` or `{ ok: false, error }` (`incomplete` means "call again"), idempotent | One account-deletion path for bookmarks, payments, notify and readers, with no plugin calling another (P2) | Each plugin deleting on its own schedule; a shared bus |
+| D22 | Account deletion is confirmed by an emailed link and a button; `emdash-readers` purges the site's targets in the site's order (targets with effects outside the site, such as cancelling Stripe subscriptions, last), stops at the first failure, and deletes the user only after every purge succeeded | Never orphan personal data or cancel a membership for an account that then stays; EmDash has no user-deletion API (P22) | Disabling the account first; deleting the user first |
+| D23 | Payments keys customers by provider customer ID, keeps one grant per subscription or purchase with the provider refs paid for, and maps refs to tiers and products at check time | Provider IDs are stable while emails change; changing a tier's prices applies to existing supporters at once | Email-hash customers and a grant per tier (the first design, §9.2) |
+| D24 | Revocations (refunds, disputes, an admin's) are sticky: provider syncs never clear them, only an admin does | A later sync of the same subscription must not hand access back | Recomputing access from provider state alone |
+| D25 | A purge keeps tombstones without personal data: hashed Stripe customer IDs (a year) and hashed revoked-grant keys (three years) in payments, hashed opted-out addresses in notify | A late provider event or a returning patron must not bring back personal data or undo an opt-out or revocation | Deleting everything and accepting the reappearance |
+| D26 | Readers' sign-in settings live in a small native settings plugin, and sign-in fails closed when it can't be read (off when the plugin is disabled, `503` on other failures) | Change policy without redeploying, keep the Turnstile secret encrypted, and never fall back to a more open policy | `readers()` options only; falling back to them |
+| D27 | A magic link opens a confirm page with a button (`POST`) that names the account, instead of signing in on `GET` | Mail scanners can't use tokens up, and a forwarded link can't silently sign someone in to another account | Signing in on `GET` |
+| D28 | The early-access helpers are safe by default: `getEarlyEntry()` returns one empty `locked` answer for an entry not open yet, one the site's `canRead` refuses and a slug that doesn't exist; `listEarlyAccess()` names only what `canRead` allows | A guessed slug (made from a title) must not confirm that an unpublished entry exists | Distinct `not-found` and `not-yet` answers |
+| D29 | Supporter emails are composed by trusted site code (`sendSupporterEmails()`), joining releases `gated/opened`, payments `supporters/list` and notify `supporters/queue`, with their own subscription scope and at-most-once deliveries | No plugin-to-plugin calls (P2); supporters must be able to stop these emails without leaving the public announcements | A digest; announcing through notify's public scope |
+| D30 | Standard plugins build admin screens with Block Kit (pages and widgets answered by an `admin` route), not React | Works sandboxed and from the registry; the host validates responses | A native React admin |
+| D31 | Every sandboxed handler counts its own bridge calls and stops before 30, and budget tests pin each route, hook and cron task at its worst case | Cloudflare kills the 31st call (P4, P26), and the test host doesn't enforce the limit | Relying on in-process installs (D6) |
+| D32 | Private supporter feed tokens are stored as they are (keyed by user ID, looked up by hash, compared in constant time), and access is checked live on every request | The account page can show the URL again, and a hash protects nothing the same database doesn't already hold | Show-once hashed tokens |
 
-Site-kit decisions (D13, D15, D18, D20) are in the `emdash-webcomic-kit` architecture document.
+D21–D32 were taken while building phase 2. Site-kit decisions (D13, D15, D18, D20) are in the `emdash-webcomic-kit` architecture document.

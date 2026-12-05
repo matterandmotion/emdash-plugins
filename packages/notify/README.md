@@ -95,8 +95,8 @@ Pages that show these results must send `Cache-Control: private, no-store`. The 
 
 Notify can also email a site's supporters, for example when an entry opens to them early. Plugins can't call each other, so trusted site code joins three of them, calling their hub-only routes in-process:
 
-1. [`emdash-releases`](../releases/README.md) `gated/opened`: early-access entries that opened since the last run (title, slug, tier; no content);
-2. [`emdash-payments`](../payments/README.md) `supporters/list`: who holds each entry's tier (readers who opted out there, and revoked memberships, are left out);
+1. [`emdash-releases`](https://github.com/matterandmotion/emdash-plugins/tree/main/packages/releases#readme) `gated/opened`: early-access entries that opened since the last run (title, slug, tier; no content);
+2. [`emdash-payments`](https://github.com/matterandmotion/emdash-plugins/tree/main/packages/payments#readme) `supporters/list`: who holds each entry's tier (readers who opted out there, and revoked memberships, are left out);
 3. notify `supporters/queue`: one message per entry, sent by notify's `supporters` task.
 
 `sendSupporterEmails(options)` from `@matterandmotion/emdash-notify/astro` does all three, and keeps its place in notify between runs. Run it periodically, in one of two ways:
