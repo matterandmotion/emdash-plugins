@@ -12,7 +12,7 @@ interface Props {
 	reader: Reader;
 }
 const { reader } = Astro.props;
-const error = accountError(Astro);
+const error = accountError(Astro, "data");
 const staff = reader.role >= ROLE_CONTRIBUTOR;
 ---
 

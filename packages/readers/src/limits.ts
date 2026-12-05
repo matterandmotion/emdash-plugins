@@ -167,3 +167,22 @@ export async function checkSendLimits(
 		return { ok: false, scope: "email", retryAfter: retryAfter(rule) };
 	return { ok: true };
 }
+
+/**
+ * Counts one action of `scope` (an export, a deletion email, a name change)
+ * against an account, under a salted hash of its ID.
+ */
+export async function checkAccountLimit(
+	store: TypedStore<LimitDoc>,
+	input: { salt: string; scope: string; userId: string; rule: RateLimitRule },
+	now = Date.now(),
+): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
+	const key = `${input.scope}:${await subjectHash(input.salt, input.userId)}`;
+	const windowMs = input.rule.windowSeconds * 1000;
+	if (await withinLimit(store, key, input.rule.max, { now, windowMs })) return { ok: true };
+	const retryAfter = Math.max(
+		1,
+		Math.ceil(((Math.floor(now / windowMs) + 1) * windowMs - now) / 1000),
+	);
+	return { ok: false, retryAfter };
+}

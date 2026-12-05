@@ -22,6 +22,7 @@ const ENTRYPOINTS: Record<PageKey, string> = {
 	exportData: `${PACKAGE}/routes/account-export`,
 	deleteAccount: `${PACKAGE}/pages/delete-account.astro`,
 	accountDeleted: `${PACKAGE}/pages/account-deleted.astro`,
+	displayName: `${PACKAGE}/routes/account-name`,
 };
 
 /** Whether the site has its own page for `route` in `pagesDir`. */

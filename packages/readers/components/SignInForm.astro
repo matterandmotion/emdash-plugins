@@ -32,8 +32,28 @@ const signUpNote = {
 			</p>
 		) : state.token ? (
 			<form class="readers-form" method="post" action={state.actions.verify} data-readers="confirm">
-				<p>Confirm that you want to sign in on this device.</p>
+				<p>
+					{state.newAccount
+						? "Confirm to create your account and sign in on this device."
+						: "Confirm that you want to sign in on this device."}
+				</p>
 				<input type="hidden" name="token" value={state.token} />
+				{state.newAccount && (
+					<label class="readers-field" data-readers="display-name-field">
+						<span>Display name (optional)</span>
+						<input
+							type="text"
+							name="name"
+							maxlength={state.nameMaxLength}
+							autocomplete="nickname"
+							aria-describedby="readers-new-name-help"
+						/>
+						<span class="readers-muted" id="readers-new-name-help">
+							Shown next to your comments, to everyone, so not your email address. You need one to
+							comment, and can set or change it later on your account page.
+						</span>
+					</label>
+				)}
 				<button class="readers-button" type="submit">Sign in</button>
 			</form>
 		) : state.reader ? (

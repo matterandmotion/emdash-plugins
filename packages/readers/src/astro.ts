@@ -4,6 +4,7 @@
  * `Cache-Control: private, no-store` (`noStore(Astro)`) and have no route
  * cache rule.
  */
+import { createKyselyAdapter } from "@emdash-cms/auth/adapters/kysely";
 import {
 	confirmDeletion,
 	countComments,
@@ -12,8 +13,15 @@ import {
 	PAYMENTS_PLUGIN_ID,
 	requestDeletion,
 } from "./account.js";
+import {
+	DISPLAY_NAME_ANCHOR,
+	DISPLAY_NAME_MAX_LENGTH,
+	displayNameUrl,
+	needsDisplayName,
+	parseDisplayName,
+} from "./display-name.js";
 import { isSameOrigin } from "./handlers.js";
-import { type ErrorCode, errorMessage, purgeErrorMessage } from "./messages.js";
+import { type ErrorCode, errorMessage, isNameError, purgeErrorMessage } from "./messages.js";
 import {
 	configFromEmDash,
 	PATHS,
@@ -26,13 +34,23 @@ import {
 	fullRuntime,
 	loadSettings,
 	type ReadersRuntime,
+	readerStores,
 	readFields,
 	usesExternalAuth,
 } from "./server.js";
-import { isTokenShaped } from "./tokens.js";
+import { isTokenShaped, peekToken } from "./tokens.js";
 import { TURNSTILE_FIELD } from "./turnstile.js";
 
-export { PATHS, ROLE_CONTRIBUTOR, TURNSTILE_FIELD };
+export {
+	DISPLAY_NAME_ANCHOR,
+	DISPLAY_NAME_MAX_LENGTH,
+	displayNameUrl,
+	needsDisplayName,
+	PATHS,
+	parseDisplayName,
+	ROLE_CONTRIBUTOR,
+	TURNSTILE_FIELD,
+};
 
 /** The parts of the `Astro` global the helpers use. */
 export interface AstroLike {
@@ -94,6 +112,13 @@ export interface SignInPageState {
 	reader: Reader | null;
 	/** A sign-in token from the emailed link (`?token=`): show the confirm button. */
 	token: string | null;
+	/**
+	 * The link creates a new account: the confirm form also asks for a display
+	 * name (optional). Only the link's holder learns this, after following it.
+	 */
+	newAccount: boolean;
+	/** The longest display name allowed. */
+	nameMaxLength: number;
 	/** Where to go after signing in (`?next=`, a local path). */
 	next: string | null;
 	errorCode: string | null;
@@ -112,6 +137,21 @@ export interface SignInPageState {
 	actions: { send: string; verify: string; signOut: string };
 }
 
+/**
+ * Whether a sign-in link (still valid, not used up) would create an account:
+ * it was sent to an address with no account, and none exists yet.
+ */
+async function linkCreatesAccount(runtime: ReadersRuntime, token: string): Promise<boolean> {
+	try {
+		const doc = await peekToken(readerStores(runtime.db).tokens, token);
+		if (!doc || doc.userId !== null) return false;
+		return !(await createKyselyAdapter(runtime.db).getUserByEmail(doc.email));
+	} catch (error) {
+		console.error("[emdash-readers] couldn't read the sign-in link:", error);
+		return false;
+	}
+}
+
 export async function getSignInState(astro: AstroLike): Promise<SignInPageState> {
 	const params = astro.url.searchParams;
 	const token = params.get("token");
@@ -125,11 +165,14 @@ export async function getSignInState(astro: AstroLike): Promise<SignInPageState>
 			supported: !usesExternalAuth(runtime.config),
 			signUp: settings.signUp,
 			turnstileSiteKey: settings.turnstileSiteKey,
+			newAccount: isTokenShaped(token) ? await linkCreatesAccount(runtime, token) : false,
 		};
 	});
 	return {
 		reader: getReader(astro),
 		token: isTokenShaped(token) ? token : null,
+		newAccount: facts?.newAccount ?? false,
+		nameMaxLength: DISPLAY_NAME_MAX_LENGTH,
 		next: next ? safeLocalPath(next, "") || null : null,
 		errorCode,
 		error: errorMessage(errorCode),
@@ -155,13 +198,59 @@ export function roleName(role: number): string {
 	return "Reader";
 }
 
-/** The account page's message for `?error=` (export and deletion errors), or null. */
+/**
+ * The account page's message for `?error=`, or null. `section` keeps each
+ * section to its own errors: `"data"` (export and deletion) or `"name"` (the
+ * display name). Without it, any known code.
+ */
 export function accountError(
 	astro: Pick<AstroLike, "url">,
+	section?: "data" | "name",
 ): { code: string; message: string } | null {
 	const code = astro.url.searchParams.get("error");
+	if (section && isNameError(code) !== (section === "name")) return null;
 	const message = errorMessage(code);
 	return code && message ? { code, message } : null;
+}
+
+/** What the account page's display-name section shows. */
+export interface DisplayNameState {
+	/** The current display name, or null. */
+	name: string | null;
+	/** Staff accounts are named by an administrator in the admin: no form. */
+	staff: boolean;
+	/** Just saved (`?name=saved`) or removed (`?name=removed`). */
+	notice: "saved" | "removed" | null;
+	errorCode: string | null;
+	error: string | null;
+	/** Where to go once a name is saved (`?next=`, a local path), such as the page with the comment form. */
+	next: string | null;
+	maxLength: number;
+	/** Where the form posts. */
+	action: string;
+	/** The section's `id`, for links to it. */
+	anchor: string;
+}
+
+export function getDisplayNameState(
+	astro: Pick<AstroLike, "url">,
+	reader: Pick<Reader, "name" | "role">,
+): DisplayNameState {
+	const params = astro.url.searchParams;
+	const notice = params.get("name");
+	const error = accountError(astro, "name");
+	const next = params.get("next");
+	return {
+		name: reader.name,
+		staff: isStaff(reader),
+		notice: notice === "saved" || notice === "removed" ? notice : null,
+		errorCode: error?.code ?? null,
+		error: error?.message ?? null,
+		next: next ? safeLocalPath(next, "") || null : null,
+		maxLength: DISPLAY_NAME_MAX_LENGTH,
+		action: PATHS.displayName,
+		anchor: DISPLAY_NAME_ANCHOR,
+	};
 }
 
 /** What the deletion page explains, besides the account itself. */

@@ -1,19 +1,22 @@
 ---
 /**
- * The account page's frame: who is signed in, the sections a site adds in
- * the default slot, the "Your data" section (export and deletion) and the
- * sign-out button. A site's own `/account` page can use it and add sections:
+ * The account page's frame: who is signed in, the "Display name" section,
+ * the sections a site adds in the default slot, the "Your data" section
+ * (export and deletion) and the sign-out button. A site's own `/account`
+ * page can use it and add sections:
  *
  * <AccountShell reader={reader}>
  *   <section class="readers-section"><h2>Membership</h2>…</section>
  * </AccountShell>
  *
  * `data={false}` leaves out the "Your data" section (place `AccountData`
- * yourself, or drop it when the export and deletion pages are turned off).
+ * yourself, or drop it when the export and deletion pages are turned off),
+ * and `displayName={false}` the "Display name" section (`DisplayName`).
  */
 import type { Reader } from "@matterandmotion/emdash-readers/astro";
 import { PATHS, roleName } from "@matterandmotion/emdash-readers/astro";
 import AccountData from "./AccountData.astro";
+import DisplayName from "./DisplayName.astro";
 import "./readers.css";
 
 interface Props {
@@ -21,8 +24,10 @@ interface Props {
 	title?: string;
 	/** Show the "Your data" section (export and deletion). Default true. */
 	data?: boolean;
+	/** Show the "Display name" section. Default true. */
+	displayName?: boolean;
 }
-const { reader, title = "Your account", data = true } = Astro.props;
+const { reader, title = "Your account", data = true, displayName = true } = Astro.props;
 const since = reader.createdAt ? new Date(reader.createdAt) : null;
 const sinceDate = since && !Number.isNaN(since.getTime()) ? since.toISOString().slice(0, 10) : null;
 ---
@@ -51,6 +56,7 @@ const sinceDate = since && !Number.isNaN(since.getTime()) ? since.toISOString().
 			</>
 		)}
 	</dl>
+	{displayName && <DisplayName reader={reader} />}
 	<slot />
 	{data && <AccountData reader={reader} />}
 	<form class="readers-section" method="post" action={PATHS.signOut} data-readers="sign-out">

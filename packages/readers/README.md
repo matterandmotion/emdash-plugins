@@ -1,6 +1,6 @@
 # @matterandmotion/emdash-readers
 
-Reader accounts for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers sign in with a link sent to their email address; the first link creates their account. Accounts are ordinary EmDash users with the **Subscriber** role, so comments, `Astro.locals.user` and private plugin routes work for them as they do for anyone. Readers can download their data and delete their account from the account page. A guard keeps readers out of the admin, the media library API and MCP.
+Reader accounts for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers sign in with a link sent to their email address; the first link creates their account. Accounts are ordinary EmDash users with the **Subscriber** role, so comments, `Astro.locals.user` and private plugin routes work for them as they do for anyone. Readers choose a public display name to comment under, and can download their data and delete their account from the account page. A guard keeps readers out of the admin, the media library API and MCP.
 
 > **Status: pre-release (0.x), not on npm yet.** Options, settings and routes may change between minor versions.
 
@@ -56,7 +56,7 @@ The plugin and the provider are native (they run in-process and can't be sandbox
 1. A reader enters their address on `/sign-in`.
 2. The site answers at once, with the same message for every address. Only afterwards, past the response, does it look the address up and send the email, so neither the answer nor its timing tells anyone whether an address has an account.
 3. The email holds a link to `/sign-in?token=…`. Opening it shows a **Sign in** button rather than signing in straight away, so mail scanners that open links don't use the token up.
-4. The button signs the reader in, creating their Subscriber account first if the sign-up policy allows it (the policy is checked again at this point). Following the link proves the reader controls the address, so the account's email counts as verified.
+4. The button signs the reader in, creating their Subscriber account first if the sign-up policy allows it (the policy is checked again at this point). Following the link proves the reader controls the address, so the account's email counts as verified. When the link creates the account, the page also asks for a [display name](#display-names-and-comments) (optional).
 
 Details:
 - **Tokens** are 256-bit random strings that work once and expire after 15 minutes. Only their SHA-256 hash is stored, in the provider's own storage, so EmDash's built-in sign-in routes never accept them.
@@ -88,20 +88,21 @@ Without the settings plugin, sign-in still works with the options below and no T
 |---|---|---|
 | `signUp` | `"open"` | The sign-up policy until an admin saves the settings. |
 | `allowedDomains` | `[]` | Default allowed domains. |
-| `rateLimits` | see below | `{ perEmail, perIp, exportsPerAccount, deletionEmailsPerAccount }`, each `{ max, windowSeconds }`. |
+| `rateLimits` | see below | `{ perEmail, perIp, exportsPerAccount, deletionEmailsPerAccount, nameChangesPerAccount }`, each `{ max, windowSeconds }`. |
 | `afterSignIn` | `/account` | Where readers land after signing in, unless the form carried `next`. |
 | `afterSignOut` | `/` | Where readers land after signing out. |
 | `layout` | the package's plain layout | A layout component for the pages, relative to the project root. It gets `title` and `description` props and the page in its default slot. |
-| `pages` | all `true` | `{ signIn, checkEmail, account, signOut, exportData, deleteAccount, accountDeleted }`: set one to `false` to leave it out. |
+| `pages` | all `true` | `{ signIn, checkEmail, account, signOut, exportData, deleteAccount, accountDeleted, displayName }`: set one to `false` to leave it out. |
 | `purgeTargets` | `[]` | Plugin IDs that hold per-reader data, in the order deletion purges them. See [Account export and deletion](#account-export-and-deletion). |
 
 ## Pages
 
 | Path | What it does |
 |---|---|
-| `/sign-in` | The email form; with `?token=`, the confirm button; with `?next=/path`, where to go afterwards. Says so when the site has no email provider. |
+| `/sign-in` | The email form; with `?token=`, the confirm button (and, when the link creates the account, an optional display name field); with `?next=/path`, where to go afterwards. Says so when the site has no email provider. |
 | `/sign-in/check-email` | Where the form lands: "a sign-in link is on its way". |
-| `/account` | Who is signed in, the "Your data" section (export and deletion) and the sign-out button. Anonymous visitors go to `/sign-in?next=/account`. |
+| `/account` | Who is signed in, the "Display name" section, the "Your data" section (export and deletion) and the sign-out button. Anonymous visitors go to `/sign-in?next=/account`. |
+| `/account/name` | `POST` from the site's own pages sets, changes or (when empty) removes the display name, then comes back to `/account#display-name`, or goes on to `next`. `GET` leads to the section. |
 | `/sign-out` | `POST` from the site's own pages signs out (the `Origin` must be the site's). `GET` leads to `/account`. |
 | `/account/export` | `POST` from the site's own pages downloads the signed-in reader's data as JSON. `GET` leads to `/account`. |
 | `/account/delete` | Signed in: what deleting does, and the button that emails a confirmation link. With `?token=` (from that email, any browser): the confirm button. |
@@ -129,16 +130,58 @@ if (!reader) return Astro.redirect("/sign-in?next=/account", 303);
 </Base>
 ```
 
-`SignInForm.astro` takes `state={await getSignInState(Astro)}` the same way, and `DeleteAccount.astro` takes `state={await getDeletePageState(Astro)}` (redirect first when `state.view === "redirect"`, and set `Astro.response.status = state.status`). `AccountShell` includes the "Your data" section (`AccountData.astro`); pass `data={false}` to leave it out or place it yourself.
+`SignInForm.astro` takes `state={await getSignInState(Astro)}` the same way, and `DeleteAccount.astro` takes `state={await getDeletePageState(Astro)}` (redirect first when `state.view === "redirect"`, and set `Astro.response.status = state.status`). `AccountShell` includes the "Display name" section (`DisplayName.astro`) and the "Your data" section (`AccountData.astro`); pass `displayName={false}` or `data={false}` to leave one out or place it yourself.
 
 **Styling.** The markup is plain HTML with `readers-` classes, styled through CSS custom properties you can set on `:root`: `--readers-max-width`, `--readers-padding`, `--readers-gap`, `--readers-radius`, `--readers-border`, `--readers-accent`, `--readers-on-accent`, `--readers-muted`, `--readers-error`, `--readers-notice`, and, in the default layout, `--readers-font`, `--readers-text` and `--readers-background`.
+
+## Display names and comments
+
+A reader's display name is the EmDash user's `name`: public, shown next to their comments. EmDash's `CommentForm` posts a signed-in user's name as the comment's author name and shows no name field, and the comments API refuses an empty one, so **a signed-in reader without a name can't comment with the stock form** (it answers `400 Invalid request data`).
+
+Readers choose a name in two places:
+- **On first sign-in.** When the emailed link creates the account, its confirm page has an optional "Display name" field. Only that page knows the account is new, and only after the reader followed the link, so nothing tells anyone else which addresses have accounts. An unusable name sends the reader back to the same page with the reason; the link isn't used up.
+- **On the account page.** The "Display name" section (`DisplayName.astro`, inside `AccountShell`) posts to `/account/name` with the same origin check as the other account forms. Leaving the field empty removes the name. Changes are limited to 10 an hour per account (`rateLimits.nameChangesPerAccount`); saving the same name again doesn't count. Comments already posted keep the name they were posted under (EmDash stores it with each comment).
+
+**The rules.** Leading and trailing whitespace is trimmed and runs of whitespace inside become one space. Then the name must have 1 to 50 characters (Unicode code points, so a valid name always fits the comments API's 100-unit limit), no control characters or line breaks, no invisible formatting characters (bidi overrides, zero-width spaces; the zero-width joiners that emoji and some scripts need are fine), at least one visible character, and nothing that looks like an email address (`someone@example.org` anywhere in it, full-width `＠` included), since a reader typing their address would publish it. `parseDisplayName()` (from `/astro` or `/browser`) applies them.
+
+**Names that copy staff or the site.** Not blocked. EmDash's comment list marks every comment from an account the same way ("Site member"), staff included, so a list of reserved names would protect little and is easy to get around with look-alike letters. Comments go through the collection's moderation setting, an administrator can rename any account in the admin (*Users*), and disabling or deleting the account works as for any user.
+
+**Staff accounts** are left alone: the section shows a note instead of the form, and `/account/name` refuses them. An administrator names staff in the admin.
+
+**Showing the prompt instead of a form that fails.** On a page rendered for the visitor, check the signed-in reader on the server:
+
+```astro
+---
+import { CommentForm } from "emdash/ui/comments";
+import { getReader, needsDisplayName } from "@matterandmotion/emdash-readers/astro";
+import DisplayNamePrompt from "@matterandmotion/emdash-readers/components/DisplayNamePrompt.astro";
+---
+{needsDisplayName(getReader(Astro))
+	? <DisplayNamePrompt />
+	: <CommentForm collection="posts" contentId={post.id} />}
+```
+
+`DisplayNamePrompt` says "Set a display name to comment." with a link to `/account?next=<this page>#display-name`; once the name is saved the reader comes back (`next`, `text` and `link` props change the target and wording). EmDash never stores a render for a signed-in visitor in the route cache, so the prompt can't reach anyone else. If your cache can serve its anonymous copy to signed-in readers, they get the form's own name and email fields, which work for them: the comment is posted under the typed name, with the account's address and link.
+
+**In the browser**, for a comment area decided client-side (for example on a page served from a shared cache), use EmDash's own `GET /_emdash/api/auth/me`, which answers for the session cookie with `{ data: { id, email, name, role, … } }` and `401` when nobody is signed in (EmDash's visual-editing toolbar uses it the same way). `@matterandmotion/emdash-readers/browser` wraps it:
+
+```js
+import { displayNameUrl, fetchSignedInUser, needsDisplayName } from "@matterandmotion/emdash-readers/browser";
+
+const user = await fetchSignedInUser(); // null when signed out
+if (needsDisplayName(user)) {
+	// Replace the comment form with a link to displayNameUrl(location.pathname).
+}
+```
+
+It's one request per call, so call it when it matters (when the visitor opens the comment form, say), not on every page view.
 
 ## Account export and deletion
 
 The account page's "Your data" section has two buttons.
 
 **Export my data** downloads a JSON file (`Content-Disposition: attachment`, `Cache-Control: private, no-store`) with:
-- the account: ID, email, name, avatar URL, role, whether the address is verified, when it was created, updated and last signed in. Nothing about sessions, tokens or passkeys;
+- the account: ID, email, display name, avatar URL, role, whether the address is verified, when it was created, updated and last signed in. Nothing about sessions, tokens or passkeys;
 - the reader's comments (any status), without their IP hashes, user agents or moderation data;
 - each purge target's `account/export` answer, by plugin ID, as `{ status: "ok", data }`, `{ status: "error", error }` or `{ status: "unavailable", reason: "no-export-route" }`. A target that fails or has no export is listed, not fatal.
 
@@ -199,7 +242,7 @@ Options: `minRole` (default 20, Contributor) and `extraPaths` (more prefixes to 
 | Route | Access | Purpose |
 |---|---|---|
 | `POST /_emdash/api/auth/readers/send` | Public, same origin | `{ email, next?, "cf-turnstile-response"? }` as a form (redirects) or JSON. Answers `{ success, message }` for every address; `400 INVALID_EMAIL`, `400 TURNSTILE_FAILED`, `429 RATE_LIMITED` (with `Retry-After`) or `503 EMAIL_NOT_CONFIGURED`. |
-| `POST /_emdash/api/auth/readers/verify` | Public, same origin | `{ token }`: signs in. `400 INVALID_TOKEN`, `410 TOKEN_EXPIRED`, `403 SIGNUP_CLOSED` or `403 ACCOUNT_DISABLED`. |
+| `POST /_emdash/api/auth/readers/verify` | Public, same origin | `{ token, name? }`: signs in; `name` is the display name of an account the link creates (ignored for existing accounts). `400 NAME_TOO_LONG`, `NAME_INVALID_CHARACTERS` or `NAME_LOOKS_LIKE_EMAIL` (checked first, so the link still works; a form post goes back to the confirm page), `400 INVALID_TOKEN`, `410 TOKEN_EXPIRED`, `403 SIGNUP_CLOSED` or `403 ACCOUNT_DISABLED`. |
 | `POST /_emdash/api/plugins/mm-readers/settings` | Hub-only | The settings, without the Turnstile secret. |
 | `POST /_emdash/api/plugins/mm-readers/turnstile/verify` | Hub-only | `{ token, remoteIp? }` → `{ ok, codes }`. |
 
@@ -207,10 +250,10 @@ Form posts get a `303` to the next page, or back to `/sign-in?error=<code>`, whi
 
 ## Data and limits
 
-- **Users** are EmDash users (role 10). The package stores no profile data of its own.
+- **Users** are EmDash users (role 10). The display name is the user's `name`, written through EmDash's auth adapter (`createUser` at sign-up, `updateUser` on the account page). The package stores no profile data of its own.
 - **Storage** (auth-provider storage, namespace `auth:readers`): sign-in and deletion tokens (hash, address, account, 15-minute expiry), rate-limit windows and a random salt. Expired tokens and windows are deleted now and then as links are sent.
 - **EmDash tables read directly:** `users.last_login_at` (written at sign-in, read for the export) and `_emdash_comments` (the reader's comments, for the export and the deletion page), since EmDash has no API for either.
-- **Rate limits** for sending links: 3 per address per 15 minutes and 20 per client network per hour, counted under salted hashes (no address or IP is stored). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy; with neither, only the per-address limit applies. Per account: 5 exports an hour and 3 deletion emails per 15 minutes, counted under salted hashes of the account ID.
+- **Rate limits** for sending links: 3 per address per 15 minutes and 20 per client network per hour, counted under salted hashes (no address or IP is stored). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy; with neither, only the per-address limit applies. Per account: 5 exports an hour, 3 deletion emails per 15 minutes and 10 display-name changes an hour, counted under salted hashes of the account ID.
 - **Turnstile** calls `challenges.cloudflare.com` (capability `network:request`).
 
 ## License

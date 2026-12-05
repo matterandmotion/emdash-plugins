@@ -65,6 +65,7 @@ describe("readers()", () => {
 				"./plugin",
 				"./middleware",
 				"./astro",
+				"./browser",
 				"./routes/*",
 				"./pages/*",
 				"./components/*",
@@ -112,6 +113,7 @@ describe("the integration", () => {
 			"/account/export",
 			"/account/delete",
 			"/account/deleted",
+			"/account/name",
 		]);
 		expect(injected.map((r) => r.pattern)).toEqual(Object.values(PATHS));
 		expect(injected.every((r) => r.prerender === false)).toBe(true);
@@ -124,6 +126,9 @@ describe("the integration", () => {
 		expect(injected.find((r) => r.pattern === "/account/delete")?.entrypoint).toBe(
 			"@matterandmotion/emdash-readers/pages/delete-account.astro",
 		);
+		expect(injected.find((r) => r.pattern === "/account/name")?.entrypoint).toBe(
+			"@matterandmotion/emdash-readers/routes/account-name",
+		);
 	});
 
 	it("ships every page and component it points at", () => {
@@ -133,13 +138,17 @@ describe("the integration", () => {
 			"components/AccountData.astro",
 			"components/DeleteAccount.astro",
 			"components/DeletionNotes.astro",
+			"components/DisplayName.astro",
+			"components/DisplayNamePrompt.astro",
 		])
 			expect(readFileSync(new URL(`../${file}`, import.meta.url), "utf8")).toContain("---");
 	});
 
 	it("leaves out pages the site has, and pages turned off", async () => {
 		const { injected } = await setup(
-			{ pages: { checkEmail: false, exportData: false, accountDeleted: false } },
+			{
+				pages: { checkEmail: false, exportData: false, accountDeleted: false, displayName: false },
+			},
 			["account.astro", "sign-in/index.astro", "account/delete.astro"],
 		);
 		expect(injected.map((r) => r.pattern)).toEqual(["/sign-out"]);

@@ -11,11 +11,10 @@
  *   tokens, OAuth accounts and edit locks, and unlinks their comments.
  */
 import { createKyselyAdapter } from "@emdash-cms/auth/adapters/kysely";
-import { withinLimit } from "@matterandmotion/emdash-plugin-toolkit";
 import type { APIContext } from "astro";
 import { buildDeletionEmail } from "./email.js";
 import { isSameOrigin } from "./handlers.js";
-import { subjectHash } from "./limits.js";
+import { checkAccountLimit } from "./limits.js";
 import type { ErrorCode } from "./messages.js";
 import {
 	configFromEmDash,
@@ -59,21 +58,16 @@ export function isStaff(user: Pick<AccountUser, "role">): boolean {
 	return typeof user.role !== "number" || user.role >= ROLE_CONTRIBUTOR;
 }
 
-async function withinAccountLimit(
+/** Counts one action of `scope` against the account (`limits.ts`). */
+export async function withinAccountLimit(
 	stores: ReaderStores,
 	scope: string,
 	userId: string,
 	rule: RateLimitRule,
 	now: number,
 ): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
-	const key = `${scope}:${await subjectHash(await rateLimitSalt(stores.state), userId)}`;
-	const windowMs = rule.windowSeconds * 1000;
-	if (await withinLimit(stores.limits, key, rule.max, { now, windowMs })) return { ok: true };
-	const retryAfter = Math.max(
-		1,
-		Math.ceil(((Math.floor(now / windowMs) + 1) * windowMs - now) / 1000),
-	);
-	return { ok: false, retryAfter };
+	const salt = await rateLimitSalt(stores.state);
+	return checkAccountLimit(stores.limits, { salt, scope, userId, rule }, now);
 }
 
 // ---------------------------------------------------------------------------

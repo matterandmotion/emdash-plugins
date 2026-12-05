@@ -22,6 +22,10 @@
 			"types": "./dist/astro.d.ts",
 			"default": "./dist/astro.js"
 		},
+		"./browser": {
+			"types": "./dist/browser.d.ts",
+			"default": "./dist/browser.js"
+		},
 		"./routes/*": "./dist/routes/*.js",
 		"./pages/*": "./pages/*",
 		"./components/*": "./components/*"

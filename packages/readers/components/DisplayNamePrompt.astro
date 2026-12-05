@@ -1,0 +1,38 @@
+---
+/**
+ * For a signed-in reader without a display name, in place of EmDash's
+ * comment form (which would fail for them): a line that links to the account
+ * page's display-name section and comes back here once the name is saved.
+ *
+ * ---
+ * import { CommentForm } from "emdash/ui/comments";
+ * import { getReader, needsDisplayName } from "@matterandmotion/emdash-readers/astro";
+ * import DisplayNamePrompt from "@matterandmotion/emdash-readers/components/DisplayNamePrompt.astro";
+ * ---
+ * {needsDisplayName(getReader(Astro))
+ *   ? <DisplayNamePrompt />
+ *   : <CommentForm collection="posts" contentId={post.id} />}
+ *
+ * It brings no stylesheet: it's a `readers-notice` paragraph, styled by the
+ * site (or by the reader pages' stylesheet where that is loaded).
+ */
+import { displayNameUrl } from "@matterandmotion/emdash-readers/astro";
+
+interface Props {
+	/** Where to come back to after saving. Default: this page. */
+	next?: string;
+	/** The line's text. */
+	text?: string;
+	/** The link's text. */
+	link?: string;
+}
+const {
+	next = `${Astro.url.pathname}${Astro.url.search}`,
+	text = "Set a display name to comment.",
+	link = "Choose a display name",
+} = Astro.props;
+---
+
+<p class="readers-notice" data-readers="display-name-prompt">
+	{text} <a href={displayNameUrl(next)}>{link}</a>
+</p>

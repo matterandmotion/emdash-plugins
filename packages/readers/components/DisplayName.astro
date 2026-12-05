@@ -1,0 +1,62 @@
+---
+/**
+ * The account page's "Display name" section: the public name shown next to
+ * the reader's comments (EmDash's comment form posts under it, and refuses
+ * signed-in users without one). `AccountShell` includes it; a site's own
+ * account page can place it itself with `<AccountShell reader={reader} displayName={false}>`.
+ * Staff accounts get a note instead of the form: an administrator names them.
+ */
+import type { Reader } from "@matterandmotion/emdash-readers/astro";
+import { getDisplayNameState } from "@matterandmotion/emdash-readers/astro";
+import "./readers.css";
+
+interface Props {
+	reader: Reader;
+}
+const { reader } = Astro.props;
+const state = getDisplayNameState(Astro, reader);
+---
+
+<section class="readers-section" id={state.anchor} data-readers="display-name">
+	<h2>Display name</h2>
+	{
+		state.staff ? (
+			<p class="readers-muted" data-readers="display-name-staff">
+				Staff accounts get their name from an administrator, in the admin's Users page.
+			</p>
+		) : (
+			<form class="readers-form" method="post" action={state.action} data-readers="display-name-form">
+				{state.error && (
+					<p class="readers-error" role="alert" data-readers-error={state.errorCode}>{state.error}</p>
+				)}
+				{state.notice && (
+					<p class="readers-notice" role="status" data-readers="display-name-notice">
+						{state.notice === "saved"
+							? "Your display name is saved."
+							: "Your display name is removed. You'll need one to comment."}
+					</p>
+				)}
+				{!state.name && !state.notice && !state.error && (
+					<p data-readers="display-name-missing">Choose a display name to comment on this site.</p>
+				)}
+				<label class="readers-field">
+					<span>Display name</span>
+					<input
+						type="text"
+						name="name"
+						value={state.name ?? ""}
+						maxlength={state.maxLength}
+						autocomplete="nickname"
+						aria-describedby="readers-display-name-help"
+					/>
+				</label>
+				<p class="readers-muted" id="readers-display-name-help">
+					Shown next to your comments, to everyone, so not your email address. Up to {state.maxLength} characters.
+					Comments you already posted keep the name they were posted under. Leave it empty to remove it.
+				</p>
+				{state.next && <input type="hidden" name="next" value={state.next} />}
+				<button class="readers-button readers-secondary" type="submit">Save display name</button>
+			</form>
+		)
+	}
+</section>

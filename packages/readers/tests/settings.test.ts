@@ -141,6 +141,7 @@ describe("config", () => {
 				perIp: { max: 20, windowSeconds: 3600 },
 				exportsPerAccount: { max: 5, windowSeconds: 3600 },
 				deletionEmailsPerAccount: { max: 3, windowSeconds: 900 },
+				nameChangesPerAccount: { max: 10, windowSeconds: 3600 },
 			},
 			afterSignIn: "/account",
 			afterSignOut: "/",

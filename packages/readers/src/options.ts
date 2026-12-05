@@ -32,6 +32,7 @@ export const PATHS = {
 	exportData: "/account/export",
 	deleteAccount: "/account/delete",
 	accountDeleted: "/account/deleted",
+	displayName: "/account/name",
 } as const;
 
 /**
@@ -68,6 +69,8 @@ export interface ReadersOptions {
 		exportsPerAccount?: RateLimitRule;
 		/** Account-deletion emails per account. Default 3 per 15 minutes. */
 		deletionEmailsPerAccount?: RateLimitRule;
+		/** Display-name changes per account (on the account page). Default 10 per hour. */
+		nameChangesPerAccount?: RateLimitRule;
 	};
 	/** Where readers land after signing in, unless the sign-in form named a page. Default `/account`. */
 	afterSignIn?: string;
@@ -92,6 +95,7 @@ export interface ReadersOptions {
 		exportData?: boolean;
 		deleteAccount?: boolean;
 		accountDeleted?: boolean;
+		displayName?: boolean;
 	};
 	/**
 	 * Plugins that hold per-reader data, by plugin ID (such as
@@ -112,6 +116,7 @@ export interface RuntimeConfig {
 		perIp: RateLimitRule;
 		exportsPerAccount: RateLimitRule;
 		deletionEmailsPerAccount: RateLimitRule;
+		nameChangesPerAccount: RateLimitRule;
 	};
 	afterSignIn: string;
 	afterSignOut: string;
@@ -123,6 +128,7 @@ export const DEFAULT_RATE_LIMITS = {
 	perIp: { max: 20, windowSeconds: 60 * 60 },
 	exportsPerAccount: { max: 5, windowSeconds: 60 * 60 },
 	deletionEmailsPerAccount: { max: 3, windowSeconds: 15 * 60 },
+	nameChangesPerAccount: { max: 10, windowSeconds: 60 * 60 },
 } as const satisfies RuntimeConfig["rateLimits"];
 
 function isPolicy(value: unknown): value is SignUpPolicy {
@@ -191,6 +197,10 @@ export function resolveConfig(options: unknown): RuntimeConfig {
 			deletionEmailsPerAccount: rule(
 				limits.deletionEmailsPerAccount,
 				DEFAULT_RATE_LIMITS.deletionEmailsPerAccount,
+			),
+			nameChangesPerAccount: rule(
+				limits.nameChangesPerAccount,
+				DEFAULT_RATE_LIMITS.nameChangesPerAccount,
 			),
 		},
 		afterSignIn: safeLocalPath(o.afterSignIn, PATHS.account),

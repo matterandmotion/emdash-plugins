@@ -13,6 +13,7 @@ import { pruneExpired } from "@matterandmotion/emdash-plugin-toolkit";
 import type { APIContext } from "astro";
 import { after } from "emdash";
 import { apiError, apiSuccess, getPublicOrigin } from "emdash/api/route-utils";
+import { parseDisplayName } from "./display-name.js";
 import { buildSignInEmail } from "./email.js";
 import { checkSendLimits, clientIp, clientNetwork, trustedProxyHeaders } from "./limits.js";
 import { type ErrorCode, MESSAGES } from "./messages.js";
@@ -39,7 +40,7 @@ import {
 } from "./server.js";
 import { startReaderSession } from "./session.js";
 import { canSignUp, normalizeEmail, type ReaderSettings } from "./settings.js";
-import { consumeToken, hashToken, issueToken } from "./tokens.js";
+import { consumeToken, hashToken, issueToken, isTokenShaped } from "./tokens.js";
 import { TURNSTILE_FIELD, type TurnstileResult } from "./turnstile.js";
 
 /** The answer to every accepted send, whatever the address. */
@@ -188,6 +189,15 @@ export async function handleVerify(context: Context): Promise<Response> {
 	if (!session) return fail(form, "SESSION_UNAVAILABLE", 500, null);
 	const config = configFromEmDash(runtime.config);
 	const fields = await readFields(request);
+	// The confirm page asks new accounts for a display name (optional). It's
+	// checked before the token is used up, so the reader can fix it and retry.
+	const displayName = parseDisplayName(fields.name);
+	if (!displayName.ok) {
+		if (!form) return apiError(displayName.code, MESSAGES[displayName.code], 400);
+		const params = new URLSearchParams({ error: displayName.code });
+		if (isTokenShaped(fields.token)) params.set("token", fields.token);
+		return redirect(`${PATHS.signIn}?${params}`);
+	}
 
 	const stores = readerStores(runtime.db);
 	const consumed = await consumeToken(stores.tokens, fields.token);
@@ -211,9 +221,11 @@ export async function handleVerify(context: Context): Promise<Response> {
 		if (!(await signUpAllowed(runtime, config, doc.email)))
 			return fail(form, "SIGNUP_CLOSED", 403, null);
 		try {
+			// The name only applies here, to a new account: existing readers
+			// change theirs on the account page.
 			user = await adapter.createUser({
 				email: doc.email,
-				name: null,
+				name: displayName.name,
 				role: ROLE_SUBSCRIBER,
 				emailVerified: true,
 			});
@@ -236,7 +248,7 @@ export async function handleVerify(context: Context): Promise<Response> {
 		success: true,
 		created,
 		next,
-		user: { id: user.id, email: user.email, role: user.role },
+		user: { id: user.id, email: user.email, name: user.name ?? null, role: user.role },
 	});
 }
 

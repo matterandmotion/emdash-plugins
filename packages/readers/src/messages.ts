@@ -20,7 +20,13 @@ export type ErrorCode =
 	| "STAFF_ACCOUNT"
 	| "DELETE_LINK_INVALID"
 	| "DELETE_LINK_EXPIRED"
-	| "DELETE_FAILED";
+	| "DELETE_FAILED"
+	| "NAME_TOO_LONG"
+	| "NAME_INVALID_CHARACTERS"
+	| "NAME_LOOKS_LIKE_EMAIL"
+	| "NAME_RATE_LIMITED"
+	| "NAME_STAFF"
+	| "NAME_FAILED";
 
 export const MESSAGES: Record<ErrorCode, string> = {
 	NOT_CONFIGURED: "EmDash is not initialized.",
@@ -48,6 +54,14 @@ export const MESSAGES: Record<ErrorCode, string> = {
 	DELETE_LINK_EXPIRED: "This link has expired. You can ask for a new one from your account page.",
 	DELETE_FAILED:
 		"Your account couldn't be deleted just now, and this link is used up. Please ask for a new one from your account page.",
+	NAME_TOO_LONG: "A display name can be at most 50 characters.",
+	NAME_INVALID_CHARACTERS:
+		"A display name needs letters, numbers or symbols, and can't contain line breaks or invisible characters.",
+	NAME_LOOKS_LIKE_EMAIL:
+		"That looks like an email address. Display names are public, so please choose something else.",
+	NAME_RATE_LIMITED: "Too many name changes. Please wait a little and try again.",
+	NAME_STAFF: "Staff accounts get their name from an administrator, in the admin's Users page.",
+	NAME_FAILED: "Your display name couldn't be saved just now. Please try again later.",
 };
 
 /** What the deletion page says when a purge target fails, by the target's error code. */
@@ -66,6 +80,11 @@ export function purgeErrorMessage(code: string): string {
 		default:
 			return "Something went wrong.";
 	}
+}
+
+/** Whether an error code belongs to the account page's display-name section. */
+export function isNameError(code: string | null | undefined): boolean {
+	return typeof code === "string" && code.startsWith("NAME_");
 }
 
 /** The message for an error code (the sign-in page's `?error=`), or null for unknown codes. */
