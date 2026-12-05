@@ -4,7 +4,12 @@
  * ID only. Publish and unpublish hooks on the series collection keep it
  * current; activation and the rebuild route refill it.
  */
-import { NO_SERIES_RELEASE, readSeriesRelease, type SeriesRelease } from "./fields.js";
+import {
+	NO_SERIES_RELEASE,
+	readSeriesRelease,
+	type SeriesRelease,
+	UNPUBLISHED_SERIES,
+} from "./fields.js";
 
 export const SERIES_CACHE_KEY = "state:series-release";
 
@@ -13,6 +18,7 @@ export type SeriesCache = Record<string, SeriesRelease>;
 /** The parts of `ctx.kv` the cache needs. */
 export interface VersionedKv {
 	get<T>(key: string): Promise<T | null>;
+	set(key: string, value: unknown): Promise<void>;
 	getVersioned<T>(key: string): Promise<{ value: T; revision: string } | null>;
 	compareAndSet(
 		key: string,
@@ -45,11 +51,14 @@ export function readItem(content: Record<string, unknown>): {
 	};
 }
 
-/** Applies `change` to the cache with compare-and-set, retrying on conflicts. */
+/**
+ * Applies `change` to the cache with compare-and-set, retrying on conflicts.
+ * Each attempt costs two bridge calls.
+ */
 export async function updateSeriesCache(
 	kv: VersionedKv,
 	change: (cache: SeriesCache) => SeriesCache,
-	attempts = 5,
+	attempts = 3,
 ): Promise<void> {
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		const current = await kv.getVersioned<SeriesCache>(SERIES_CACHE_KEY);
@@ -64,6 +73,12 @@ export async function updateSeriesCache(
 	throw new Error(`Couldn't update the series cache after ${attempts} attempts`);
 }
 
+/** Whether the cache knows `slug` as a published series (not a placeholder). */
+export function isPublishedSeries(cache: SeriesCache | null, slug: string): boolean {
+	const entry = cache?.[slug];
+	return isRecord(entry) && entry.unpublished !== true;
+}
+
 export async function readSeriesCache(kv: Pick<VersionedKv, "get">): Promise<SeriesCache | null> {
 	const cache = await kv.get<SeriesCache>(SERIES_CACHE_KEY);
 	return isRecord(cache) ? cache : null;
@@ -74,6 +89,7 @@ export function seriesReleaseFrom(cache: SeriesCache | null, slug: string | null
 	if (!cache || !slug) return NO_SERIES_RELEASE;
 	const entry = cache[slug];
 	if (!isRecord(entry)) return NO_SERIES_RELEASE;
+	if (entry.unpublished === true) return UNPUBLISHED_SERIES;
 	return readSeriesRelease({
 		title: entry.title,
 		early_access_days: entry.earlyAccessDays,

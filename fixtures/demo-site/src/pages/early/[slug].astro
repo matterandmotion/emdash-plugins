@@ -1,10 +1,15 @@
 ---
 // Early access and members-only episodes (emdash-releases), for readers who
 // hold the tier the episode or its series needs (emdash-payments'
-// tierCheck()). The page varies by reader, so it is never cached. Readers
-// without access see when the episode opens, never its title or content (the
-// leak suite checks this).
-import { getTiers, tierCheck } from "@matterandmotion/emdash-payments/astro";
+// tierCheck()). The page varies by reader, so it is never cached.
+//
+// Readers who can't open an episode get one page, with one status, whatever
+// the slug: an episode that isn't open yet, one that needs a tier they don't
+// have, and a slug that doesn't exist all look the same, so a guessed slug
+// (slugs come from titles) can't confirm an unpublished episode. The page
+// says nothing about the episode: no title, tier, series or dates (the leak
+// suite checks this).
+import { tierCheck } from "@matterandmotion/emdash-payments/astro";
 import Locked from "@matterandmotion/emdash-payments/components/Locked.astro";
 import { getEarlyEntry, noStore } from "@matterandmotion/emdash-releases/astro";
 import { decodeSlug } from "emdash";
@@ -13,18 +18,13 @@ import Base from "../../layouts/Base.astro";
 
 noStore(Astro);
 const slug = decodeSlug(Astro.params.slug);
-if (!slug) return Astro.rewrite("/404");
-
-const result = await getEarlyEntry(Astro, {
-	collection: "episodes",
-	slug,
-	canRead: tierCheck(Astro),
-});
+const result = slug
+	? await getEarlyEntry(Astro, { collection: "episodes", slug, canRead: tierCheck(Astro) })
+	: ({ state: "locked" } as const);
 if (result.state === "released" && result.url) return Astro.redirect(result.url, 302);
-if (result.state === "not-found" || result.state === "released") return Astro.rewrite("/404");
-if (result.state === "unavailable") {
-	Astro.response.status = 503;
-}
+if (result.state === "unavailable") Astro.response.status = 503;
+// Released without a known address: nothing to show here either.
+const state = result.state === "released" ? "locked" : result.state;
 const when = (value: string | null) =>
 	value ? new Date(value).toUTCString().replace(" GMT", " UTC") : "";
 const signedIn = Boolean(Astro.locals.user);
@@ -32,31 +32,26 @@ const title =
 	result.state === "open" && typeof result.data.title === "string"
 		? result.data.title
 		: "Early access";
-// The locked panel names the tier the episode needs (emdash-payments' Locked).
-const tierName =
-	result.state === "locked" && result.tier
-		? ((await getTiers(Astro)).find((tier) => tier.slug === result.tier)?.name ?? null)
-		: null;
 ---
 
-<Base title={title} description="Early access">
-	<main class="frame" data-testid="early" data-state={result.state}>
-		{result.state === "unavailable" && <p>Early access isn't available right now.</p>}
+<Base title={title} description="Early access" robots="noindex">
+	<main class="frame" data-testid="early" data-state={state}>
+		{state === "unavailable" && <p>Early access isn't available right now.</p>}
 		{
-			result.state === "not-yet" && (
-				<p>This episode opens to supporters on {when(result.earlyAccessAt)}.</p>
-			)
-		}
-		{
-			result.state === "locked" && (
+			state === "locked" && (
 				<>
 					<h1>Early access</h1>
-					<Locked tier={tierName} signedIn={signedIn} returnPath={`/early/${slug}`}>
+					<Locked signedIn={signedIn} returnPath={Astro.url.pathname}>
 						<p>
-							{result.kind === "members"
-								? "This episode is for supporters only."
-								: `Supporters can read this episode now; everyone else on ${when(result.releaseAt)}.`}
+							Supporters read episodes here before everyone else, and some episodes are for
+							supporters only.
 						</p>
+						{signedIn && (
+							<p>
+								Nothing at this address is open to your account right now. It may need a different
+								tier, or its early access may not have started.
+							</p>
+						)}
 					</Locked>
 				</>
 			)

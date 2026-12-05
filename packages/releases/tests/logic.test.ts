@@ -115,13 +115,61 @@ describe("decideWindow", () => {
 
 	it("clears its own date when the series drops early access", () => {
 		const old = "2027-01-08T09:00:00.000Z";
+		const noDays = { earlyAccessDays: 0, tier: null };
 		const decision = decideWindow(
 			entry({ data: { early_access_at: old } }),
-			{ earlyAccessDays: 0, tier: null },
+			noDays,
 			{ computed: old } as Window,
 			options,
 		);
-		expect(decision).toEqual({ window: null, write: null });
+		expect(decision.write).toBeNull();
+		// No access, but a record of the value being cleared until the clear is seen.
+		expect(decision.window).toMatchObject({ kind: "none", computed: null, replaced: old });
+		const cleared = decideWindow(entry(), noDays, decision.window, options);
+		expect(cleared).toEqual({ window: null });
+	});
+
+	it("still owns its date when a write over it never landed (R-8)", () => {
+		const old = "2027-01-08T09:00:00.000Z";
+		const fresh = new Date(Date.parse(RELEASE) - 3 * DAY).toISOString();
+		const first = decideWindow(
+			entry({ data: { early_access_at: old } }),
+			series,
+			{ computed: old } as Window,
+			options,
+		);
+		expect(first.write).toBe(fresh);
+		expect(first.window).toMatchObject({ computed: fresh, replaced: old });
+		// The window was stored, the entry write wasn't: the entry still says `old`.
+		for (const recompute of [true, false]) {
+			const retry = decideWindow(entry({ data: { early_access_at: old } }), series, first.window, {
+				...options,
+				recompute,
+			});
+			// Still ours: a rebuild or reschedule recomputes it, a save keeps it as ours.
+			expect(retry.window?.computed).toBe(recompute ? fresh : old);
+			expect(retry.write).toBe(recompute ? fresh : undefined);
+		}
+		// Once the write is seen, the old value is forgotten.
+		const landed = decideWindow(entry({ data: { early_access_at: fresh } }), series, first.window, {
+			...options,
+			recompute: false,
+		});
+		expect(landed.window).toMatchObject({ computed: fresh, replaced: null });
+		expect(landed.write).toBeUndefined();
+	});
+
+	it("gives members-only drafts an open time that edits keep", () => {
+		const members = entry({ status: "draft", data: { members_only: true } });
+		const first = decideWindow(members, series, null, options).window as Window;
+		expect(first).toMatchObject({ kind: "members", openAt: NOW.toISOString() });
+		const later = { ...options, now: new Date(NOW.getTime() + DAY) };
+		expect(decideWindow(members, series, first, later).window?.openAt).toBe(NOW.toISOString());
+		// Stored before open times existed: when it was last stored.
+		const legacy = { ...first, openAt: null, updatedAt: "2027-01-01T00:00:00.000Z" };
+		expect(decideWindow(members, series, legacy, later).window?.openAt).toBe(
+			"2027-01-01T00:00:00.000Z",
+		);
 	});
 
 	it("doesn't write when only an edit happened", () => {
@@ -374,8 +422,21 @@ describe("openTime", () => {
 	it("keeps the stored time while the early-access time is unchanged", () => {
 		const previous = early({ openAt: "2030-06-05T00:00:00.000Z" });
 		expect(openTime("2030-06-01T00:00:00.000Z", previous, now)).toBe("2030-06-05T00:00:00.000Z");
-		// A new early-access time opens it again.
-		expect(openTime("2030-06-02T00:00:00.000Z", previous, now)).toBe(now.toISOString());
+	});
+
+	it("keeps the time an open entry opened when it is rescheduled and stays open", () => {
+		const previous = early({ openAt: "2030-06-05T00:00:00.000Z" });
+		// A new early-access time that has passed too: still the time it first opened.
+		expect(openTime("2030-06-02T00:00:00.000Z", previous, now)).toBe("2030-06-05T00:00:00.000Z");
+		// Moved into the future it closes, and opens again then.
+		expect(openTime("2030-06-12T00:00:00.000Z", previous, now)).toBe("2030-06-12T00:00:00.000Z");
+		// Not open yet before: it opens at its new time, or now if that has passed.
+		const waiting = early({
+			earlyAccessAt: "2030-06-15T00:00:00.000Z",
+			openAt: "2030-06-15T00:00:00.000Z",
+		});
+		expect(openTime("2030-06-09T00:00:00.000Z", waiting, now)).toBe(now.toISOString());
+		expect(openTime("2030-06-11T00:00:00.000Z", waiting, now)).toBe("2030-06-11T00:00:00.000Z");
 	});
 
 	it("uses the last store time for windows saved before open times existed", () => {

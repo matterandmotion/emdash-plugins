@@ -44,7 +44,9 @@ export const GET: APIRoute = async (context) => {
 			items: readable.map((entry) => ({
 				url: `/early/${entry.slug}`,
 				title: entry.title ?? entry.slug ?? "Episode",
-				published: entry.earlyAccessAt ?? entry.releaseAt ?? now,
+				// When it opened to supporters (a members-only episode: when it was marked), so
+				// items don't look new on every poll.
+				published: entry.openAt ?? entry.earlyAccessAt ?? now,
 				summary:
 					entry.kind === "members"
 						? "For supporters only."

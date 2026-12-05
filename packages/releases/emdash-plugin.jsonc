@@ -44,7 +44,10 @@
 		},
 		// Release times held for a while by a bulk upload, keyed
 		// <collection>:<series>:<time>, so two uploads can't take the same slot.
-		"slots": { "indexes": ["token", "expiresAt", ["collection", "series"]] }
+		// slots/reserve reads a series' holds by time.
+		"slots": {
+			"indexes": ["token", "expiresAt", ["collection", "series"], ["collection", "series", "at"]]
+		}
 	},
 
 	"admin": {

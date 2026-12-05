@@ -27,6 +27,7 @@ const hubEntry = {
 	tier: "supporter",
 	earlyAccessAt: "2030-01-01T00:00:00.000Z",
 	releaseAt: "2030-01-04T00:00:00.000Z",
+	openAt: "2030-01-01T00:00:00.000Z",
 	// A field a later plugin version might add: never passed on without access.
 	extra: SECRET,
 };
@@ -39,6 +40,7 @@ const summary: GatedSummary = {
 	tier: "supporter",
 	earlyAccessAt: "2030-01-01T00:00:00.000Z",
 	releaseAt: "2030-01-04T00:00:00.000Z",
+	openAt: "2030-01-01T00:00:00.000Z",
 };
 
 /** An `Astro`-like object whose hub answers `answer` (or fails), recording the calls. */
@@ -79,7 +81,7 @@ describe("getEarlyEntry", () => {
 		});
 	});
 
-	it("says nothing about what a locked entry is", async () => {
+	it("says nothing about a locked entry, not even that it exists", async () => {
 		const { astro } = fakeAstro({ state: "open", ...hubEntry, data: { title: SECRET } });
 		let checked: unknown;
 		const result = await getEarlyEntry(astro, {
@@ -90,8 +92,7 @@ describe("getEarlyEntry", () => {
 				return false;
 			},
 		});
-		expect(result).toEqual({ state: "locked", ...summary });
-		expect(JSON.stringify(result)).not.toContain("ecret");
+		expect(result).toEqual({ state: "locked" });
 		// The access check gets the summary, not the title.
 		expect(checked).toEqual({ tier: "supporter", entry: summary });
 
@@ -100,34 +101,34 @@ describe("getEarlyEntry", () => {
 			collection: "episodes",
 			slug: SLUG,
 		} as unknown as Parameters<typeof getEarlyEntry>[1]);
-		expect(unchecked).toEqual({ state: "locked", ...summary });
+		expect(unchecked).toEqual({ state: "locked" });
 	});
 
-	it("says nothing about what an entry not open yet is, whatever the hub sends", async () => {
-		const { astro } = fakeAstro({ state: "not-yet", ...hubEntry, data: { title: SECRET } });
+	it("answers an entry not open yet and a slug that doesn't exist like a locked one (R-22)", async () => {
 		let called = false;
-		const result = await getEarlyEntry(astro, {
-			collection: "episodes",
-			id: "e1",
-			canRead: () => {
-				called = true;
-				return true;
-			},
-		});
-		expect(result).toEqual({ state: "not-yet", ...summary });
-		expect(JSON.stringify(result)).not.toContain("ecret");
+		const canRead = () => {
+			called = true;
+			return true;
+		};
+		const notYet = fakeAstro({ state: "not-yet", ...hubEntry, data: { title: SECRET } });
+		const missing = fakeAstro({ state: "not-found", title: SECRET });
+		const refused = fakeAstro({ state: "open", ...hubEntry, data: { title: SECRET } });
+		const answers = [
+			await getEarlyEntry(notYet.astro, { collection: "episodes", id: "e1", canRead }),
+			await getEarlyEntry(missing.astro, { collection: "episodes", slug: "guess", canRead }),
+			await getEarlyEntry(refused.astro, { collection: "episodes", slug: SLUG, canRead: no }),
+		];
+		// The same answer, so a page renders the same for each.
+		for (const answer of answers) expect(answer).toEqual({ state: "locked" });
+		// The check only runs for an open entry.
 		expect(called).toBe(false);
 	});
 
-	it("passes on released, not-found and unavailable", async () => {
+	it("passes on released and unavailable", async () => {
 		const released = fakeAstro({ state: "released", url: "/episodes/out", title: SECRET });
 		expect(await getEarlyEntry(released.astro, { collection: "episodes", canRead: yes })).toEqual({
 			state: "released",
 			url: "/episodes/out",
-		});
-		const missing = fakeAstro({ state: "not-found", title: SECRET });
-		expect(await getEarlyEntry(missing.astro, { collection: "episodes", canRead: yes })).toEqual({
-			state: "not-found",
 		});
 		const failed = fakeAstro(null, false);
 		expect(await getEarlyEntry(failed.astro, { collection: "episodes", canRead: yes })).toEqual({
@@ -149,18 +150,17 @@ describe("getEarlyEntry", () => {
 		]);
 	});
 
-	it("makes reading the title without access a type error", () => {
+	it("makes reading anything about a locked entry a type error", () => {
 		type Locked = Extract<EarlyEntryResult, { state: "locked" }>;
-		type NotYet = Extract<EarlyEntryResult, { state: "not-yet" }>;
 		type Open = Extract<EarlyEntryResult, { state: "open" }>;
-		expectTypeOf<Locked>().not.toHaveProperty("title");
-		expectTypeOf<Locked>().not.toHaveProperty("slug");
-		expectTypeOf<Locked>().not.toHaveProperty("data");
-		expectTypeOf<NotYet>().not.toHaveProperty("title");
+		expectTypeOf<Locked>().toEqualTypeOf<{ state: "locked" }>();
 		expectTypeOf<Open>().toHaveProperty("title").toEqualTypeOf<string | null>();
+		expectTypeOf<EarlyEntryResult["state"]>().toEqualTypeOf<
+			"locked" | "released" | "open" | "unavailable"
+		>();
 
 		const titleOf = (result: EarlyEntryResult): string | null => {
-			if (result.state === "locked" || result.state === "not-yet") {
+			if (result.state === "locked") {
 				// @ts-expect-error: no title without access.
 				return result.title;
 			}
@@ -168,7 +168,7 @@ describe("getEarlyEntry", () => {
 			// @ts-expect-error: nor before the state is known.
 			return result.title;
 		};
-		expect(titleOf({ state: "locked", ...summary })).toBeUndefined();
+		expect(titleOf({ state: "locked" })).toBeUndefined();
 	});
 });
 
@@ -191,6 +191,7 @@ describe("listEarlyAccess", () => {
 				tier: "gold",
 				earlyAccessAt: null,
 				releaseAt: null,
+				openAt: "2030-01-01T00:00:00.000Z",
 				slug: "bonus",
 				title: "Bonus",
 			},

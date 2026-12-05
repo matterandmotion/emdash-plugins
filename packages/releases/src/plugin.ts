@@ -14,7 +14,13 @@ import type {
 	PluginContext,
 	SandboxedPlugin,
 } from "emdash/plugin";
-import { type BufferReport, bufferAlert, bufferReports } from "./buffers.js";
+import {
+	BUFFER_COUNT_LIMIT,
+	type BufferReport,
+	bufferCandidates,
+	bufferDigest,
+	bufferReports,
+} from "./buffers.js";
 import {
 	ACCESS_TIER,
 	EARLY_ACCESS_AT,
@@ -29,11 +35,21 @@ import {
 	requirementsFor,
 	type SeriesRelease,
 	selectCollections,
+	UNPUBLISHED_SERIES,
 } from "./fields.js";
+import { type Meter, metered, UNMETERED } from "./meter.js";
 import { describeSchedule, nextSlots, parseSchedule, toMinute } from "./schedule.js";
 import {
+	type ManagedCollection,
+	managedCollection,
+	managedCollections,
+	scheduledPage,
+} from "./scheduled.js";
+import {
+	isPublishedSeries,
 	readItem,
 	readSeriesCache,
+	SERIES_CACHE_KEY,
 	type SeriesCache,
 	seriesReleaseFrom,
 	updateSeriesCache,
@@ -51,22 +67,28 @@ import {
 /** Pages of 100 series the cache rebuild reads. */
 const SERIES_PAGES = 3;
 /**
- * Entries the rebuild route handles per call. Each costs up to four bridge
- * calls (revision, stored window, write, early_access_at), and sandboxed
- * plugins get 30 per invocation.
+ * Bridge calls each entry costs `rebuild`: its draft revision, its window and
+ * its early_access_at. A page of entries costs two more (the entries and
+ * their stored windows).
  */
-const REBUILD_ENTRIES = 5;
+const REBUILD_ENTRY_CALLS = 3;
+/** Most entries one `rebuild` call reads. */
+const REBUILD_PAGE = 20;
 const SLUG = /^[a-z][a-z0-9_]*$/;
 const MAX_LIST = 100;
 /** The hourly task that checks release buffers. */
 const BUFFER_TASK = "buffer-check";
-/** Pages of 100 scheduled entries read when counting or finding taken slots. */
-const SCHEDULED_PAGES = 5;
+/** The buffer check's state: which series were alerted today, and where the next check starts. */
+const BUFFER_STATE_KEY = "state:buffer-check";
 /**
  * Most slots one call reserves. Each costs a bridge call or two (sandboxed
  * plugins get 30 per invocation); reserve more by calling again.
  */
 const MAX_RESERVE = 12;
+/** Pages of scheduled entries or holds `slots/reserve` reads at most. */
+const RESERVE_PAGES = 5;
+/** Scheduled entries `status` reads per page, looking for the next release. */
+const STATUS_PAGE = 25;
 const STATUS_TTL_MS = 60_000;
 const SERIES_REREAD_KEY = "state:series-reread-at";
 
@@ -108,23 +130,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Rebuilds the series cache from the published series. `remember` is a series
  * slug to record even if it isn't published, so an entry naming an unknown
  * series doesn't trigger a rebuild every time; publishing that series later
- * overwrites it.
+ * overwrites it. Returns the cache as stored (a partial read is merged into
+ * the stored one). At most five bridge calls with up to 300 series.
  */
 async function rebuildSeriesCache(
 	ctx: PluginContext,
 	settings: ReleasesSettings,
 	budget: TimeBudget,
-	remember?: string | null,
+	options: { remember?: string | null; meter?: Meter | undefined } = {},
 ): Promise<{ cache: SeriesCache; complete: boolean }> {
+	const meter = options.meter ?? UNMETERED;
 	if (!ctx.content) return { cache: {}, complete: false };
 	// Before the site has a series collection (a fresh install), there's nothing to read.
 	if (ctx.schema && !(await ctx.schema.getCollection(settings.seriesCollection))) {
 		return { cache: {}, complete: false };
 	}
-	const cache: SeriesCache = {};
+	let cache: SeriesCache = {};
 	let complete = false;
 	let cursor: string | undefined;
-	for (let page = 0; page < SERIES_PAGES && !budget.exhausted(1000); page++) {
+	// One call per page, keeping one for the write.
+	for (let page = 0; page < SERIES_PAGES && !budget.exhausted(1000) && meter.has(2); page++) {
 		const result = await ctx.content.list(settings.seriesCollection, {
 			limit: 100,
 			where: { status: "published" },
@@ -139,9 +164,27 @@ async function rebuildSeriesCache(
 		}
 		cursor = result.cursor;
 	}
-	if (remember && !(remember in cache)) cache[remember] = { ...NO_SERIES_RELEASE };
-	// A complete read replaces the cache; a partial one merges without dropping the rest.
-	await updateSeriesCache(ctx.kv, (current) => (complete ? cache : { ...current, ...cache }));
+	const remember = options.remember;
+	if (remember && !(remember in cache)) cache[remember] = { ...UNPUBLISHED_SERIES };
+	try {
+		if (complete) {
+			// A complete read replaces the cache.
+			await ctx.kv.set(SERIES_CACHE_KEY, cache);
+		} else {
+			// A partial one merges without dropping the rest.
+			const read = cache;
+			await updateSeriesCache(
+				ctx.kv,
+				(current) => {
+					cache = { ...current, ...read };
+					return cache;
+				},
+				2,
+			);
+		}
+	} catch {
+		// The read is still good for this call; the next lookup writes it again.
+	}
 	return { cache, complete };
 }
 
@@ -153,7 +196,8 @@ async function seriesRelease(
 	if (!slug) return NO_SERIES_RELEASE;
 	let cache = await readSeriesCache(ctx.kv);
 	if (cache === null || !(slug in cache)) {
-		cache = (await rebuildSeriesCache(ctx, settings, new TimeBudget(3000), slug)).cache;
+		cache = (await rebuildSeriesCache(ctx, settings, new TimeBudget(3000), { remember: slug }))
+			.cache;
 	}
 	return seriesReleaseFrom(cache, slug);
 }
@@ -164,7 +208,7 @@ async function cacheSeries(event: StateEvent, ctx: PluginContext, published: boo
 	await updateSeriesCache(ctx.kv, (cache) => {
 		if (published) return { ...cache, [slug]: readSeriesRelease(data) };
 		// Unpublished: keep a placeholder so lookups don't rebuild the cache.
-		return { ...cache, [slug]: { ...NO_SERIES_RELEASE } };
+		return { ...cache, [slug]: { ...UNPUBLISHED_SERIES } };
 	});
 }
 
@@ -208,30 +252,40 @@ async function loadEntry(
 	};
 }
 
-/** Stores, replaces or deletes the entry's window. `recompute` re-derives early_access_at. */
+/**
+ * Stores, replaces or deletes the entry's window. `recompute` re-derives
+ * early_access_at. `known` passes in the stored window and the series'
+ * settings when the caller already has them (`rebuild` reads them in bulk).
+ */
 async function refreshWindow(
 	ctx: PluginContext,
 	settings: ReleasesSettings,
 	entry: EntryState,
 	recompute: boolean,
+	known: { previous?: Window | null; release?: SeriesRelease } = {},
 ): Promise<Window | null> {
 	const store = windowsStore(ctx);
 	const key = windowKey(entry.collection, entry.id);
-	const previous = await store.get(key);
+	const previous = known.previous !== undefined ? known.previous : await store.get(key);
 	const gated = entry.status === "scheduled" || entry.status === "draft";
-	const release = gated ? await seriesRelease(ctx, settings, entry.series) : NO_SERIES_RELEASE;
+	const release = !gated
+		? NO_SERIES_RELEASE
+		: (known.release ?? (await seriesRelease(ctx, settings, entry.series)));
 	const decision = decideWindow(entry, release, previous, {
 		defaultTier: settings.defaultTier,
 		now: new Date(),
 		recompute,
 	});
+	// The window first: if the entry write below never lands (a call cut
+	// short), the window still says the entry's value is ours (`replaced`), so
+	// the next run recomputes it instead of keeping it as an editor's.
+	if (decision.window) await store.put(key, decision.window);
+	else if (previous) await store.deleteMany([key]);
 	if (decision.write !== undefined && ctx.content?.update) {
 		// The flat input form: `{ data: {...} }` throws. On an unpublished entry
 		// the value lands in its draft revision, which core publishes on schedule.
 		await ctx.content.update(entry.collection, entry.id, { [EARLY_ACCESS_AT]: decision.write });
 	}
-	if (decision.window) await store.put(key, decision.window);
-	else if (previous) await store.deleteMany([key]);
 	return decision.window;
 }
 
@@ -258,11 +312,16 @@ async function dropWindow(collection: string, id: string | null, ctx: PluginCont
  * early-access link can send readers on to the public page, and a reschedule
  * can recompute the early_access_at we wrote (see `WindowKind`).
  */
-async function closeWindow(collection: string, id: string | null, ctx: PluginContext) {
+async function closeWindow(
+	collection: string,
+	id: string | null,
+	ctx: PluginContext,
+	stored?: Window,
+) {
 	if (!id) return;
 	const store = windowsStore(ctx);
 	const key = windowKey(collection, id);
-	const previous = await store.get(key);
+	const previous = stored ?? (await store.get(key));
 	if (!previous || previous.kind === "none") return;
 	await store.put(key, {
 		...previous,
@@ -305,6 +364,8 @@ interface GatedSummary {
 	tier: string | null;
 	earlyAccessAt: string | null;
 	releaseAt: string | null;
+	/** When readers with access could first open it (see `Window.openAt`). */
+	openAt: string | null;
 }
 
 /**
@@ -326,11 +387,26 @@ function summaryOf(entry: GatedSummary): GatedSummary {
 		tier: entry.tier,
 		earlyAccessAt: entry.earlyAccessAt,
 		releaseAt: entry.releaseAt,
+		openAt: entry.openAt,
 	};
 }
 
+/**
+ * When readers could first open the window, as best known: windows stored
+ * before open times existed fall back to when they opened or were stored.
+ */
+function openedAt(window: Window): string | null {
+	if (window.openAt) return window.openAt;
+	if (window.kind === "members") return window.updatedAt;
+	return window.kind === "early" ? window.earlyAccessAt : null;
+}
+
 function summarize(window: Window): GatedEntry {
-	return { ...summaryOf(window), slug: window.slug, title: window.title };
+	return {
+		...summaryOf({ ...window, openAt: openedAt(window) }),
+		slug: window.slug,
+		title: window.title,
+	};
 }
 
 /**
@@ -387,7 +463,7 @@ async function gatedEntry(
 		return { state: "not-found" };
 	}
 	if (item.status === "published") {
-		await closeWindow(collection, window.id, ctx);
+		await closeWindow(collection, window.id, ctx, window);
 		return { state: "released", url: await publicUrl(ctx, collection, item) };
 	}
 	if (item.status !== (window.kind === "early" ? "scheduled" : "draft"))
@@ -416,9 +492,11 @@ async function gatedEntry(
 }
 
 /**
- * Entries readers with access can open now, newest first: titles and slugs,
- * no content. For site code (a supporters' page or feed) that checks each
- * entry's tier before showing it; `listEarlyAccess()` does.
+ * Entries readers with access can open now, newest first (by when they
+ * opened): titles and slugs, no content. For site code (a supporters' page or
+ * feed) that checks each entry's tier before showing it; `listEarlyAccess()`
+ * does. Filters by collection and series in the query, so the newest are
+ * never crowded out by older entries elsewhere.
  */
 async function gatedList(input: Record<string, unknown>, ctx: PluginContext) {
 	const collection = text(input.collection, 64);
@@ -427,26 +505,23 @@ async function gatedList(input: Record<string, unknown>, ctx: PluginContext) {
 		Math.max(Number.isInteger(input.limit) ? Number(input.limit) : 20, 1),
 		MAX_LIST,
 	);
+	const scope = { ...(collection ? { collection } : {}), ...(series ? { series } : {}) };
 	const store = windowsStore(ctx);
 	const now = new Date().toISOString();
 	const [early, members] = await Promise.all([
 		store.query({
-			where: { kind: "early", earlyAccessAt: { lte: now } },
-			orderBy: { earlyAccessAt: "desc" },
-			limit: MAX_LIST,
+			where: { kind: "early", openAt: { lte: now }, ...scope },
+			orderBy: { openAt: "desc" },
+			limit,
 		}),
 		input.membersOnly === false
 			? Promise.resolve({ items: [] as Array<{ id: string; data: Window }> })
-			: store.query({ where: { kind: "members" }, limit: MAX_LIST }),
+			: store.query({ where: { kind: "members", ...scope }, orderBy: { openAt: "desc" }, limit }),
 	]);
 	const items = [...early.items, ...members.items]
-		.map((item) => item.data)
-		.filter(
-			(window) =>
-				(!collection || window.collection === collection) && (!series || window.series === series),
-		)
-		.slice(0, limit)
-		.map(summarize);
+		.map((item) => summarize(item.data))
+		.sort((a, b) => (b.openAt ?? "").localeCompare(a.openAt ?? ""))
+		.slice(0, limit);
 	return { items };
 }
 
@@ -558,11 +633,16 @@ async function openedEntries(
 
 /**
  * Re-reads scheduled entries (for example ones scheduled before the plugin was
- * installed) and stores their windows, a few per call. Call again with the
- * returned `next` until it is null. Members-only drafts are picked up the next
+ * installed) and stores their windows, as many per call as its bridge calls
+ * allow (about six). Call again with the returned `next` until it is null.
+ * Each call re-reads the published series first, so a changed
+ * `early_access_days` applies. Members-only drafts are picked up the next
  * time they are saved.
+ *
+ * A call cut short anywhere is safe to repeat: each window is stored before
+ * the entry's early_access_at is written (see `refreshWindow`).
  */
-async function rebuild(input: Record<string, unknown>, ctx: PluginContext) {
+async function rebuild(input: Record<string, unknown>, ctx: PluginContext, meter: Meter) {
 	const settings = await loadSettings(ctx.settings);
 	if (!ctx.content || !ctx.schema)
 		return { done: 0, next: null, problems: ["Content access is unavailable."] };
@@ -571,16 +651,22 @@ async function rebuild(input: Record<string, unknown>, ctx: PluginContext) {
 	const start = isRecord(input.next) ? input.next : {};
 	let index = Math.max(collections.indexOf(String(start.collection ?? collections[0])), 0);
 	let cursor = typeof start.cursor === "string" ? start.cursor : undefined;
-	if (index === 0 && cursor === undefined) await rebuildSeriesCache(ctx, settings, budget);
+	const { cache } = await rebuildSeriesCache(ctx, settings, budget, { meter });
+	const store = windowsStore(ctx);
 
 	let done = 0;
-	while (index < collections.length && done < REBUILD_ENTRIES && !budget.exhausted(2000)) {
+	while (index < collections.length && !budget.exhausted(2000)) {
+		// The page and its windows cost two calls; each entry up to three more.
+		const affordable = Math.min(REBUILD_PAGE, Math.floor((meter.left() - 2) / REBUILD_ENTRY_CALLS));
+		if (affordable < 1) break;
 		const collection = collections[index] as string;
 		const page = await ctx.content.list(collection, {
-			limit: REBUILD_ENTRIES - done,
+			limit: affordable,
 			where: { status: "scheduled" },
 			...(cursor === undefined ? {} : { cursor }),
 		});
+		const keys = page.items.map((item) => windowKey(collection, item.id));
+		const stored = keys.length > 0 ? await store.getMany(keys) : new Map<string, Window>();
 		for (const item of page.items) {
 			const entry = await loadEntry(
 				ctx,
@@ -588,7 +674,12 @@ async function rebuild(input: Record<string, unknown>, ctx: PluginContext) {
 				item as unknown as Record<string, unknown>,
 				settings,
 			);
-			if (entry) await refreshWindow(ctx, settings, entry, true);
+			if (entry) {
+				await refreshWindow(ctx, settings, entry, true, {
+					previous: stored.get(windowKey(collection, entry.id)) ?? null,
+					release: seriesReleaseFrom(cache, entry.series),
+				});
+			}
 			done += 1;
 		}
 		if (page.hasMore && page.cursor) {
@@ -605,51 +696,6 @@ async function rebuild(input: Record<string, unknown>, ctx: PluginContext) {
 
 // ── Schedules, slots and buffers ──────────────────────────────────────────
 
-interface ScheduledEntry {
-	collection: string;
-	series: string | null;
-	at: number;
-}
-
-/**
- * Scheduled entries in the given collections. The series comes from the row,
- * which for unpublished entries holds the values they were created with;
- * entries rarely change series once scheduled.
- */
-async function scheduledEntries(
-	ctx: PluginContext,
-	settings: ReleasesSettings,
-	collections: readonly string[],
-	budget: TimeBudget,
-): Promise<{ entries: ScheduledEntry[]; complete: boolean }> {
-	const entries: ScheduledEntry[] = [];
-	if (!ctx.content) return { entries, complete: false };
-	let pages = 0;
-	for (const collection of collections) {
-		let cursor: string | undefined;
-		do {
-			if (pages >= SCHEDULED_PAGES || budget.exhausted(1500)) return { entries, complete: false };
-			pages += 1;
-			const page = await ctx.content.list(collection, {
-				limit: 100,
-				where: { status: "scheduled" },
-				...(cursor === undefined ? {} : { cursor }),
-			});
-			for (const item of page.items) {
-				const at = readTimestamp(item.scheduledAt);
-				if (!at) continue;
-				entries.push({
-					collection,
-					series: readSeriesSlug(item.data[settings.seriesField]),
-					at: Date.parse(at),
-				});
-			}
-			cursor = page.hasMore && page.cursor ? page.cursor : undefined;
-		} while (cursor !== undefined);
-	}
-	return { entries, complete: true };
-}
-
 /**
  * The series cache. `fresh` re-reads the published series (seeds and imports
  * fire no hooks); otherwise a miss for `wanted` triggers a re-read at most once
@@ -658,9 +704,10 @@ async function scheduledEntries(
 async function seriesCache(
 	ctx: PluginContext,
 	settings: ReleasesSettings,
-	options: { fresh?: boolean; wanted?: string | null } = {},
+	options: { fresh?: boolean; wanted?: string | null; meter?: Meter | undefined } = {},
 ): Promise<SeriesCache> {
-	const rebuild = async () => (await rebuildSeriesCache(ctx, settings, new TimeBudget(3000))).cache;
+	const rebuild = async () =>
+		(await rebuildSeriesCache(ctx, settings, new TimeBudget(3000), { meter: options.meter })).cache;
 	if (options.fresh) return rebuild();
 	const cache = await readSeriesCache(ctx.kv);
 	if (cache && (!options.wanted || options.wanted in cache)) return cache;
@@ -673,7 +720,19 @@ async function seriesCache(
 }
 
 export type ReserveResult =
-	| { ok: true; token: string; expiresAt: string; slots: string[]; schedule: string }
+	| {
+			ok: true;
+			token: string;
+			expiresAt: string;
+			slots: string[];
+			schedule: string;
+			/**
+			 * False when fewer slots than asked for came back: the call ran out of
+			 * bridge calls, or couldn't read every scheduled entry up to them. Call
+			 * again with `after` set past the last slot for more.
+			 */
+			complete: boolean;
+	  }
 	| {
 			ok: false;
 			error: "invalid-input" | "not-managed" | "no-schedule" | "invalid-schedule" | "hiatus";
@@ -684,19 +743,24 @@ export type ReserveResult =
  * schedule into them without another upload taking the same times. A slot is
  * free when no scheduled entry of the series and no live reservation uses it.
  * Scheduling an entry at a slot's time ends that slot's reservation.
+ *
+ * The series' scheduled entries and holds are read soonest first, and a slot
+ * is only offered once everything up to its time has been read. Every hold
+ * written comes back with the token, even when the call stops early.
  */
 async function reserveSlots(
 	input: Record<string, unknown>,
 	ctx: PluginContext,
+	meter: Meter,
 ): Promise<ReserveResult> {
 	const collection = text(input.collection, 64);
 	const series = text(input.series);
 	if (!collection || !SLUG.test(collection) || !series)
 		return { ok: false, error: "invalid-input" };
 	const settings = await loadSettings(ctx.settings);
-	if (!(await isManaged(collection, settings, ctx.schema))) {
-		return { ok: false, error: "not-managed" };
-	}
+	const info = ctx.schema ? await ctx.schema.getCollection(collection) : null;
+	const managed = managedCollection(collection, info, settings);
+	if (!managed) return { ok: false, error: "not-managed" };
 	const release = await seriesRelease(ctx, settings, series);
 	if (!release.schedule) return { ok: false, error: "no-schedule" };
 	const schedule = parseSchedule(release.schedule, settings.timeZone);
@@ -711,33 +775,105 @@ async function reserveSlots(
 	}
 	const count = Math.min(Math.max(Math.floor(Number(input.count) || 1), 1), MAX_RESERVE);
 	const minutes = Math.min(Math.max(Math.floor(Number(input.minutes) || 30), 5), 120);
-
-	const taken = new Set<number>();
-	const { entries } = await scheduledEntries(ctx, settings, [collection], new TimeBudget(4000));
-	for (const entry of entries) if (entry.series === series) taken.add(toMinute(entry.at));
-	const store = slotsStore(ctx);
 	const nowIso = new Date(now).toISOString();
-	const held = await store.query({ where: { collection, series }, limit: MAX_LIST });
-	for (const { data } of held.items) {
-		if (data.expiresAt > nowIso) taken.add(toMinute(Date.parse(data.at)));
+	const afterIso = new Date(after).toISOString();
+	const taken = new Set<number>();
+	const wanted = () => nextSlots(schedule, after, count, taken);
+	/** Every page read so far covers the slots wanted (or nothing is left to read). */
+	const covered = (until: number) => {
+		const slots = wanted();
+		return slots.length === count && (slots.at(-1) as number) <= until;
+	};
+	// Keep a call per slot for the writes, and one for the holds.
+	const canRead = () => meter.has(1 + 1 + count);
+
+	// The series' scheduled entries, soonest first. Entries up to `entriesUntil` are all known.
+	let entriesUntil = Number.NEGATIVE_INFINITY;
+	let cursor: string | null = null;
+	for (let page = 0; page < RESERVE_PAGES && canRead(); page++) {
+		const read = await scheduledPage(ctx, settings, managed, {
+			series,
+			order: "asc",
+			limit: 100,
+			cursor,
+		});
+		for (const entry of read.entries) {
+			if (read.bySeries || entry.series === series) taken.add(toMinute(entry.at));
+		}
+		cursor = read.cursor;
+		if (!cursor) {
+			entriesUntil = Number.POSITIVE_INFINITY;
+			break;
+		}
+		entriesUntil = read.entries.at(-1)?.at ?? entriesUntil;
+		if (covered(entriesUntil)) break;
+	}
+
+	// The series' holds from `after` on, live or expired, soonest first.
+	const store = slotsStore(ctx);
+	const holds = new Map<number, Slot>();
+	let holdsUntil = Number.NEGATIVE_INFINITY;
+	let holdCursor: string | undefined;
+	for (let page = 0; page < RESERVE_PAGES && meter.has(1 + count); page++) {
+		const read = await store.query({
+			where: { collection, series, at: { gt: afterIso } },
+			orderBy: { at: "asc" },
+			limit: MAX_LIST,
+			...(holdCursor ? { cursor: holdCursor } : {}),
+		});
+		for (const { data } of read.items) {
+			const minute = toMinute(Date.parse(data.at));
+			holds.set(minute, data);
+			if (data.expiresAt > nowIso) taken.add(minute);
+		}
+		if (!read.hasMore || !read.cursor) {
+			holdsUntil = Number.POSITIVE_INFINITY;
+			break;
+		}
+		holdCursor = read.cursor;
+		holdsUntil = Date.parse(read.items.at(-1)?.data.at ?? "") || holdsUntil;
+		if (covered(holdsUntil)) break;
 	}
 
 	const token = crypto.randomUUID();
 	const expiresAt = new Date(now + minutes * 60_000).toISOString();
 	const reserved: string[] = [];
-	for (const instant of nextSlots(schedule, after, count + 8, taken)) {
-		if (reserved.length >= count) break;
-		const at = new Date(instant).toISOString();
-		const slot: Slot = { collection, series, at, token, reservedAt: nowIso, expiresAt };
-		const key = slotKey(collection, series, instant);
-		let won = (await store.compareAndSet(key, null, slot)).applied;
-		// Someone else's slot that expired: take it over.
-		if (!won)
-			won = (await store.updateIf(key, { where: { expiresAt: { lt: nowIso } }, set: slot }))
-				.applied;
-		if (won) reserved.push(at);
+	try {
+		for (const instant of nextSlots(schedule, after, count + 8, taken)) {
+			if (reserved.length >= count) break;
+			// A scheduled entry might use a time past what was read: offer no more.
+			if (instant > entriesUntil) break;
+			const key = slotKey(collection, series, instant);
+			const hold = holds.get(toMinute(instant));
+			const holdsKnown = instant <= holdsUntil;
+			// An unknown time may hold an expired hold: a failed create, then a takeover.
+			if (!meter.has(hold || holdsKnown ? 1 : 2)) break;
+			const at = new Date(instant).toISOString();
+			const slot: Slot = { collection, series, at, token, reservedAt: nowIso, expiresAt };
+			const takeOver = async () =>
+				(await store.updateIf(key, { where: { expiresAt: { lt: nowIso } }, set: slot })).applied;
+			let won: boolean;
+			if (hold) {
+				// Someone else's slot that expired: take it over.
+				won = await takeOver();
+			} else {
+				won = (await store.compareAndSet(key, null, slot)).applied;
+				if (!won && !holdsKnown) won = await takeOver();
+			}
+			if (won) reserved.push(at);
+		}
+	} catch (error) {
+		// Holds already written stay with the token; without any, there's nothing to hand back.
+		if (reserved.length === 0) throw error;
 	}
-	return { ok: true, token, expiresAt, slots: reserved, schedule: describeSchedule(schedule) };
+	return {
+		ok: true,
+		token,
+		expiresAt,
+		slots: reserved,
+		schedule: describeSchedule(schedule),
+		complete: reserved.length >= count,
+	};
 }
 
 async function releaseSlots(input: Record<string, unknown>, ctx: PluginContext) {
@@ -761,33 +897,62 @@ export interface ReleaseStatus {
 	hiatusNote?: string | null;
 	/** The next scheduled public release (of the series, or of the site). */
 	nextRelease?: string | null;
+	/** True when not every scheduled entry could be read, so `nextRelease` may be missing. */
+	incomplete?: boolean;
 }
 
 /**
  * What a site shows in a banner or countdown: the next release, the posting
  * schedule and any hiatus. Times only, never what is scheduled. Cached for a
- * minute per series in KV; unknown series aren't looked up or cached.
+ * minute per series in KV; unknown and unpublished series aren't looked up or
+ * cached, and the site-wide answer counts only entries of published series
+ * (or of none).
  */
 async function releaseStatus(
 	input: Record<string, unknown>,
 	ctx: PluginContext,
+	meter: Meter,
 ): Promise<ReleaseStatus> {
 	const series = text(input.series);
 	const settings = await loadSettings(ctx.settings);
-	const cache = await seriesCache(ctx, settings, { wanted: series });
-	if (series && !(series in cache)) return { series, found: false };
+	const cache = await seriesCache(ctx, settings, { wanted: series, meter });
+	if (series && !isPublishedSeries(cache, series)) return { series, found: false };
 
 	const key = `state:status:${series ?? "*"}`;
 	const now = Date.now();
 	const cached = await ctx.kv.get<{ at: number; value: ReleaseStatus }>(key);
 	if (cached && now - cached.at >= 0 && now - cached.at < STATUS_TTL_MS) return cached.value;
 
-	const collections = selectCollections((await ctx.schema?.listCollections()) ?? [], settings);
-	const { entries } = await scheduledEntries(ctx, settings, collections, new TimeBudget(3000));
+	const collections = managedCollections((await ctx.schema?.listCollections()) ?? [], settings);
 	let next: number | null = null;
-	for (const entry of entries) {
-		if (series && entry.series !== series) continue;
-		if (entry.at > now && (next === null || entry.at < next)) next = entry.at;
+	let complete = true;
+	for (const collection of collections) {
+		let cursor: string | null = null;
+		do {
+			// One call for this page, one for the cache write.
+			if (!meter.has(2)) {
+				complete = false;
+				break;
+			}
+			const read = await scheduledPage(ctx, settings, collection, {
+				series,
+				order: "asc",
+				limit: STATUS_PAGE,
+				cursor,
+			});
+			const found = read.entries.find(
+				(entry) =>
+					entry.at > now &&
+					(series
+						? read.bySeries || entry.series === series
+						: !entry.series || isPublishedSeries(cache, entry.series)),
+			);
+			if (found) {
+				if (next === null || found.at < next) next = found.at;
+				break;
+			}
+			cursor = read.cursor;
+		} while (cursor);
 	}
 	const release = series ? seriesReleaseFrom(cache, series) : null;
 	const schedule = release ? parseSchedule(release.schedule, settings.timeZone) : null;
@@ -804,54 +969,172 @@ async function releaseStatus(
 				}
 			: {}),
 		nextRelease: next === null ? null : new Date(next).toISOString(),
+		...(complete ? {} : { incomplete: true }),
 	};
 	await ctx.kv.set(key, { at: now, value });
 	return value;
 }
 
-/** Counts each scheduled series' queued entries. */
-async function buffers(ctx: PluginContext, settings: ReleasesSettings): Promise<BufferReport[]> {
-	const cache = await seriesCache(ctx, settings, { fresh: true });
-	const collections = selectCollections((await ctx.schema?.listCollections()) ?? [], settings);
-	const { entries } = await scheduledEntries(ctx, settings, collections, new TimeBudget(6000));
+/**
+ * Counts the scheduled entries still to come of each series in `slugs`, in
+ * that order, while `meter` allows (keeping `reserve` calls). One call per
+ * series and collection when the series field is indexed; otherwise one read
+ * of the collection's scheduled entries, soonest first, and a series it
+ * couldn't finish stays uncounted unless it already reached the threshold.
+ */
+async function countQueues(
+	ctx: PluginContext,
+	settings: ReleasesSettings,
+	collections: readonly ManagedCollection[],
+	slugs: readonly string[],
+	meter: Meter,
+	reserve: number,
+): Promise<{ counts: Map<string, number>; uncounted: Set<string>; checked: number }> {
 	const now = Date.now();
 	const counts = new Map<string, number>();
-	for (const entry of entries) {
-		if (entry.series && entry.at > now)
-			counts.set(entry.series, (counts.get(entry.series) ?? 0) + 1);
+	const uncounted = new Set(slugs);
+	const wanted = new Set(slugs);
+	const indexed = collections.filter((collection) => collection.seriesIndexed);
+	const scanned = new Map<string, number>();
+	let scanComplete = true;
+	for (const collection of collections.filter((item) => !item.seriesIndexed)) {
+		let cursor: string | null = null;
+		do {
+			if (!meter.has(1 + reserve)) {
+				scanComplete = false;
+				break;
+			}
+			const read = await scheduledPage(ctx, settings, collection, {
+				order: "asc",
+				limit: 100,
+				cursor,
+			});
+			for (const entry of read.entries) {
+				if (entry.series && wanted.has(entry.series) && entry.at > now)
+					scanned.set(entry.series, (scanned.get(entry.series) ?? 0) + 1);
+			}
+			cursor = read.cursor;
+		} while (cursor);
 	}
+	let checked = 0;
+	for (const slug of slugs) {
+		if (!meter.has(indexed.length + reserve)) break;
+		checked += 1;
+		let count = scanned.get(slug) ?? 0;
+		for (const collection of indexed) {
+			// The latest first: the ones still to come lead, and the count stops at the limit.
+			const read = await scheduledPage(ctx, settings, collection, {
+				series: slug,
+				order: "desc",
+				limit: BUFFER_COUNT_LIMIT,
+			});
+			count += read.entries.filter((entry) => entry.at > now).length;
+		}
+		// An unfinished read only settles a series that already has enough.
+		if (!scanComplete && count < settings.bufferThreshold) continue;
+		counts.set(slug, count);
+		uncounted.delete(slug);
+	}
+	return { counts, uncounted, checked };
+}
+
+/** The buffer report for the overview: as many series as one call can count. */
+async function buffers(
+	ctx: PluginContext,
+	settings: ReleasesSettings,
+	collections: readonly ManagedCollection[],
+	meter: Meter,
+): Promise<BufferReport[]> {
+	const cache = await seriesCache(ctx, settings, { fresh: true, meter });
+	const now = new Date();
+	const slugs = bufferCandidates(cache, { timeZone: settings.timeZone, now });
+	const { counts, uncounted } = await countQueues(ctx, settings, collections, slugs, meter, 0);
 	return bufferReports(cache, counts, {
 		timeZone: settings.timeZone,
 		threshold: settings.bufferThreshold,
-		now: new Date(now),
+		now,
+		uncounted,
 	});
 }
 
-/** The hourly task: drop expired slot holds, and email about low buffers at most daily per series. */
-async function checkBuffers(ctx: PluginContext) {
+interface BufferState {
+	/** Series alerted, by the day (YYYY-MM-DD) they were last alerted; only today's are kept. */
+	alerted: Record<string, string>;
+	/** Where the next check starts in the series list, when one call can't count them all. */
+	next: number;
+}
+
+function readBufferState(value: unknown): BufferState {
+	const state = isRecord(value) ? value : {};
+	const alerted: Record<string, string> = {};
+	if (isRecord(state.alerted)) {
+		for (const [series, day] of Object.entries(state.alerted)) {
+			if (typeof day === "string") alerted[series] = day;
+		}
+	}
+	const next = Number.isInteger(state.next) && Number(state.next) >= 0 ? Number(state.next) : 0;
+	return { alerted, next };
+}
+
+/**
+ * The hourly task: drop expired slot holds, and alert about series running
+ * low, at most daily per series. One email lists every series due (or one
+ * log line without an alert address), and one KV document remembers who was
+ * alerted. With more series than one run can count, runs take them in turn.
+ */
+async function checkBuffers(ctx: PluginContext, meter: Meter) {
 	const settings = await loadSettings(ctx.settings);
 	const nowIso = new Date().toISOString();
 	const slots = slotsStore(ctx);
 	const expired = await slots.query({ where: { expiresAt: { lt: nowIso } }, limit: MAX_LIST });
 	if (expired.items.length > 0) await slots.deleteMany(expired.items.map((item) => item.id));
+	if (settings.bufferThreshold === 0) return;
 
-	const low = (await buffers(ctx, settings)).filter((report) => report.low);
-	if (low.length === 0) return;
-	if (!settings.alertEmail || !ctx.email) {
-		for (const report of low) {
+	const cache = await seriesCache(ctx, settings, { fresh: true, meter });
+	const now = new Date();
+	const slugs = bufferCandidates(cache, { timeZone: settings.timeZone, now });
+	if (slugs.length === 0) return;
+	const collections = managedCollections((await ctx.schema?.listCollections()) ?? [], settings);
+	const state = readBufferState(await ctx.kv.get(BUFFER_STATE_KEY));
+	const start = state.next % slugs.length;
+	const order = [...slugs.slice(start), ...slugs.slice(0, start)];
+	// Keep calls for the alert and the state write.
+	const { counts, uncounted, checked } = await countQueues(
+		ctx,
+		settings,
+		collections,
+		order,
+		meter,
+		2,
+	);
+	const today = nowIso.slice(0, 10);
+	const due = bufferReports(cache, counts, {
+		timeZone: settings.timeZone,
+		threshold: settings.bufferThreshold,
+		now,
+		uncounted,
+	}).filter((report) => report.low && state.alerted[report.series] !== today);
+
+	if (due.length > 0) {
+		if (settings.alertEmail && ctx.email) {
+			await ctx.email.send({ to: settings.alertEmail, ...bufferDigest(due, ctx.site.name) });
+		} else {
 			ctx.log.warn(
-				`${report.title ?? report.series} has ${report.scheduled} scheduled entries left`,
+				`Running low: ${due
+					.map((report) => `${report.title ?? report.series} (${report.scheduled} scheduled)`)
+					.join(", ")}`,
 			);
 		}
-		return;
 	}
-	const today = nowIso.slice(0, 10);
-	for (const report of low) {
-		const sentKey = `alert:${report.series}`;
-		if ((await ctx.kv.get<string>(sentKey)) === today) continue;
-		await ctx.email.send({ to: settings.alertEmail, ...bufferAlert(report, ctx.site.name) });
-		await ctx.kv.set(sentKey, today);
+	const alerted: Record<string, string> = {};
+	for (const [series, day] of Object.entries(state.alerted)) {
+		if (day === today) alerted[series] = day;
 	}
+	for (const report of due) alerted[report.series] = today;
+	await ctx.kv.set(BUFFER_STATE_KEY, {
+		alerted,
+		next: (start + Math.max(checked, 1)) % slugs.length,
+	} satisfies BufferState);
 }
 
 // ── Setup checks ───────────────────────────────────────────────────────────
@@ -872,17 +1155,19 @@ function setupProblems(schema: readonly CollectionInfo[], settings: ReleasesSett
 
 // ── Plugin ─────────────────────────────────────────────────────────────────
 
+/** Every handler counts its bridge calls against a fresh budget (`meter.ts`). */
 const plugin: SandboxedPlugin = {
 	hooks: {
 		"plugin:activate": {
 			errorPolicy: "continue",
-			handler: guardAfterHook("releases activation", async (_event, ctx: PluginContext) => {
+			handler: guardAfterHook("releases activation", async (_event, raw: PluginContext) => {
+				const { ctx, meter } = metered(raw);
 				const settings = await loadSettings(ctx.settings);
 				if (!ctx.schema) return;
-				for (const problem of setupProblems(await ctx.schema.listCollections(), settings)) {
-					ctx.log.warn(problem);
-				}
-				await rebuildSeriesCache(ctx, settings, new TimeBudget(3000));
+				const problems = setupProblems(await ctx.schema.listCollections(), settings);
+				// One log call, however many problems.
+				if (problems.length > 0) ctx.log.warn(problems.join("\n"));
+				await rebuildSeriesCache(ctx, settings, new TimeBudget(3000), { meter });
 				await ctx.cron?.schedule(BUFFER_TASK, { schedule: "0 * * * *" });
 			}),
 		},
@@ -890,8 +1175,10 @@ const plugin: SandboxedPlugin = {
 		cron: {
 			timeout: 15_000,
 			errorPolicy: "continue",
-			handler: guardAfterHook("buffer check", async (event: CronEvent, ctx: PluginContext) => {
-				if (event.name === BUFFER_TASK) await checkBuffers(ctx);
+			handler: guardAfterHook("buffer check", async (event: CronEvent, raw: PluginContext) => {
+				if (event.name !== BUFFER_TASK) return;
+				const { ctx, meter } = metered(raw);
+				await checkBuffers(ctx, meter);
 			}),
 		},
 
@@ -970,9 +1257,9 @@ const plugin: SandboxedPlugin = {
 		},
 
 		/**
-		 * Hub-only: entries readers with access can open now, with titles and
-		 * slugs but no content. Show an entry only after the site's access check
-		 * (`listEarlyAccess()` does).
+		 * Hub-only: entries readers with access can open now, newest first, with
+		 * titles and slugs but no content. Show an entry only after the site's
+		 * access check (`listEarlyAccess()` does).
 		 */
 		"gated/list": {
 			permission: "plugins:manage",
@@ -995,7 +1282,8 @@ const plugin: SandboxedPlugin = {
 		/** Admin: setup problems and what is in early access or members-only. */
 		overview: {
 			permission: "plugins:manage",
-			handler: async (_routeCtx, ctx) => {
+			handler: async (_routeCtx, raw) => {
+				const { ctx, meter } = metered(raw);
 				const settings = await loadSettings(ctx.settings);
 				const schema = (await ctx.schema?.listCollections()) ?? [];
 				const store = windowsStore(ctx);
@@ -1008,7 +1296,8 @@ const plugin: SandboxedPlugin = {
 					orderBy: { earlyAccessAt: "asc" },
 					limit: 20,
 				});
-				const reports = await buffers(ctx, settings);
+				const reports = await buffers(ctx, settings, managedCollections(schema, settings), meter);
+				const uncounted = reports.filter((report) => !report.counted).length;
 				return {
 					settings,
 					collections: selectCollections(schema, settings),
@@ -1020,6 +1309,11 @@ const plugin: SandboxedPlugin = {
 								(report) =>
 									`Series "${report.series}": couldn't read the release schedule "${report.unreadable}". Use days and a time, such as "Mon, Thu 09:00".`,
 							),
+						...(uncounted > 0
+							? [
+									`${uncounted} series weren't counted in this overview (too many for one call); the hourly check counts them in turn.`,
+								]
+							: []),
 					],
 					counts: { early, members },
 					early: upcoming.items.map((item) => summarize(item.data)),
@@ -1036,18 +1330,23 @@ const plugin: SandboxedPlugin = {
 			public: true,
 			methods: ["GET"],
 			cacheControl: "public, max-age=60",
-			handler: (routeCtx, ctx) =>
-				releaseStatus(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+			handler: (routeCtx, raw) => {
+				const { ctx, meter } = metered(raw);
+				return releaseStatus(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx, meter);
+			},
 		},
 
 		/**
 		 * Admin: holds the series' next free release times. POST
-		 * { collection, series, count?, after?, minutes? } → { slots, token, expiresAt }.
+		 * { collection, series, count?, after?, minutes? } → { slots, token, expiresAt, complete }.
 		 */
 		"slots/reserve": {
 			permission: "plugins:manage",
 			methods: ["POST"],
-			handler: (routeCtx, ctx) => reserveSlots(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+			handler: (routeCtx, raw) => {
+				const { ctx, meter } = metered(raw);
+				return reserveSlots(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx, meter);
+			},
 		},
 
 		/** Admin: lets go of a reservation's unused slots. POST { token }. */
@@ -1061,7 +1360,10 @@ const plugin: SandboxedPlugin = {
 		rebuild: {
 			permission: "plugins:manage",
 			methods: ["POST"],
-			handler: (routeCtx, ctx) => rebuild(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
+			handler: (routeCtx, raw) => {
+				const { ctx, meter } = metered(raw);
+				return rebuild(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx, meter);
+			},
 		},
 	},
 };

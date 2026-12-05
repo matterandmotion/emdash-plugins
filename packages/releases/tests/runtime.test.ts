@@ -335,7 +335,8 @@ describe("routes", () => {
 		const series = await create("series", { title: "alpha" }, "alpha");
 		unwrap(await host.actions.content.publish("series", series.id));
 		const episodes = [];
-		for (const slug of ["one", "two", "three", "four", "five", "six", "seven"]) {
+		const slugs = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+		for (const slug of slugs) {
 			const episode = await create("episodes", { title: slug, series: "alpha" }, slug);
 			await schedule(episode.id, new Date(Date.now() + DAY));
 			episodes.push(episode);
@@ -348,12 +349,19 @@ describe("routes", () => {
 		unwrap(await host.actions.content.publish("series", series.id));
 		await host.waitForDeferredTasks();
 
-		// Five entries per call; the second call finishes.
+		// As many entries per call as its bridge calls allow; repeat with `next`.
 		const first = await route("rebuild", {});
-		expect(first.body).toMatchObject({ done: 5 });
+		expect(first.body.done).toBeGreaterThan(0);
+		expect(first.body.done).toBeLessThan(episodes.length);
 		expect(first.body.next).not.toBeNull();
-		const second = await route("rebuild", { next: first.body.next });
-		expect(second.body).toMatchObject({ done: 2, next: null });
+		let next = first.body.next;
+		let done = Number(first.body.done);
+		while (next) {
+			const more = await route("rebuild", { next });
+			done += Number(more.body.done);
+			next = more.body.next;
+		}
+		expect(done).toBe(episodes.length);
 		expect(await openWindows()).toHaveLength(episodes.length);
 	});
 
@@ -749,26 +757,15 @@ describe("the /astro helpers on the plugin", () => {
 			data: { title: "Open Canary" },
 		});
 
+		// Refused, not open yet, or no such entry: one answer, so a guessed
+		// slug can't confirm that an unpublished entry exists (R-22).
 		const locked = await getEarlyEntry(astro, query("open-one", no));
-		expect(locked).toEqual({
-			state: "locked",
-			kind: "early",
-			collection: "episodes",
-			id: open.id,
-			series: "alpha",
-			tier: "supporter",
-			earlyAccessAt: new Date(releaseAt.getTime() - 3 * DAY).toISOString(),
-			releaseAt: releaseAt.toISOString(),
-		});
 		const lockedBonus = await getEarlyEntry(astro, query("bonus-one", no));
-		expect(lockedBonus).toMatchObject({ state: "locked", kind: "members", series: "alpha" });
 		const notYet = await getEarlyEntry(astro, query("later-one", yes));
-		expect(notYet).toMatchObject({ state: "not-yet", kind: "early", series: "alpha" });
-		for (const result of [locked, lockedBonus, notYet]) {
-			expect(JSON.stringify(result)).not.toMatch(/Canary|-one/);
+		const nothing = await getEarlyEntry(astro, query("nothing", yes));
+		for (const result of [locked, lockedBonus, notYet, nothing]) {
+			expect(result).toEqual({ state: "locked" });
 		}
-
-		expect(await getEarlyEntry(astro, query("nothing", yes))).toEqual({ state: "not-found" });
 
 		// The list: titles for what the check lets in, counts for the rest.
 		const supporter = await listEarlyAccess(astro, {
@@ -789,5 +786,151 @@ describe("the /astro helpers on the plugin", () => {
 			state: "released",
 			url: "https://example.com/episodes/open-one",
 		});
+	});
+});
+
+describe("review fixes on the real host (F5)", () => {
+	const iso = (time: number) => new Date(time).toISOString();
+
+	it("reads a series' scheduled entries by series and release time (R-11)", async () => {
+		await publishSeries("alpha", { release_schedule: "daily 09:00 UTC" });
+		await publishSeries("beta", { release_schedule: "daily 10:00 UTC" });
+		// alpha's entry is the oldest row; beta's come after it, some sooner.
+		const taken = await create("episodes", { title: "Alpha one", series: "alpha" }, "alpha-one");
+		await schedule(taken.id, new Date("2030-01-02T09:00:00.000Z"));
+		for (let i = 0; i < 6; i++) {
+			const other = await create("episodes", { title: `Beta ${i}`, series: "beta" }, `beta-${i}`);
+			await schedule(other.id, new Date(Date.parse("2030-01-01T10:00:00.000Z") + i * DAY));
+		}
+		const reserve = await route("slots/reserve", {
+			collection: "episodes",
+			series: "alpha",
+			count: 2,
+			after: "2030-01-01T00:00:00.000Z",
+		});
+		expect(reserve.body).toMatchObject({
+			ok: true,
+			complete: true,
+			slots: ["2030-01-01T09:00:00.000Z", "2030-01-03T09:00:00.000Z"],
+		});
+		const status = await host.actions.routes.request("status", {
+			method: "GET",
+			url: "http://localhost/_emdash/api/plugins/mm-releases/status?series=alpha",
+		});
+		expect(((await status.json()) as { data: unknown }).data).toMatchObject({
+			found: true,
+			nextRelease: "2030-01-02T09:00:00.000Z",
+		});
+	});
+
+	it("reads soonest first where the series field isn't indexed (R-11)", async () => {
+		await host.fixtures.collection({
+			slug: "chapters",
+			label: "Chapters",
+			fields: [
+				{ slug: "title", label: "Title", type: "string" },
+				{ slug: "series", label: "Series", type: "string" },
+				{ slug: "early_access_at", label: "Early access from", type: "datetime" },
+			],
+		});
+		await publishSeries("alpha", { release_schedule: "daily 09:00 UTC" });
+		const chapter = await create("chapters", { title: "C1", series: "alpha" }, "c1");
+		unwrap(await host.actions.content.schedule("chapters", chapter.id, "2030-01-01T09:00:00.000Z"));
+		await host.waitForDeferredTasks();
+		const reserve = await route("slots/reserve", {
+			collection: "chapters",
+			series: "alpha",
+			count: 1,
+			after: "2030-01-01T00:00:00.000Z",
+		});
+		expect(reserve.body).toMatchObject({ ok: true, slots: ["2030-01-02T09:00:00.000Z"] });
+	});
+
+	it("doesn't confirm an unpublished series through the status route (R-21)", async () => {
+		await publishSeries("alpha", { release_schedule: "Mon 09:00" });
+		const open = await create("episodes", { title: "Public", series: "alpha" }, "public-one");
+		await schedule(open.id, new Date("2099-03-01T09:00:00.000Z"));
+		const secret = await create("episodes", { title: "Secret", series: "secret" }, "secret-one");
+		await schedule(secret.id, new Date("2099-01-01T09:00:00.000Z"));
+		const status = async (query: string) => {
+			const response = await host.actions.routes.request("status", {
+				method: "GET",
+				url: `http://localhost/_emdash/api/plugins/mm-releases/status${query}`,
+			});
+			return ((await response.json()) as { data: unknown }).data;
+		};
+		expect(await status("?series=secret")).toEqual({ series: "secret", found: false });
+		// The site-wide countdown counts only published series' entries.
+		expect(await status("")).toMatchObject({ nextRelease: "2099-03-01T09:00:00.000Z" });
+	});
+
+	it("lists the newest first, with the time each opened, kept through edits (R-20, R-24)", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const first = await create("episodes", { title: "First", series: "alpha" }, "first");
+		await edit(first.id, { title: "First", series: "alpha", members_only: true });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const second = await create("episodes", { title: "Second", series: "alpha" }, "second");
+		await edit(second.id, { title: "Second", series: "alpha", members_only: true });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const early = await create("episodes", { title: "Early", series: "alpha" }, "early");
+		await schedule(early.id, new Date(Date.now() + DAY));
+
+		const list = async () =>
+			(await route("gated/list", { collection: "episodes" })).body.items as Array<{
+				slug: string;
+				openAt: string;
+			}>;
+		const before = await list();
+		expect(before.map((item) => item.slug)).toEqual(["early", "second", "first"]);
+		for (const item of before) expect(Date.parse(item.openAt)).toBeLessThanOrEqual(Date.now());
+		// Editing the oldest doesn't make it new.
+		await edit(first.id, { title: "First, edited", series: "alpha", members_only: true });
+		const after = await list();
+		expect(after.map((item) => item.slug)).toEqual(["early", "second", "first"]);
+		expect(after[2]?.openAt).toBe(before[2]?.openAt);
+	});
+
+	it("counts an entry as opened when it was scheduled if its early access had started (P88)", async () => {
+		await publishSeries("alpha", { early_access_days: 7, early_access_tier: "supporter" });
+		const opened = async (since: string, until?: string) =>
+			(
+				(await route("gated/opened", { since, ...(until ? { until } : {}) })).body.items as Array<{
+					slug: string;
+					openAt: string;
+					earlyAccessAt: string;
+				}>
+			).map((item) => item.slug);
+
+		// Scheduled before the supporter task's first run: it opened before the task started.
+		const before = await create("episodes", { title: "Before", series: "alpha" }, "before");
+		await schedule(before.id, new Date(Date.now() + 3 * DAY));
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		// The first run records a watermark (notify: now minus a minute; here, now).
+		const since = new Date().toISOString();
+
+		// Scheduled three days out with seven days of early access: open since four days ago.
+		const scheduledAt = Date.now();
+		const open = await create("episodes", { title: "Open now", series: "alpha" }, "open-now");
+		await schedule(open.id, new Date(Date.now() + 3 * DAY));
+		const window = await host.inspect.storage.get<{ openAt: string; earlyAccessAt: string }>(
+			"windows",
+			`episodes:${open.id}`,
+		);
+		// Opened when it was stored, not at its early access four days ago.
+		expect(Date.parse(window?.earlyAccessAt ?? "")).toBeLessThan(scheduledAt - 3 * DAY);
+		expect(Date.parse(window?.openAt ?? "")).toBeGreaterThanOrEqual(scheduledAt);
+
+		// A run within a minute reads up to a minute ago, so it isn't listed yet…
+		expect(await opened(since)).toEqual([]);
+		// …and the next run (from that run's `until`) lists it.
+		expect(await opened(since, iso(Date.now()))).toEqual(["open-now"]);
+		// A reschedule, a save or a rebuild doesn't open it again.
+		await schedule(open.id, new Date(Date.now() + 4 * DAY));
+		await edit(open.id, { title: "Open now, edited", series: "alpha" });
+		await route("rebuild", {});
+		expect(
+			(await host.inspect.storage.get<{ openAt: string }>("windows", `episodes:${open.id}`))
+				?.openAt,
+		).toBe(window?.openAt);
 	});
 });

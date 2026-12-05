@@ -45,10 +45,18 @@ export interface Window {
 	/** The `early_access_at` value this plugin wrote, so a reschedule can recompute it. */
 	computed: string | null;
 	/**
-	 * When readers could first open it (early access only): its
-	 * `earlyAccessAt`, or the time the window was stored if that was later (an
-	 * entry scheduled with its early access already started). `gated/opened`
-	 * lists windows by this time, so neither kind is missed.
+	 * The plugin's previous `early_access_at` while `computed` is being written
+	 * over it. The window is stored before the entry is written, so if the write
+	 * never lands (a call cut short), the entry still holds this value and the
+	 * next run knows it is the plugin's, not an editor's.
+	 */
+	replaced?: string | null;
+	/**
+	 * When readers could first open it. Early access: its `earlyAccessAt`, or
+	 * the time the window was stored if that was later (an entry scheduled with
+	 * its early access already started); `gated/opened` lists windows by this
+	 * time, so neither kind is missed. Members-only: when the window was first
+	 * stored. Lists show the newest first and feeds date items by it.
 	 */
 	openAt?: string | null;
 	updatedAt: string;
@@ -84,15 +92,31 @@ function later(a: string, b: string): string {
 }
 
 /**
- * When an early window opened, or opens. An unchanged window keeps the time it
- * had, so editing an open entry doesn't open it again. Windows stored before
- * `openAt` existed use the time they were last stored.
+ * When an early window opened, or opens. A window that was open and still is
+ * keeps the time it opened, so editing or rescheduling an open entry doesn't
+ * open it again (nor list it again in `gated/opened`, nor make it new in a
+ * feed); one that wasn't open yet opens at its (new) early-access time, or now
+ * if that has passed. Windows stored before `openAt` existed use the time they
+ * were last stored.
  */
 export function openTime(earlyAccessAt: string, previous: Window | null, now: Date): string {
-	if (previous?.kind === "early" && previous.earlyAccessAt === earlyAccessAt) {
-		return previous.openAt ?? later(earlyAccessAt, previous.updatedAt);
+	if (previous?.kind === "early" && previous.earlyAccessAt) {
+		const before = previous.openAt ?? later(previous.earlyAccessAt, previous.updatedAt);
+		if (previous.earlyAccessAt === earlyAccessAt) return before;
+		const time = now.getTime();
+		if (Date.parse(before) <= time && Date.parse(earlyAccessAt) <= time) return before;
 	}
 	return later(earlyAccessAt, now.toISOString());
+}
+
+/**
+ * When a members-only window opened: kept while it stays members-only, so
+ * edits don't make it new again. Windows stored before members-only open
+ * times existed use the time they were last stored.
+ */
+export function membersOpenTime(previous: Window | null, now: Date): string {
+	if (previous?.kind === "members") return previous.openAt ?? previous.updatedAt;
+	return now.toISOString();
 }
 
 function titleOf(data: Record<string, unknown>): string | null {
@@ -128,13 +152,20 @@ export function decideWindow(
 		updatedAt: options.now.toISOString(),
 	};
 	const current = readTimestamp(entry.data[EARLY_ACCESS_AT]);
-	// The value is ours when it matches what we last wrote; an editor's value is kept.
+	// The value is ours when it matches what we last wrote, or what we were
+	// writing over when that write may not have landed; an editor's value is kept.
 	const ownsCurrent =
-		current !== null && previous?.computed != null && current === previous.computed;
+		current !== null &&
+		previous !== null &&
+		(current === previous.computed || current === (previous.replaced ?? null));
+	/** When writing over our own value, the window remembers it until the write is seen. */
+	const replacing = (write: string | null | undefined) =>
+		write !== undefined && ownsCurrent ? current : null;
 	/** No access; remember our value (if any) so a reschedule can replace it. */
 	const none = (computed: string | null, write?: string | null): WindowDecision => {
+		const replaced = replacing(write);
 		const window: Window | null =
-			computed === null
+			computed === null && replaced === null
 				? null
 				: {
 						...base,
@@ -143,6 +174,7 @@ export function decideWindow(
 						releaseAt: null,
 						tier: null,
 						computed,
+						replaced,
 						openAt: null,
 					};
 		return write === undefined ? { window } : { window, write };
@@ -157,7 +189,8 @@ export function decideWindow(
 				earlyAccessAt: null,
 				releaseAt: null,
 				computed: ownsCurrent ? current : null,
-				openAt: null,
+				replaced: null,
+				openAt: membersOpenTime(previous, options.now),
 			},
 		};
 	}
@@ -187,6 +220,7 @@ export function decideWindow(
 		earlyAccessAt,
 		releaseAt,
 		computed,
+		replaced: replacing(write),
 		openAt: openTime(earlyAccessAt, previous, options.now),
 	};
 	return write === undefined ? { window } : { window, write };

@@ -66,7 +66,8 @@ const checks = [
 	["/episodes/episode-3", 200, /data-mm-engagement/],
 	// Early access (emdash-releases): the pages reach the plugin's hub routes
 	// in-process for anonymous visitors, and readers can't call those routes.
-	["/early/no-such-episode", 404, null],
+	// One "for supporters" page for any slug a reader can't open, existing or not (R-22).
+	["/early/no-such-episode", 200, /data-state="locked"/],
 	["/early", 200, /data-testid="early-sign-in"/],
 	["/_emdash/api/plugins/mm-releases/gated/list", 401, null, { method: "POST" }],
 	// Release schedules and hiatus from the seed, through the public status route

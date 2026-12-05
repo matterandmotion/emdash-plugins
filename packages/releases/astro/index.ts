@@ -41,6 +41,12 @@ export interface GatedSummary {
 	earlyAccessAt: string | null;
 	/** The scheduled public release (early access only). */
 	releaseAt: string | null;
+	/**
+	 * When readers with access could first open it: early access started (or
+	 * the entry was scheduled, if later), or the members-only entry was first
+	 * marked. Feeds use it as the item's date.
+	 */
+	openAt: string | null;
 }
 
 /** A gated entry the reader may open: the summary plus what it is. */
@@ -56,19 +62,21 @@ export interface GatedEntry extends GatedSummary {
 export type CanRead = (tier: string | null, entry: GatedSummary) => boolean | Promise<boolean>;
 
 /**
- * The answer of `getEarlyEntry()`. Only the `open` state says what the entry
- * is (`title`, `slug`, `data`); reading them in any other state is a type
- * error, and they aren't there at run time either.
+ * The answer of `getEarlyEntry()`. Only the `open` state says anything about
+ * the entry (`title`, `slug`, `data` and the summary); reading them in any
+ * other state is a type error, and they aren't there at run time either.
  */
 export type EarlyEntryResult =
-	/** No early-access or members-only entry by that slug. */
-	| { state: "not-found" }
+	/**
+	 * Nothing this reader can open: no early-access or members-only entry by
+	 * that slug, one whose early access hasn't started, or one the access check
+	 * refused (or a reader who isn't signed in). One answer for all three, with
+	 * nothing in it, so a page renders the same for each and a guessed slug
+	 * can't confirm that an unpublished entry exists.
+	 */
+	| { state: "locked" }
 	/** Already public: redirect to `url`. */
 	| { state: "released"; url: string | null }
-	/** Scheduled, but early access hasn't started. */
-	| ({ state: "not-yet" } & GatedSummary)
-	/** Open, but the reader doesn't have the tier (or isn't signed in). */
-	| ({ state: "locked" } & GatedSummary)
 	/** The reader may read it: `data` holds the entry's latest fields. */
 	| ({ state: "open"; data: Record<string, unknown> } & GatedEntry)
 	/** The plugin couldn't be reached. */
@@ -148,6 +156,7 @@ function summaryOf(entry: Partial<GatedSummary>): GatedSummary {
 		tier: entry.tier ?? null,
 		earlyAccessAt: entry.earlyAccessAt ?? null,
 		releaseAt: entry.releaseAt ?? null,
+		openAt: entry.openAt ?? null,
 	};
 }
 
@@ -160,9 +169,10 @@ function entryOf(entry: Partial<GatedEntry>): GatedEntry {
  *
  * `canRead(tier, summary)` is the site's access check (for example
  * `emdash-payments`' `tierCheck()`). It's only called when the entry is open,
- * and the entry's title, slug and fields are only returned when it says yes:
- * the `not-yet` and `locked` states carry the series, the tier and the dates,
- * never what the entry is, so a page can't show it to the wrong reader.
+ * and the entry is only described when it says yes. Anything else the reader
+ * can't open (no such entry, not open yet, refused) is one `locked` answer
+ * with nothing in it: render one page for it, with one status, so a page
+ * can't show an entry to the wrong reader or confirm a guessed slug.
  *
  * ```astro
  * ---
@@ -173,6 +183,7 @@ function entryOf(entry: Partial<GatedEntry>): GatedEntry {
  *   canRead: async (tier) => Boolean(Astro.locals.user),
  * });
  * if (result.state === "released" && result.url) return Astro.redirect(result.url);
+ * // "locked": the same "for supporters" page whatever the slug.
  * ---
  * ```
  */
@@ -198,17 +209,16 @@ export async function getEarlyEntry(
 	);
 	switch (result?.state) {
 		case "not-found":
-			return { state: "not-found" };
+		case "not-yet":
+			return { state: "locked" };
 		case "released":
 			return { state: "released", url: result.url ?? null };
-		case "not-yet":
-			return { state: "not-yet", ...summaryOf(result) };
 		case "open": {
 			const summary = summaryOf(result);
 			// Without a check (a JavaScript caller that left it out), nobody may read it.
 			const readable =
 				typeof query.canRead === "function" && (await query.canRead(summary.tier, summary));
-			if (!readable) return { state: "locked", ...summary };
+			if (!readable) return { state: "locked" };
 			return { state: "open", ...entryOf(result), data: result.data ?? {} };
 		}
 		default:
@@ -218,7 +228,8 @@ export async function getEarlyEntry(
 
 /**
  * Entries readers with access can open now (early access that has started,
- * and members-only entries), without their content, for a supporters' page.
+ * and members-only entries), newest first by `openAt`, without their content,
+ * for a supporters' page or private feed.
  *
  * Each entry goes through `canRead(tier, summary)`, like `getEarlyEntry()`'s.
  * Entries it says yes to come back `open`, with their title and slug for a

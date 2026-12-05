@@ -56,11 +56,23 @@ export interface SeriesRelease {
 	/** When the hiatus ends; null for an open-ended one. */
 	hiatusUntil?: string | null;
 	hiatusNote?: string | null;
+	/**
+	 * A placeholder for a slug that names no published series (unpublished,
+	 * or unknown), kept so lookups don't re-read the series every time.
+	 */
+	unpublished?: boolean;
 }
 
 export const NO_SERIES_RELEASE: Readonly<SeriesRelease> = Object.freeze({
 	earlyAccessDays: 0,
 	tier: null,
+});
+
+/** The cache's placeholder for a slug that names no published series. */
+export const UNPUBLISHED_SERIES: Readonly<SeriesRelease> = Object.freeze({
+	earlyAccessDays: 0,
+	tier: null,
+	unpublished: true,
 });
 
 function shortText(value: unknown, max: number): string | null {
