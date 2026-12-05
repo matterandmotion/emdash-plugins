@@ -142,6 +142,21 @@ export async function request(base, method, path, opts = {}) {
 	};
 }
 
+/**
+ * The `Origin` a browser sends on a form post from `page` (a response from this
+ * site) back to this site, under the page's `Referrer-Policy` (Fetch, "append a
+ * request Origin header"): `no-referrer` makes it the string "null"; the other
+ * policies keep the site's origin for a same-site, same-scheme post. Post with
+ * it so a check sees what a browser would send, not a hand-set header.
+ */
+export function browserOrigin(page, base) {
+	const policies = (page.headers.get("referrer-policy") ?? "")
+		.split(",")
+		.map((item) => item.trim().toLowerCase())
+		.filter(Boolean);
+	return policies.at(-1) === "no-referrer" ? "null" : new URL(base).origin;
+}
+
 /** Completes setup (with the demo seed) and returns an admin API token. Dev servers only. */
 export async function devAdminToken(base) {
 	const r = await request(base, "POST", "/_emdash/api/setup/dev-bypass?token=1", { csrf: true });

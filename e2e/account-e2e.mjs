@@ -24,6 +24,7 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
+	browserOrigin,
 	checker,
 	clearDevEmails,
 	DEMO_SITE,
@@ -507,7 +508,9 @@ try {
 			confirm.text.includes('data-readers="delete-confirm"') &&
 				confirmAgain.text.includes('data-readers="delete-confirm"') &&
 				confirm.text.includes(reader) &&
-				noStore(confirm),
+				noStore(confirm) &&
+				confirm.headers.get("referrer-policy") === "strict-origin",
+			{ policy: confirm.headers.get("referrer-policy") },
 		);
 		const crossConfirm = await request(base, "POST", "/account/delete", {
 			form: { intent: "confirm", token },
@@ -519,9 +522,12 @@ try {
 			crossConfirm.status,
 		);
 		const before = jar.get("astro-session");
+		// Posted with the Origin a browser sends from the confirm page (its
+		// Referrer-Policy decides it; no-referrer would send "null").
 		const done = await request(base, "POST", "/account/delete", {
 			jar,
 			form: { intent: "confirm", token },
+			headers: { origin: browserOrigin(confirm, base) },
 		});
 		check(
 			"confirming deletes the account and lands on /account/deleted (303, no-store)",

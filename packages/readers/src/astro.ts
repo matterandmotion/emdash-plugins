@@ -188,17 +188,22 @@ export async function inspectSignInLink(
 }
 
 /**
- * Sets `Referrer-Policy: no-referrer`, for pages whose URL carries a token
- * (`/sign-in?token=`, `/account/delete?token=`): the token never leaves in a
- * `Referer` header, whatever the layout loads.
+ * Sets `Referrer-Policy: strict-origin`, for pages whose URL carries a token
+ * (`/sign-in?token=`, `/account/delete?token=`): a `Referer` header from the
+ * page carries only the site's origin, so the token never leaves in one,
+ * whatever the layout loads.
+ *
+ * Not `no-referrer`: with it, browsers send `Origin: null` on the page's form
+ * post, and EmDash's origin check refuses the confirm button (403
+ * `CSRF_REJECTED`). `strict-origin` keeps the real `Origin` on same-site posts.
  */
 export function noReferrer(astro: Pick<AstroLike, "response">): void {
-	astro.response?.headers.set("Referrer-Policy", "no-referrer");
+	astro.response?.headers.set("Referrer-Policy", "strict-origin");
 }
 
 /**
  * State for the sign-in page. With `?token=` it also sets
- * `Referrer-Policy: no-referrer`; the page must send
+ * `Referrer-Policy: strict-origin` (`noReferrer`); the page must send
  * `Cache-Control: private, no-store` (`noStore(Astro)`).
  */
 export async function getSignInState(astro: AstroLike): Promise<SignInPageState> {
@@ -405,7 +410,7 @@ function invalid(code: ErrorCode): DeletePageState {
  *
  * Posts must come from this site (`Origin`). The page must send
  * `Cache-Control: private, no-store` and use `status`. With `?token=` this
- * sets `Referrer-Policy: no-referrer`.
+ * sets `Referrer-Policy: strict-origin` (`noReferrer`).
  */
 export async function getDeletePageState(astro: AstroLike): Promise<DeletePageState> {
 	const reader = getReader(astro);

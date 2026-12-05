@@ -292,8 +292,9 @@ describe("S-6: the confirm page names the account", () => {
 			newAccount: true,
 			switchFrom: null,
 		});
-		// The token never leaves in a Referer header.
-		expect(ctx.response.headers.get("referrer-policy")).toBe("no-referrer");
+		// The token never leaves in a Referer header, and the confirm button's
+		// post still carries the site's Origin (no-referrer would make it "null").
+		expect(ctx.response.headers.get("referrer-policy")).toBe("strict-origin");
 
 		const attacker = await site.createUser("Attacker@Example.test");
 		const link = await site.signInLink("attacker@example.test", attacker.id);

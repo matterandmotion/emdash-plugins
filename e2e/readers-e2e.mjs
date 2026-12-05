@@ -17,6 +17,7 @@
 // +tags share the per-address limit and the site-wide cap (S-8), and a
 // disabled Readers plugin turns sign-in off instead of opening it (S-2).
 import {
+	browserOrigin,
 	checker,
 	clearDevEmails,
 	DEMO_SITE,
@@ -369,10 +370,24 @@ try {
 			page.text.includes(`data-readers-email="${owner}"`) &&
 				page.text.includes("create an account for <strong>") &&
 				noStore(page) &&
-				page.headers.get("referrer-policy") === "no-referrer",
+				page.headers.get("referrer-policy") === "strict-origin",
 			{ policy: page.headers.get("referrer-policy") },
 		);
-		await request(base, "POST", VERIFY, { form: { token: fresh?.token ?? "" } });
+		// Post the confirm button as a browser would from that page: its
+		// Referrer-Policy decides the Origin header (no-referrer would send "null").
+		const confirmed = await request(base, "POST", VERIFY, {
+			form: { token: fresh?.token ?? "" },
+			headers: { origin: browserOrigin(page, base) },
+		});
+		check(
+			"the confirm button works with the Origin a browser sends from the confirm page (303)",
+			confirmed.status === 303,
+			{
+				status: confirmed.status,
+				origin: browserOrigin(page, base),
+				body: confirmed.text.slice(0, 200),
+			},
+		);
 		// The owner sends their own sign-in link to someone already signed in as another reader.
 		await clearDevEmails(base, admin);
 		await send(owner);

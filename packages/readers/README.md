@@ -62,7 +62,7 @@ Details:
 - **Tokens** are 256-bit random strings that work once and expire after 15 minutes. Only their SHA-256 hash is stored, in the provider's own storage, so EmDash's built-in sign-in routes never accept them.
 - **Sessions** start with `session.regenerate()` before the user is set, as EmDash's own sign-ins do, so a session ID planted in the browser beforehand doesn't become signed in.
 - **Staff accounts** (Contributor and above) and disabled accounts get no link: staff sign in through `/_emdash/admin`. The role is checked again when a link is used, so a link doesn't sign in to an account that has become staff since it was sent (`403 STAFF_SIGN_IN`), nor to a staff account created since for the address a new-account link went to.
-- **Tokens and the URL.** The confirm page (and the account-deletion page) sends `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`, so the token in its URL isn't cached or sent on to other sites.
+- **Tokens and the URL.** The confirm page (and the account-deletion page) sends `Cache-Control: private, no-store` and `Referrer-Policy: strict-origin`, so the token in its URL isn't cached, and a `Referer` from the page carries only the site's origin. (Not `no-referrer`: with it, browsers send `Origin: null` on the page's form post, and EmDash refuses it as cross-site.)
 - **The email** goes out as a system email, so plugin `email:beforeSend` and `email:afterSend` hooks never see the link.
 
 ## Settings
