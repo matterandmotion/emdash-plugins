@@ -26,6 +26,7 @@ import {
 	type TierPrice,
 	tierProblems,
 } from "./tiers.js";
+import { forgetRevocation } from "./tombstones.js";
 
 /** Events to send to the Stripe webhook endpoint (shown in the overview and README). */
 export const STRIPE_WEBHOOK_EVENTS = [
@@ -191,7 +192,7 @@ export async function checkoutOptions(ctx: PluginContext) {
 export async function listGrants(input: Record<string, unknown>, ctx: PluginContext) {
 	const reader = readerFrom(input);
 	if (!reader.userId && !reader.email) return { ok: false, error: "no-reader" };
-	const ledger = await readerLedger(ctx, reader);
+	const ledger = await readerLedger(ctx, reader, { grants: "all" });
 	return {
 		ok: true,
 		grants: ledger.grants.map((grant) => ({
@@ -219,15 +220,22 @@ export async function revokeGrantRoute(input: Record<string, unknown>, ctx: Plug
 	return result === "missing" ? { ok: false, error: "not-found" } : { ok: true, reason };
 }
 
-/** Admin: `{ grant }` clears a revocation; the grant's own validity applies again. */
+/**
+ * Admin: `{ grant }` clears a revocation; the grant's own validity applies
+ * again. A revocation remembered from a deleted account (a tombstone) is
+ * forgotten too, so it isn't applied again.
+ */
 export async function clearRevocation(input: Record<string, unknown>, ctx: PluginContext) {
 	const key = parseGrantKey(input.grant);
 	if (!key) return { ok: false, error: "invalid-grant" };
-	const updated = await stores(ctx).grants.updateIf(key, {
+	const { grants, tombstones } = stores(ctx);
+	const updated = await grants.updateIf(key, {
 		where: {},
 		set: { revokedReason: null, revokedAt: null, updatedAt: new Date().toISOString() },
 	});
-	return updated.applied ? { ok: true } : { ok: false, error: "not-found" };
+	if (!updated.applied) return { ok: false, error: "not-found" };
+	await forgetRevocation(tombstones, key);
+	return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

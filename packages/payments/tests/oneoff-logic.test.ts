@@ -218,8 +218,14 @@ describe("one-off checkouts", () => {
 				amountRefunded: 1500,
 				refunded: true,
 				disputed: false,
+				customerId: "cus_P",
+				checkoutKind: null,
 			},
 		});
+		// The plugin's own checkouts mark their payments (metadata copied from the PaymentIntent).
+		expect(
+			stripeAction(event("charge.refunded", charge({ refunded: true, kind: "product" }))),
+		).toMatchObject({ charge: { checkoutKind: "product" } });
 		// Pre-basil payloads still name the invoice.
 		expect(
 			stripeAction(event("charge.refunded", charge({ invoice: "in_old", refunded: true }))),

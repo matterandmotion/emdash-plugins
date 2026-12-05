@@ -14,6 +14,8 @@ import plugin from "../src/plugin.js";
 import { KOFI_TOKEN } from "./kofi-samples.js";
 
 export const LIMIT = 30;
+/** Values one `in` list may hold before D1 refuses the statement (about 100 parameters, P43). */
+export const IN_LIMIT = 90;
 export const DAY = 86_400_000;
 export const WEBHOOK_SECRET = "whsec_budgetSecret";
 export const USER = { id: "user-1", email: "reader@example.com", name: null, role: 10 };
@@ -104,14 +106,39 @@ export function countingContext(options: Options = {}) {
 					return { applied: true, data: next };
 				},
 			),
-			query: counted((query: { where?: Where; limit?: number; cursor?: string } = {}) => {
-				const all = [...store].filter(([, doc]) => matches(doc, query.where ?? {}));
-				const start = query.cursor ? Number(query.cursor) : 0;
-				const limit = query.limit ?? 50;
-				const items = all.slice(start, start + limit).map(([id, data]) => ({ id, data }));
-				const hasMore = start + limit < all.length;
-				return { items, hasMore, cursor: hasMore ? String(start + limit) : undefined };
-			}),
+			query: counted(
+				(
+					query: {
+						where?: Where;
+						orderBy?: Record<string, "asc" | "desc">;
+						limit?: number;
+						cursor?: string;
+					} = {},
+				) => {
+					for (const condition of Object.values(query.where ?? {})) {
+						const list = (condition as { in?: unknown[] } | null)?.in;
+						// D1 allows about 100 bound parameters a statement (P43).
+						if (Array.isArray(list) && list.length > IN_LIMIT) {
+							throw new Error(`D1_ERROR: too many SQL variables (${list.length} in one list)`);
+						}
+					}
+					const all = [...store].filter(([, doc]) => matches(doc, query.where ?? {}));
+					for (const [field, direction] of Object.entries(query.orderBy ?? {}).reverse()) {
+						const sign = direction === "desc" ? -1 : 1;
+						all.sort(([, a], [, b]) => {
+							const x = (a[field] ?? "") as string | number;
+							const y = (b[field] ?? "") as string | number;
+							return x < y ? -sign : x > y ? sign : 0;
+						});
+					}
+					const start = query.cursor ? Number(query.cursor) : 0;
+					// EmDash caps a query at 100 documents.
+					const limit = Math.min(query.limit ?? 50, 100);
+					const items = all.slice(start, start + limit).map(([id, data]) => ({ id, data }));
+					const hasMore = start + limit < all.length;
+					return { items, hasMore, cursor: hasMore ? String(start + limit) : undefined };
+				},
+			),
 			count: counted(
 				(where: Where = {}) => [...store.values()].filter((d) => matches(d, where)).length,
 			),

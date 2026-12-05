@@ -391,8 +391,9 @@ describe("nightly reconcile", () => {
 	}
 
 	it("pages through the campaign across runs with a cursor", async () => {
-		// Seven pages of one new patron each. A page with writes costs five bridge
-		// calls, so the first run reads four pages and the next one the rest.
+		// Seven pages of one new patron each. A page with writes costs six bridge
+		// calls (fetch, grants, customers twice, remembered revocations, the
+		// grant), so a run reads three pages, and the third run the last one.
 		await pages(
 			Array.from({ length: 7 }, (_, i) => ({
 				cursor: i === 0 ? null : `cursor-${i}`,
@@ -402,12 +403,14 @@ describe("nightly reconcile", () => {
 		);
 		await runCron(host, "patreon-reconcile");
 		expect(await reconcileState()).toMatchObject({
-			pass: { cursor: "cursor-4", skip: 0, pages: 4 },
+			pass: { cursor: "cursor-3", skip: 0, pages: 3 },
 			lastRun: { error: null },
 		});
-		expect(await host.inspect.storage.list("grants")).toHaveLength(4);
+		expect(await host.inspect.storage.list("grants")).toHaveLength(3);
 		expect(JSON.stringify(await host.inspect.scheduledTasks())).toContain("patreon-reconcile-next");
 
+		await runCron(host, "patreon-reconcile-next");
+		expect(await reconcileState()).toMatchObject({ pass: { cursor: "cursor-6", pages: 6 } });
 		await runCron(host, "patreon-reconcile-next");
 		expect(await reconcileState()).toMatchObject({
 			pass: null,

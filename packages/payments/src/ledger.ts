@@ -5,6 +5,7 @@
  * only move forward in time (`sourceUpdatedAt`).
  */
 import type { TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
+import type { Revocation } from "./tombstones.js";
 
 /** Payment providers, plus `manual` for access an admin grants by hand. */
 export type Provider = "stripe" | "patreon" | "kofi" | "manual";
@@ -249,23 +250,41 @@ export function grantChanges(grant: Grant): Partial<Grant> {
 	return changes;
 }
 
+/** Where `writeGrant` finds a revocation to re-apply to a grant it creates. */
+export interface RevivedRevocation {
+	/** Looked up only when the grant has to be created (one bridge call). */
+	lookup?: (key: string) => Promise<Revocation | null>;
+	/** Already known: no lookup. */
+	known?: Revocation | null;
+}
+
 /**
  * Writes a grant unless the stored one was read from the provider later.
- * A revocation on the stored grant stays. Returns what happened.
+ * A revocation on the stored grant stays. A grant created anew gets the
+ * revocation a deleted account's grant of the same key had (`revived`, from
+ * the tombstones), so deleting an account never lifts a revocation. Returns
+ * what happened.
  */
 export async function writeGrant(
 	grants: TypedStore<Grant>,
 	key: string,
 	grant: Grant,
+	revived: RevivedRevocation = {},
 ): Promise<"created" | "updated" | "stale"> {
 	const changes = grantChanges(grant);
+	let revocation: Revocation | null | undefined = revived.known;
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const updated = await grants.updateIf(key, {
 			where: { sourceUpdatedAt: { lt: grant.sourceUpdatedAt } },
 			set: changes,
 		});
 		if (updated.applied) return "updated";
-		const created = await grants.compareAndSet(key, null, grant);
+		if (revocation === undefined) revocation = revived.lookup ? await revived.lookup(key) : null;
+		const created = await grants.compareAndSet(
+			key,
+			null,
+			revocation ? { ...grant, revokedReason: revocation.reason, revokedAt: revocation.at } : grant,
+		);
 		if (created.applied) return "created";
 		const current = await grants.get(key);
 		if (current && current.sourceUpdatedAt >= grant.sourceUpdatedAt) return "stale";

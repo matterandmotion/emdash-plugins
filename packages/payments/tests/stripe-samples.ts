@@ -21,6 +21,12 @@ export interface ChargeShape {
 	disputed?: boolean;
 	/** Only pre-basil payloads carry this. */
 	invoice?: string;
+	/**
+	 * The plugin's checkout kind: Stripe copies the PaymentIntent's metadata to
+	 * the Charge it creates (https://docs.stripe.com/metadata, "Copy metadata
+	 * to another object").
+	 */
+	kind?: "tip" | "product";
 }
 
 export function charge(shape: ChargeShape = {}) {
@@ -40,6 +46,7 @@ export function charge(shape: ChargeShape = {}) {
 		refunded: shape.refunded ?? false,
 		status: "succeeded",
 		...(shape.invoice ? { invoice: shape.invoice } : {}),
+		metadata: shape.kind ? { kind: shape.kind } : {},
 	};
 }
 

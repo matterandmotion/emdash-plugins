@@ -28,6 +28,24 @@ export interface Preference {
 const SUPPORTERS_PAGE = 50;
 /** Entries the wall returns at most. */
 const WALL_MAX = 50;
+/**
+ * Account emails one `supporters/list` call looks up (`ctx.users.get`, one
+ * bridge call each) for memberships linked to a user but to no address
+ * (access granted by hand to a user ID). A page that needs more stops early
+ * and its cursor continues on the same page.
+ */
+export const USER_LOOKUPS = 12;
+
+/**
+ * The route's cursor: EmDash's storage cursor (base64, never a dot), or
+ * `s<skip>.<storage cursor>` to continue part-way through a page.
+ */
+function parseCursor(value: unknown): { storage: string | null; skip: number } {
+	if (typeof value !== "string" || value === "") return { storage: null, skip: 0 };
+	const match = /^s(\d{1,3})\.(.*)$/s.exec(value);
+	if (!match) return { storage: value, skip: 0 };
+	return { storage: match[2] || null, skip: Number(match[1]) };
+}
 
 type RouteUser = { id: string; email: string } | undefined;
 
@@ -80,18 +98,20 @@ export async function supportersList(input: Record<string, unknown>, ctx: Plugin
 
 	const { grants, customers, linkedEmails, preferences } = stores(ctx);
 	const now = new Date();
+	const at = parseCursor(input.cursor);
 	const page = await grants.query({
 		where: { status: "active", validUntil: { gt: now.toISOString() } },
 		limit: SUPPORTERS_PAGE,
-		...(typeof input.cursor === "string" && input.cursor !== "" ? { cursor: input.cursor } : {}),
+		...(at.storage ? { cursor: at.storage } : {}),
 	});
 	const holding = page.items
-		.map((item) => ({
+		.map((item, index) => ({
+			index,
 			grant: item.data,
 			tiers: tiersOf(item.data, qualifying).map((tier) => tier.slug),
 		}))
-		.filter((item) => item.tiers.length > 0 && isActive(item.grant, now));
-	const next = page.hasMore ? (page.cursor ?? null) : null;
+		.filter((item) => item.index >= at.skip && item.tiers.length > 0 && isActive(item.grant, now));
+	let next = page.hasMore ? (page.cursor ?? null) : null;
 	if (holding.length === 0) return { ok: true, supporters: [], cursor: next };
 
 	const found = await customers.getMany([...new Set(holding.map((item) => item.grant.customer))]);
@@ -114,11 +134,37 @@ export async function supportersList(input: Record<string, unknown>, ctx: Plugin
 		const link = key ? linked.get(key) : undefined;
 		return link?.status === "confirmed" ? link.userId : null;
 	};
-	const entries = holding.flatMap(({ grant, tiers: held }) => {
+	let entries = holding.flatMap(({ index, grant, tiers: held }) => {
 		const customer = found.get(grant.customer);
 		if (!customer) return [];
-		return [{ userId: userOf(customer), email: customer.email, tiers: held }];
+		return [{ index, userId: userOf(customer), email: customer.email, tiers: held }];
 	});
+
+	// Memberships of a user with no address (granted by hand to a user ID):
+	// the account's email, read live, at most USER_LOOKUPS a call.
+	const users = ctx.users;
+	if (users) {
+		const wanted: string[] = [];
+		for (const [position, entry] of entries.entries()) {
+			if (entry.email !== null || entry.userId === null || wanted.includes(entry.userId)) continue;
+			if (wanted.length === USER_LOOKUPS) {
+				// Continue on this page, from this membership, in the next call.
+				next = `s${entry.index}.${at.storage ?? ""}`;
+				entries = entries.slice(0, position);
+				break;
+			}
+			wanted.push(entry.userId);
+		}
+		const accounts = await Promise.all(wanted.map((id) => users.get(id)));
+		const accountEmail = new Map(
+			wanted.map((id, index) => [id, normalizeEmail(accounts[index]?.email)] as const),
+		);
+		entries = entries.map((entry) =>
+			entry.email === null && entry.userId !== null
+				? { ...entry, email: accountEmail.get(entry.userId) ?? null }
+				: entry,
+		);
+	}
 
 	// Opt-outs: by user, and by the account email a reader saved them with.
 	const userIds = [...new Set(entries.map((entry) => entry.userId).filter((id) => id !== null))];
@@ -142,7 +188,7 @@ export async function supportersList(input: Record<string, unknown>, ctx: Plugin
 		const key = `${entry.userId ?? ""}|${entry.email ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		supporters.push(entry);
+		supporters.push({ userId: entry.userId, email: entry.email, tiers: entry.tiers });
 	}
 	return { ok: true, supporters, cursor: next };
 }

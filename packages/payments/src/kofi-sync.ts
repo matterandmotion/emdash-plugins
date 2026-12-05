@@ -40,6 +40,7 @@ import {
 import { addMonths } from "./providers/patreon.js";
 import { loadSettings, type PaymentsSettings } from "./settings.js";
 import { kofiTierRef } from "./tiers.js";
+import { revival } from "./tombstones.js";
 
 const DAY = 86_400_000;
 
@@ -77,7 +78,8 @@ async function applyKofiPayment(
 	const action = kofiAction(payment);
 	const object = payment.transactionId;
 	if (action.kind === "ignore") return { state: "ignored", object, note: action.note };
-	const { orders, grants } = stores(ctx);
+	const { orders, grants, tombstones } = stores(ctx);
+	const revived = revival(tombstones);
 	const stamp = now.toISOString();
 
 	if (action.kind === "subscription") {
@@ -91,22 +93,27 @@ async function applyKofiPayment(
 		const sourceId = `member-${customer.slice("kofi:".length)}`;
 		const periodEnd = addMonths(payment.timestamp, 1);
 		const until = kofiMembershipEnd(payment.timestamp, settings.graceDays);
-		const written = await writeGrant(grants, grantKey("kofi", sourceId), {
-			provider: "kofi",
-			kind: "membership",
-			sourceId,
-			customer,
-			refs: [kofiTierRef(action.tierName)],
-			status: until > now.getTime() ? "active" : "ended",
-			providerStatus: "paid",
-			validUntil: new Date(until).toISOString(),
-			periodEnd: new Date(periodEnd).toISOString(),
-			cancelAtPeriodEnd: false,
-			// The payment's time: a late or repeated delivery never rolls the membership back.
-			sourceUpdatedAt: payment.timestamp,
-			createdAt: stamp,
-			updatedAt: stamp,
-		});
+		const written = await writeGrant(
+			grants,
+			grantKey("kofi", sourceId),
+			{
+				provider: "kofi",
+				kind: "membership",
+				sourceId,
+				customer,
+				refs: [kofiTierRef(action.tierName)],
+				status: until > now.getTime() ? "active" : "ended",
+				providerStatus: "paid",
+				validUntil: new Date(until).toISOString(),
+				periodEnd: new Date(periodEnd).toISOString(),
+				cancelAtPeriodEnd: false,
+				// The payment's time: a late or repeated delivery never rolls the membership back.
+				sourceUpdatedAt: payment.timestamp,
+				createdAt: stamp,
+				updatedAt: stamp,
+			},
+			revived,
+		);
 		return {
 			state: "applied",
 			object,
@@ -152,21 +159,26 @@ async function applyKofiPayment(
 		if (!customer) {
 			notes.push("No email, so the items can't be matched to a reader.");
 		} else {
-			await writeGrant(grants, grantKey("kofi", payment.transactionId), {
-				provider: "kofi",
-				kind: "product",
-				sourceId: payment.transactionId,
-				customer,
-				refs: order.refs,
-				status: "active",
-				providerStatus: "paid",
-				validUntil: null,
-				periodEnd: null,
-				cancelAtPeriodEnd: false,
-				sourceUpdatedAt: payment.timestamp,
-				createdAt: stamp,
-				updatedAt: stamp,
-			});
+			await writeGrant(
+				grants,
+				grantKey("kofi", payment.transactionId),
+				{
+					provider: "kofi",
+					kind: "product",
+					sourceId: payment.transactionId,
+					customer,
+					refs: order.refs,
+					status: "active",
+					providerStatus: "paid",
+					validUntil: null,
+					periodEnd: null,
+					cancelAtPeriodEnd: false,
+					sourceUpdatedAt: payment.timestamp,
+					createdAt: stamp,
+					updatedAt: stamp,
+				},
+				revived,
+			);
 		}
 	}
 	return { state: "applied", object, note: notes.join(" ") };

@@ -332,8 +332,17 @@ export interface MyAccess {
 	products: Array<{ slug: string; name: string }>;
 	/** Memberships, current ones first (up to 20). */
 	memberships: MembershipInfo[];
-	/** True when the reader has a Stripe customer, so the billing portal opens. */
+	/**
+	 * True when the reader has a Stripe customer of their own (linked to the
+	 * account, or with the account email), so the billing portal opens.
+	 */
 	canManage: boolean;
+	/**
+	 * True when a current Stripe membership is paid through one of the
+	 * reader's linked addresses: the portal doesn't open for it, and it's
+	 * managed through Stripe's emails to that address.
+	 */
+	managedElsewhere: boolean;
 }
 
 /**
@@ -346,7 +355,16 @@ export async function getMyAccess(
 	options: PaymentsOptions = {},
 ): Promise<MyAccess | null> {
 	const user = caller(astro);
-	if (!user) return { signedIn: false, tiers: [], products: [], memberships: [], canManage: false };
+	if (!user) {
+		return {
+			signedIn: false,
+			tiers: [],
+			products: [],
+			memberships: [],
+			canManage: false,
+			managedElsewhere: false,
+		};
+	}
 	return hub<MyAccess>(astro, "access/me", {}, options, user);
 }
 

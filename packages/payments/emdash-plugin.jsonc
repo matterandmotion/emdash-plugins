@@ -82,7 +82,11 @@
 		"linked_emails": { "indexes": ["userId", "requestedBy", ["status", "expiresAt"]] },
 		// Private feed tokens, one per reader, keyed by user ID; looked up by the
 		// token's SHA-256.
-		"feed_tokens": { "indexes": ["tokenHash"] }
+		"feed_tokens": { "indexes": ["tokenHash"] },
+		// What account deletion keeps, with no personal data: hashes of deleted
+		// readers' Stripe customer keys (purged:…, a year) and of revoked grants'
+		// keys with the reason (revoked:…, three years). Pruned by the sweep.
+		"tombstones": { "indexes": ["expiresAt"] }
 	},
 
 	"admin": {

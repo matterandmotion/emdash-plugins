@@ -424,6 +424,14 @@ export interface StripeCharge {
 	/** True once the whole charge is refunded. */
 	refunded: boolean;
 	disputed: boolean;
+	/** The charge's customer (`cus_…`), if any. */
+	customerId: string | null;
+	/**
+	 * `tip` or `product` when the plugin's own one-off checkout made the
+	 * payment: Stripe copies the PaymentIntent's metadata (the plugin sets
+	 * `payment_intent_data.metadata.kind`) to the Charge it creates.
+	 */
+	checkoutKind: "tip" | "product" | null;
 }
 
 /** Reads a Charge (in any API version). */
@@ -433,6 +441,8 @@ export function readCharge(value: unknown): StripeCharge | null {
 	if (!object || !isChargeId(id)) return null;
 	const paymentIntentId = idOf(object.payment_intent);
 	const invoiceId = idOf(object.invoice);
+	const metadataKind = record(object.metadata)?.kind;
+	const customerId = idOf(object.customer);
 	return {
 		id,
 		paymentIntentId: isPaymentIntentId(paymentIntentId) ? paymentIntentId : null,
@@ -441,6 +451,8 @@ export function readCharge(value: unknown): StripeCharge | null {
 		amountRefunded: amountOf(object.amount_refunded),
 		refunded: object.refunded === true,
 		disputed: object.disputed === true,
+		customerId: isCustomerId(customerId) ? customerId : null,
+		checkoutKind: metadataKind === "tip" || metadataKind === "product" ? metadataKind : null,
 	};
 }
 

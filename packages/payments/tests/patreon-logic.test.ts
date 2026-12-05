@@ -402,7 +402,10 @@ describe("Patreon settings and tiers", () => {
 	});
 
 	it("reports Patreon problems only once Patreon is partly set up", () => {
-		expect(settingsProblems([]).join(" ")).not.toContain("Patreon");
+		// Nothing set up: one problem naming every provider, and none of Patreon's own.
+		expect(settingsProblems([])).toEqual([
+			"Set up a payment provider to take payments: Stripe (an API key and a webhook signing secret), Patreon or Ko-fi.",
+		]);
 		// Patreon only: Stripe isn't nagged about.
 		expect(
 			settingsProblems([

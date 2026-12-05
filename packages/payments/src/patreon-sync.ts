@@ -40,6 +40,7 @@ import {
 	verifyPatreonSignature,
 } from "./providers/patreon.js";
 import { loadSettings, type PaymentsSettings } from "./settings.js";
+import { type Revocation, revival, revocationsFor } from "./tombstones.js";
 
 /** The nightly reconcile (recurring) and its continuations (one-shot). */
 export const RECONCILE_TASK = "patreon-reconcile";
@@ -55,8 +56,11 @@ const PAGES_PER_RUN = 5;
 const CALLS_PER_RUN = 24;
 /** Calls kept for the end of a run: saving the cursor and scheduling the next run. */
 const END_CALLS = 2;
-/** A page is only started when it can make progress: fetch, grants, customers (2), one write. */
-const PAGE_MIN_CALLS = 5;
+/**
+ * A page is only started when it can make progress: fetch, grants, customers
+ * (2), remembered revocations, one write.
+ */
+const PAGE_MIN_CALLS = 6;
 /** The next run of an unfinished pass, and the retry after Patreon failed. */
 const CONTINUE_AFTER_MS = 60_000;
 const RETRY_AFTER_MS = 15 * 60_000;
@@ -137,7 +141,12 @@ async function syncMember(
 		newCustomer({ ...member, email: null }, stamp),
 		customerChanges({ email: member.email }, now),
 	);
-	const written = await writeGrant(grants, key, memberGrant(member, access, readAt, now));
+	const written = await writeGrant(
+		grants,
+		key,
+		memberGrant(member, access, readAt, now),
+		revival(stores(ctx).tombstones),
+	);
 	const status = member.patronStatus ?? "free member";
 	return {
 		state: "applied",
@@ -309,7 +318,8 @@ async function applyPage(
 		return { members: candidates.length, written: 0, closed: 0, stoppedAt: null };
 	}
 
-	const affordable = Math.max(0, calls.left - END_CALLS - 2);
+	// Two calls for customers, one for remembered revocations.
+	const affordable = Math.max(0, calls.left - END_CALLS - 3);
 	const doing = work.slice(0, affordable);
 	const stoppedAt = doing.length < work.length ? (work[doing.length]?.index ?? null) : null;
 	const seen =
@@ -340,18 +350,32 @@ async function applyPage(
 		}
 	}
 
+	// Grants created anew keep the revocation a deleted account's grant had.
+	const creating = doing.filter((item) => item.decision === "create").map((item) => item.key);
+	let revocations = new Map<string, Revocation>();
+	if (creating.length > 0) {
+		calls.use();
+		revocations = await revocationsFor(stores(ctx).tombstones, creating);
+	}
+
 	let written = 0;
 	let closed = 0;
 	for (const item of doing) {
 		calls.use();
 		let applied = false;
 		if (item.decision === "create") {
-			const created = await grants.compareAndSet(item.key, null, item.desired);
+			const revocation = revocations.get(item.key) ?? null;
+			const desired = revocation
+				? { ...item.desired, revokedReason: revocation.reason, revokedAt: revocation.at }
+				: item.desired;
+			const created = await grants.compareAndSet(item.key, null, desired);
 			if (created.applied) applied = true;
 			else {
-				// A webhook wrote it meanwhile: replace it only with newer state.
-				calls.use(2);
-				applied = (await writeGrant(grants, item.key, item.desired)) !== "stale";
+				// A webhook wrote it meanwhile: replace it only with newer state
+				// (updateIf, then at worst another compareAndSet and a get).
+				calls.use(3);
+				applied =
+					(await writeGrant(grants, item.key, item.desired, { known: revocation })) !== "stale";
 			}
 		} else {
 			const updated = await grants.updateIf(item.key, {

@@ -213,8 +213,7 @@ describe("setup", () => {
 		await host.fixtures.plugin.setting("stripeWebhookSecret", "");
 		const { body } = await asAdmin("overview");
 		expect(body.problems).toEqual([
-			"Add a Stripe API key to take payments.",
-			"Add the Stripe webhook signing secret, or payments won't unlock anything.",
+			"Set up a payment provider to take payments: Stripe (an API key and a webhook signing secret), Patreon or Ko-fi.",
 		]);
 		expect(body.webhookUrl).toBe(
 			"https://example.com/_emdash/api/plugins/mm-payments/webhooks/stripe",
@@ -528,8 +527,10 @@ describe("readers", () => {
 	});
 
 	it("reuses a former supporter's Stripe customer for a new checkout", async () => {
-		await stripeHas({ status: "canceled" });
+		await stripeHas();
 		await deliver(checkoutCompleted());
+		await stripeHas({ status: "canceled" });
+		await deliver(stripeEvent("customer.subscription.deleted", { id: "sub_A" }));
 		await host.http.respond(
 			`${STRIPE_API}/checkout/sessions`,
 			json({ id: "cs_2", url: CHECKOUT_URL }),
@@ -551,6 +552,7 @@ describe("readers", () => {
 			products: [],
 			memberships: [],
 			canManage: false,
+			managedElsewhere: false,
 		});
 	});
 

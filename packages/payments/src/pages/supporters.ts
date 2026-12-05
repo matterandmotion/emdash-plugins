@@ -299,7 +299,7 @@ async function detailView(
 	const customer = await customers.get(customerKey);
 	if (!customer) return null;
 	const [ledger, tiers, products] = await Promise.all([
-		readerLedger(env.ctx, { userId: customer.userId, email: customer.email }),
+		readerLedger(env.ctx, { userId: customer.userId, email: customer.email }, { grants: "all" }),
 		allTiers(env.ctx),
 		allProducts(env.ctx),
 	]);

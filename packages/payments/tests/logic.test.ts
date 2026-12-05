@@ -106,8 +106,10 @@ describe("settings", () => {
 
 	it("tells a missing key from a malformed one", () => {
 		expect(settingsProblems([])).toEqual([
+			"Set up a payment provider to take payments: Stripe (an API key and a webhook signing secret), Patreon or Ko-fi.",
+		]);
+		expect(settingsProblems([{ key: "stripeWebhookSecret", value: "whsec_abc123" }])).toEqual([
 			"Add a Stripe API key to take payments.",
-			"Add the Stripe webhook signing secret, or payments won't unlock anything.",
 		]);
 		expect(settingsProblems([{ key: "stripeSecretKey", value: "pk_test_nope" }])[0]).toContain(
 			"doesn't look like a Stripe key",

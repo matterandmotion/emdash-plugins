@@ -324,9 +324,10 @@ export function forgetCommentRule(): void {
 
 /**
  * Setup problems for the admin overview, from the stored entries, so a key
- * that is set but malformed is told apart from one that is missing. Stripe's
- * are listed unless only Patreon is set up; Patreon's only once one of its
- * settings is filled in.
+ * that is set but malformed is told apart from one that is missing. Each
+ * provider's problems are listed only once one of its settings is filled in,
+ * so a site that uses only Patreon or Ko-fi is never asked for Stripe keys;
+ * a site with none set up gets one problem naming all three.
  */
 export function settingsProblems(
 	entries: ReadonlyArray<{ key: string; value: unknown }>,
@@ -342,7 +343,12 @@ export function settingsProblems(
 	const patreonStarted =
 		isSet("patreonAccessToken") || isSet("patreonWebhookSecret") || isSet("patreonCampaignId");
 	const kofiStarted = isSet("kofiVerificationToken");
-	if (stripeStarted || !(patreonStarted || kofiStarted)) {
+	if (!(stripeStarted || patreonStarted || kofiStarted)) {
+		problems.push(
+			"Set up a payment provider to take payments: Stripe (an API key and a webhook signing secret), Patreon or Ko-fi.",
+		);
+	}
+	if (stripeStarted) {
 		if (!settings.stripeSecretKey) {
 			problems.push(
 				isSet("stripeSecretKey")

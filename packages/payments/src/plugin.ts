@@ -16,7 +16,7 @@ import {
 import { adminRoute } from "./admin-ui.js";
 import { guestCheckout, openPortal, startCheckout, startProduct, startTip } from "./checkout.js";
 import { supporterCommentHook } from "./comments.js";
-import { allProducts, allTiers, isRecord, stores } from "./context.js";
+import { allProducts, allTiers, Calls, isRecord, stores } from "./context.js";
 import { confirmLink, listEmails, pruneLinkRequests, requestLink, unlinkEmail } from "./emails.js";
 import { feedToken, revokeFeedToken, verifyFeedToken } from "./feeds.js";
 import { kofiWebhook } from "./kofi-sync.js";
@@ -41,32 +41,72 @@ export { STRIPE_WEBHOOK_EVENTS } from "./admin.js";
 const SWEEP_TASK = "sweep";
 /** Webhook events are kept this long for the admin log. */
 const EVENT_RETENTION_MS = 90 * 86_400_000;
-/** Grants the sweep closes per run (one bridge call each; sandboxes allow 30). */
-const SWEEP_GRANTS = 15;
+/** Grants the sweep closes per run (one bridge call each). */
+const SWEEP_GRANTS = 12;
+/**
+ * Bridge calls one sweep plans for. Sandboxed plugins get 30 per invocation
+ * (P4); the rest is a margin for a log line.
+ */
+const SWEEP_CALLS = 26;
+/** Documents one prune deletes (a query of 100, then one delete). */
+const PRUNE_BATCH = 100;
+
+/**
+ * Deletes documents whose `expiresAt` has passed, 100 a round (two calls),
+ * while the budget lasts. Returns how many.
+ */
+async function pruneWhileBudget(
+	store: Parameters<typeof pruneExpired>[0],
+	now: number,
+	calls: Calls,
+): Promise<number> {
+	let pruned = 0;
+	while (calls.take(2)) {
+		const deleted = await pruneExpired(store, now);
+		pruned += deleted;
+		// pruneExpired skips the delete when nothing matched.
+		if (deleted === 0) calls.use(-1);
+		if (deleted < PRUNE_BATCH) break;
+	}
+	return pruned;
+}
 
 // ---------------------------------------------------------------------------
 // Housekeeping
 
 async function sweep(ctx: PluginContext) {
-	const { events, grants, limits } = stores(ctx);
+	const { events, grants, limits, tombstones } = stores(ctx);
+	const calls = new Calls(SWEEP_CALLS);
 	const now = new Date();
 	const stamp = now.toISOString();
 	// Grants past their end: mark them ended (access checks already ignore them).
+	calls.use();
 	const ended = await grants.query({
 		where: { status: "active", validUntil: { lt: stamp } },
 		limit: SWEEP_GRANTS,
 	});
 	for (const item of ended.items) {
+		calls.use();
 		await grants.updateIf(item.id, {
 			where: { status: "active", validUntil: { lt: stamp } },
 			set: { status: "ended", updatedAt: stamp },
 		});
 	}
 	const cutoff = new Date(now.getTime() - EVENT_RETENTION_MS).toISOString();
+	calls.use();
 	const old = await events.query({ where: { receivedAt: { lt: cutoff } }, limit: 100 });
-	if (old.items.length > 0) await events.deleteMany(old.items.map((item) => item.id));
-	await pruneExpired(limits, now.getTime());
-	await pruneLinkRequests(ctx, now);
+	if (old.items.length > 0) {
+		calls.use();
+		await events.deleteMany(old.items.map((item) => item.id));
+	}
+	if (calls.take(2)) await pruneLinkRequests(ctx, now);
+	// Tombstones expire slowly: two rounds an hour are plenty.
+	const tombstoneCalls = new Calls(Math.min(calls.left, 4));
+	const before = tombstoneCalls.left;
+	await pruneWhileBudget(tombstones, now.getTime(), tombstoneCalls);
+	calls.use(before - tombstoneCalls.left);
+	// Rate-limit windows last: a flood leaves many, and the rest of the budget goes to them.
+	await pruneWhileBudget(limits, now.getTime(), calls);
 }
 
 // ---------------------------------------------------------------------------

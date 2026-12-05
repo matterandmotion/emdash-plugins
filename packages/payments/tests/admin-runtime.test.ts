@@ -1057,9 +1057,11 @@ describe("manual grants", () => {
 				endsOn: day(3),
 			});
 			const gold = await api.asAdmin("supporters/list", { tier: "gold" });
+			// A grant by user ID has no address of its own: the account's email is read
+			// live (users:read), so supporter emails reach the reader (fact P87).
 			expect(gold.body).toEqual({
 				ok: true,
-				supporters: [{ userId: reader.id, email: null, tiers: ["gold"] }],
+				supporters: [{ userId: reader.id, email: reader.email, tiers: ["gold"] }],
 				cursor: null,
 			});
 			const any = await api.asAdmin("supporters/list", {});

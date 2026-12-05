@@ -607,10 +607,10 @@ describe("guest checkout", () => {
 		expect(await guest({ kind: "tip", amount: 300, turnstileToken: "good" })).toMatchObject({
 			ok: true,
 		});
-		expect(await guest({ kind: "tip", amount: 300 })).toEqual({
-			ok: false,
-			error: "turnstile-failed",
-		});
+		// The site's allowance is used up now: refused before Turnstile or any write.
+		const verifications = host.http.requests().length;
+		expect(await guest({ kind: "tip", amount: 300 })).toEqual({ ok: false, error: "busy" });
+		expect(host.http.requests()).toHaveLength(verifications);
 	});
 
 	it("matches a guest's subscription to the account with that email", async () => {

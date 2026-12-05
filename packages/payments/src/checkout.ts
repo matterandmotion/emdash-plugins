@@ -8,7 +8,11 @@
  * checkouts are rate limited per client network (an IPv6 /64 counts as one)
  * and site-wide per hour, and can require a Cloudflare Turnstile token.
  */
-import { withinLimit } from "@matterandmotion/emdash-plugin-toolkit";
+import {
+	type LimitDoc,
+	type TypedStore,
+	withinLimit,
+} from "@matterandmotion/emdash-plugin-toolkit";
 import type { PluginContext } from "emdash/plugin";
 import { heldProducts, isActive } from "./access.js";
 import { absoluteUrl, type ReaderLedger, readerLedger, siteName, stores } from "./context.js";
@@ -31,11 +35,27 @@ export type RouteUser = { id: string; email: string } | undefined;
 
 type CheckoutResult = { ok: true; url: string } | { ok: false; error: string };
 
-/** The reader's Stripe customer ID: the one linked to them, else one with their email. */
-export function stripeCustomerOf(ledger: ReaderLedger, userId: string | null): string | null {
+/**
+ * The Stripe customer a reader's own checkouts and billing portal use: the
+ * one linked to their user ID, else one with their account email that isn't
+ * linked to anyone. A customer found only through a linked email isn't
+ * reused: a checkout on it would link it (and what it pays for) to this
+ * account for good, even after the address is unlinked. The reader's own
+ * checkouts get a new customer instead, and the memberships of the other one
+ * are managed through Stripe's emails to that address.
+ */
+export function stripeCustomerOf(
+	ledger: Pick<ReaderLedger, "customers">,
+	reader: { userId: string | null; email: string | null },
+): string | null {
 	const stripeCustomers = ledger.customers.filter((c) => c.data.provider === "stripe");
-	const linked = stripeCustomers.find((c) => userId !== null && c.data.userId === userId);
-	return (linked ?? stripeCustomers[0])?.data.providerId ?? null;
+	const linked = stripeCustomers.find(
+		(c) => reader.userId !== null && c.data.userId === reader.userId,
+	);
+	const byAccountEmail = stripeCustomers.find(
+		(c) => reader.email !== null && c.data.email === reader.email && c.data.userId === null,
+	);
+	return (linked ?? byAccountEmail)?.data.providerId ?? null;
 }
 
 /** `price` when the list has it, the first price when none is asked for; otherwise null. */
@@ -129,7 +149,7 @@ export async function startCheckout(
 			tier: slug,
 			successUrl: absoluteUrl(ctx, settings.successPath),
 			cancelUrl: absoluteUrl(ctx, settings.cancelPath),
-			customerId: stripeCustomerOf(ledger, ready.user.id),
+			customerId: stripeCustomerOf(ledger, { userId: ready.user.id, email }),
 			email,
 		}),
 	);
@@ -154,7 +174,7 @@ export async function startTip(
 		return { ok: false, error: "rate-limited" };
 	}
 	const email = normalizeEmail(ready.user.email);
-	const ledger = await readerLedger(ctx, { userId: ready.user.id, email });
+	const ledger = await readerLedger(ctx, { userId: ready.user.id, email }, { grants: "none" });
 	return started(
 		ctx,
 		await client.createPaymentSession({
@@ -162,7 +182,7 @@ export async function startTip(
 			userId: ready.user.id,
 			successUrl: absoluteUrl(ctx, settings.successPath),
 			cancelUrl: absoluteUrl(ctx, settings.cancelPath),
-			customerId: stripeCustomerOf(ledger, ready.user.id),
+			customerId: stripeCustomerOf(ledger, { userId: ready.user.id, email }),
 			email,
 		}),
 	);
@@ -197,7 +217,7 @@ export async function startProduct(
 			userId: ready.user.id,
 			successUrl: absoluteUrl(ctx, settings.successPath),
 			cancelUrl: absoluteUrl(ctx, settings.cancelPath),
-			customerId: stripeCustomerOf(ledger, ready.user.id),
+			customerId: stripeCustomerOf(ledger, { userId: ready.user.id, email }),
 			email,
 		}),
 	);
@@ -208,11 +228,9 @@ export async function openPortal(user: RouteUser, ctx: PluginContext) {
 	const settings = await loadSettings(ctx.settings);
 	const client = stripe(ctx, settings);
 	if (!client) return { ok: false, error: "not-configured" };
-	const ledger = await readerLedger(ctx, {
-		userId: user.id,
-		email: normalizeEmail(user.email),
-	});
-	const customerId = stripeCustomerOf(ledger, user.id);
+	const reader = { userId: user.id, email: normalizeEmail(user.email) };
+	const ledger = await readerLedger(ctx, reader, { grants: "none" });
+	const customerId = stripeCustomerOf(ledger, reader);
 	if (!customerId) return { ok: false, error: "no-customer" };
 	if (!(await withinLimit(stores(ctx).limits, `stripe:${user.id}`, STRIPE_CALLS_PER_HOUR))) {
 		return { ok: false, error: "rate-limited" };
@@ -230,6 +248,20 @@ export async function openPortal(user: RouteUser, ctx: PluginContext) {
 
 // ---------------------------------------------------------------------------
 // Guests
+
+/** The site-wide guest checkout counter's key. */
+const GUEST_SITE_KEY = "guest-site";
+const HOUR = 3_600_000;
+
+/**
+ * True when this hour's site-wide guest checkouts are used up. Reads the
+ * counter `withinLimit` keeps (`<key>:<hour>`, toolkit `limits.ts`) without
+ * counting the request.
+ */
+async function siteBusy(limits: TypedStore<LimitDoc>, cap: number, now: number) {
+	const counter = await limits.get(`${GUEST_SITE_KEY}:${Math.floor(now / HOUR)}`);
+	return counter !== null && counter.count >= cap;
+}
 
 type GuestItem =
 	| { kind: "tier"; slug: string }
@@ -281,17 +313,18 @@ export async function guestCheckout(
 	const email = normalizeEmail(input.email);
 	if (hasEmail && !email) return { ok: false, error: "invalid-email" };
 
-	// Per client network first, so one client can't use up the site's allowance
-	// (or the Turnstile checks) on its own.
+	// Nothing is written for a request that can't go ahead: first the site-wide
+	// cap (read, not counted), then Turnstile, and only then the per-network
+	// limit (one document per client network and hour) and the site-wide count.
+	// A flood from many networks stops writing once the site is busy, and one
+	// network can't use up the site's allowance: its requests past its own
+	// limit aren't counted site-wide.
 	const { limits, tiers, products } = stores(ctx);
-	const ip = requestIp(requestMeta);
-	const network = clientNetwork(ip);
-	if (network) {
-		const hash = await networkHash(await linkKey(ctx.kv), network);
-		if (!(await withinLimit(limits, `guest-net:${hash}`, GUEST_CHECKOUTS_PER_NETWORK))) {
-			return { ok: false, error: "rate-limited" };
-		}
+	const now = Date.now();
+	if (await siteBusy(limits, settings.guestCheckoutsPerHour, now)) {
+		return { ok: false, error: "busy" };
 	}
+	const ip = requestIp(requestMeta);
 	if (settings.turnstileSecretKey) {
 		const check = await verifyTurnstile(ctx.http as NonNullable<PluginContext["http"]>, {
 			secret: settings.turnstileSecretKey,
@@ -300,7 +333,14 @@ export async function guestCheckout(
 		});
 		if (!check.ok) return { ok: false, error: "turnstile-failed" };
 	}
-	if (!(await withinLimit(limits, "guest-site", settings.guestCheckoutsPerHour))) {
+	const network = clientNetwork(ip);
+	if (network) {
+		const hash = await networkHash(await linkKey(ctx.kv), network);
+		if (!(await withinLimit(limits, `guest-net:${hash}`, GUEST_CHECKOUTS_PER_NETWORK, { now }))) {
+			return { ok: false, error: "rate-limited" };
+		}
+	}
+	if (!(await withinLimit(limits, GUEST_SITE_KEY, settings.guestCheckoutsPerHour, { now }))) {
 		return { ok: false, error: "busy" };
 	}
 

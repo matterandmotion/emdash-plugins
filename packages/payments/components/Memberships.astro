@@ -26,6 +26,8 @@ interface Labels {
 	manageKofi: string;
 	/** Under the Ko-fi link: where on Ko-fi. */
 	kofiHint: string;
+	/** When a Stripe membership is paid through a linked address, which the billing portal doesn't open. */
+	managedElsewhere: string;
 	manual: string;
 	/** `{date}` is replaced. */
 	renews: string;
@@ -88,6 +90,8 @@ const labels: Labels = {
 	managePatreon: "Manage on Patreon",
 	manageKofi: "Manage on Ko-fi",
 	kofiHint: "On Ko-fi: Account & Billing, then Subscriptions.",
+	managedElsewhere:
+		"A membership paid with another of your email addresses is managed from the links in Stripe's emails to that address.",
 	manual: "Given by the site",
 	renews: "Renews on {date}",
 	ends: "Active until {date}",
@@ -197,6 +201,7 @@ const signInHref = signInUrl(signInPath, `${Astro.url.pathname}${Astro.url.searc
 					</div>
 				)}
 				{providers.has("kofi") && <p class="mm-payments-muted">{labels.kofiHint}</p>}
+				{access.managedElsewhere && <p class="mm-payments-muted">{labels.managedElsewhere}</p>}
 				<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
 			</>
 		)

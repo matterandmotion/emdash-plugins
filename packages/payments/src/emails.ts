@@ -53,8 +53,10 @@ export async function requestLink(
 		linkedEmails.get(key),
 		linkedEmails.count({ userId: user.id }),
 	]);
-	if (existing?.status === "confirmed") return { ok: true };
+	// The account's own limit first: answering it only for addresses nobody
+	// linked would tell a full account which addresses are linked.
 	if (linked >= MAX_LINKED_EMAILS) return { ok: false, error: "too-many" };
+	if (existing?.status === "confirmed") return { ok: true };
 	if (
 		!(await withinLimit(limits, `link-to:${key.slice(0, 32)}`, LINK_EMAILS_PER_ADDRESS_PER_HOUR, {
 			now,
