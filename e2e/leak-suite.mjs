@@ -157,6 +157,54 @@ async function createFixtures({ base, admin, api, stamp }) {
 	};
 }
 
+/**
+ * Supporter-only comments (emdash-payments): with the rule on for episodes, a
+ * comment on the published episode is refused for anonymous visitors and for
+ * a signed-in Subscriber without a tier, and taken from the supporter.
+ * Local mode only: it turns the rule on and posts a comment.
+ */
+async function supporterComments({ base, ids, fx, remote, check, skip, request }) {
+	if (remote) return skip("supporter-only comments", "remote mode writes nothing");
+	const episode = fx.published;
+	if (!episode?.id || !ids.admin)
+		return skip("supporter-only comments", "no published episode or admin token");
+	const saved = await request(base, "PUT", "/_emdash/api/admin/plugins/mm-payments/settings", {
+		bearer: ids.admin,
+		json: { values: { supporterCommentCollections: "episodes" } },
+	});
+	if (
+		!check(
+			`the payments setting saves (${saved.status})`,
+			saved.status === 200,
+			saved.text.slice(0, 300),
+		)
+	)
+		return;
+	const post = (identity) =>
+		request(base, "POST", `/_emdash/api/comments/episodes/${episode.id}`, {
+			...identity,
+			json: { authorName: "Leak suite", authorEmail: "leak@example.test", body: "Comment probe" },
+		});
+	// The rule is cached for 30 seconds per process; any payments route that
+	// reads the settings refreshes it, as the support page's checkout options do.
+	await request(base, "GET", "/support");
+	const anonymous = await post({});
+	check(
+		`an anonymous comment on a supporter-only episode is refused (${anonymous.status} ${anonymous.json?.error?.code ?? ""})`,
+		anonymous.status === 403 && anonymous.json?.error?.code === "COMMENT_REJECTED",
+	);
+	const subscriber = await post({ cookie: ids.reader.cookie });
+	check(
+		`a Subscriber without a tier is refused too (${subscriber.status} ${subscriber.json?.error?.code ?? ""})`,
+		subscriber.status === 403 && subscriber.json?.error?.code === "COMMENT_REJECTED",
+	);
+	const supporter = await post({ cookie: ids.supporter.cookie });
+	check(
+		`supporter control: the supporter's comment is taken (${supporter.status})`,
+		supporter.status === 201,
+	);
+}
+
 await runLeakSuite({
 	name: "emdash-plugins demo site",
 	siteDir: new URL("../fixtures/demo-site/", import.meta.url).pathname,
@@ -188,6 +236,7 @@ await runLeakSuite({
 		["listing", "/library"],
 		["listing", "/support"],
 		["listing", "/account"],
+		["listing", "/account/membership"],
 		["feed", "/rss.xml"],
 		["feed", "/episodes/feed.xml"],
 		["feed", "/episodes/feed.json"],
@@ -198,12 +247,14 @@ await runLeakSuite({
 	],
 	/** Public pages for the route-cache check (supporter first, then anonymous). */
 	cachePaths: ["/", "/posts", "/episodes", "/rss.xml", "/episodes/feed.xml", "/sitemap.xml"],
-	/** Private supporter feeds (emdash-payments feed tokens): skipped while they answer 404. */
+	/** Private supporter feeds (emdash-payments feed tokens); the demo has one, so it's required. */
 	supporterFeeds: [
 		{
 			path: "/feed/supporters.xml",
 			tokenRoute: "/_emdash/api/plugins/mm-payments/feeds/token",
+			required: true,
 		},
 	],
 	createFixtures,
+	checks: [supporterComments],
 });

@@ -1,12 +1,29 @@
 ---
 // Supporter tiers (emdash-payments). The tiers come from the plugin's hub
 // route in-process, even for anonymous visitors; the reader's own tiers are
-// personal, so the page is never cached.
-import { getAccess, getTiers, noStore } from "@matterandmotion/emdash-payments/astro";
+// personal, so the page is never cached. Each tier gets a SupportButton
+// (Stripe Checkout, monthly or yearly when the tier has both prices; the
+// billing portal for readers who already pay through Stripe), and the
+// TipJar takes one-off tips.
+import {
+	getAccess,
+	getCheckoutOptions,
+	getMyAccess,
+	getTiers,
+	noStore,
+} from "@matterandmotion/emdash-payments/astro";
+import SupportButton from "@matterandmotion/emdash-payments/components/SupportButton.astro";
+import TipJar from "@matterandmotion/emdash-payments/components/TipJar.astro";
 import Base from "../layouts/Base.astro";
 
 noStore(Astro);
-const [tiers, access] = await Promise.all([getTiers(Astro), getAccess(Astro)]);
+const [tiers, access, options] = await Promise.all([
+	getTiers(Astro),
+	getAccess(Astro),
+	getCheckoutOptions(Astro),
+]);
+// Readers who pay through Stripe manage their tier in the billing portal.
+const me = access.signedIn && access.tiers.length > 0 ? await getMyAccess(Astro) : null;
 ---
 
 <Base title="Support" description="Supporter tiers">
@@ -16,17 +33,42 @@ const [tiers, access] = await Promise.all([getTiers(Astro), getAccess(Astro)]);
 			tiers.length === 0 ? (
 				<p data-testid="support-no-tiers">Supporter tiers aren't set up yet.</p>
 			) : (
-				<ul data-testid="support-tiers">
+				<ul data-testid="support-tiers" class="support-tiers">
 					{tiers.map((tier) => (
 						<li>
 							<strong>{tier.name}</strong>
 							{tier.description && ` ${tier.description}`}
 							{access.tiers.includes(tier.slug) && " (yours)"}
+							<SupportButton
+								tier={tier}
+								signedIn={access.signedIn}
+								manage={Boolean(me?.canManage && access.tiers.includes(tier.slug))}
+								guest={options?.guest}
+							/>
 						</li>
 					))}
 				</ul>
 			)
 		}
 		{!access.signedIn && <p data-testid="support-sign-in">Sign in to become a supporter.</p>}
+		<section class="support-tips" aria-labelledby="tips-title">
+			<h2 id="tips-title">Leave a tip</h2>
+			<TipJar options={options} signedIn={access.signedIn} />
+		</section>
 	</main>
 </Base>
+
+<style>
+	.support-tiers {
+		display: grid;
+		gap: var(--spacing-6, 1.5rem);
+		padding: 0;
+		list-style: none;
+	}
+	.support-tips {
+		margin-block-start: var(--spacing-10, 2.5rem);
+		display: grid;
+		gap: var(--spacing-3, 0.75rem);
+		max-width: 32rem;
+	}
+</style>

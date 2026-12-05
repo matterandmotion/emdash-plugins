@@ -949,12 +949,23 @@ export async function runLeakSuite(profile) {
 						: `preview-url answered ${preview?.status}`,
 			);
 
-		// 5. Supporter feeds (built in a later chunk: skipped while they answer 404).
+		// 5. Supporter feeds. A feed answers 404 without a valid token, so one
+		// is skipped (not built yet) only while it also answers 404 to the
+		// supporter's own URL, or there is none; `required: true` never skips.
 		print("\n# Supporter feeds");
 		for (const feed of profile.supporterFeeds) {
+			const supporterUrl = cli.remote
+				? process.env[ENV.supporterFeed]
+					? secret(process.env[ENV.supporterFeed])
+					: null
+				: await feedUrl(base, feed, ids.supporter.cookie);
 			const anon = await request(base, "GET", feed.path);
-			if (anon.status === 404) {
-				skip(`supporter feed ${feed.path}`, "answers 404 (not built yet)");
+			const built =
+				feed.required ||
+				anon.status !== 404 ||
+				(supporterUrl !== null && (await request(base, "GET", supporterUrl)).status !== 404);
+			if (!built) {
+				skip(`supporter feed ${feed.path}`, "answers 404, also to the supporter (not built yet)");
 				continue;
 			}
 			const feedRows = [];
@@ -963,11 +974,6 @@ export async function runLeakSuite(profile) {
 				anonymous: feed.path,
 				"made-up token": withQuery(feed.path, "token", "leaksuite-not-a-token"),
 			};
-			const supporterUrl = cli.remote
-				? process.env[ENV.supporterFeed]
-					? secret(process.env[ENV.supporterFeed])
-					: null
-				: await feedUrl(base, feed, ids.supporter.cookie);
 			const readerUrl = cli.remote ? null : await feedUrl(base, feed, ids.reader.cookie);
 			for (const [label, url] of Object.entries(urls))
 				feedRows.push(
@@ -995,8 +1001,9 @@ export async function runLeakSuite(profile) {
 					identity: { label: "feed-supporter", supporter: true },
 				});
 				feedRows.push(...own);
-				print(
-					`     the supporter's feed: ${own[0]?.status}, ${own[0]?.allowed.length ?? 0} early-access canaries (allowed)`,
+				check(
+					`supporter feed control: the supporter's own feed answers ${own[0]?.status}, with ${own[0]?.allowed.length ?? 0} early-access canaries (allowed)`,
+					own[0]?.status === 200,
 				);
 			} else skip(`supporter feed ${feed.path} with the supporter's token`, "no feed URL");
 			rows.push(...feedRows);
@@ -1006,6 +1013,13 @@ export async function runLeakSuite(profile) {
 				leaks.length === 0,
 				leaks.map(describe),
 			);
+		}
+
+		// 6. The site's own checks (profile.checks), with the identities.
+		if (profile.checks?.length) {
+			print("\n# Site checks");
+			for (const run of profile.checks)
+				await run({ base, ids, fx, remote: cli.remote, check, skip, print, request });
 		}
 
 		// Coverage.

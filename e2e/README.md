@@ -52,12 +52,14 @@ A row is a **leak** when the response (any status), its `Location` header or its
 **Also checked:**
 - **Route cache.** For each `/early` page and public listing, feed and sitemap: the supporter requests it first, then an anonymous visitor. The anonymous response must hold no canary, and on a fresh address (`?leakcache=…`) it must not come from the cache (`X-Astro-Cache` or `CF-Cache-Status` `HIT`/`STALE`), which would mean the supporter's render was stored. The demo site has no route cache, so this mostly matters for the webcomic template.
 - **Preview links.** A preview link for the draft post shows the draft (control), `private, no-store` and uncached; the same address without the link then shows nothing; a made-up preview token shows nothing.
-- **Supporter feeds.** `/feed/supporters.xml` with no token, a made-up token, the Subscriber's token and the supporter's (from `emdash-payments`' `feeds/token`). **Skipped**, and reported as skipped, while the feed answers 404: it comes with the feed tokens chunk.
+- **Supporter feeds.** `/feed/supporters.xml` with no token, a made-up token, the Subscriber's token and the supporter's (from `emdash-payments`' `feeds/token`; in remote mode `LEAK_SUPPORTER_FEED_URL`). Only the supporter's own feed may show `early` and `members` canaries, and it must answer 200 (control). **Skipped**, and reported as skipped, while the feed answers 404 even to the supporter's own URL (a site without private feeds), unless the profile marks it `required: true`, as the demo site does.
+- **Site checks** (a profile's `checks`). The demo site's: with `emdash-payments`' supporter-only comments on for episodes, a comment on the published episode is refused (`403 COMMENT_REJECTED`) for an anonymous visitor and for the Subscriber, and taken from the supporter (control). Local mode only: it saves the setting and posts comments.
 
 **Controls**, so that "0 leaks" means something:
 - the admin token finds canaries of every group through the same API probes;
 - the supporter's session reads the `early` and `members` entries on their `/early` pages;
-- the Subscriber sees the published entry over REST, search, its page and its JSON-LD, listings and feeds.
+- the Subscriber sees the published entry over REST, search, its page and its JSON-LD, listings and feeds;
+- the supporter's private feed answers 200.
 
 A supporter's bearer token gets the anonymous view of the `/early` pages: EmDash only reads the session on pages, not bearer tokens.
 

@@ -4,7 +4,8 @@
 // tierCheck()). The page varies by reader, so it is never cached. Readers
 // without access see when the episode opens, never its title or content (the
 // leak suite checks this).
-import { tierCheck } from "@matterandmotion/emdash-payments/astro";
+import { getTiers, tierCheck } from "@matterandmotion/emdash-payments/astro";
+import Locked from "@matterandmotion/emdash-payments/components/Locked.astro";
 import { getEarlyEntry, noStore } from "@matterandmotion/emdash-releases/astro";
 import { decodeSlug } from "emdash";
 import { PortableText } from "emdash/ui";
@@ -31,6 +32,11 @@ const title =
 	result.state === "open" && typeof result.data.title === "string"
 		? result.data.title
 		: "Early access";
+// The locked panel names the tier the episode needs (emdash-payments' Locked).
+const tierName =
+	result.state === "locked" && result.tier
+		? ((await getTiers(Astro)).find((tier) => tier.slug === result.tier)?.name ?? null)
+		: null;
 ---
 
 <Base title={title} description="Early access">
@@ -45,16 +51,13 @@ const title =
 			result.state === "locked" && (
 				<>
 					<h1>Early access</h1>
-					<p>
-						{result.kind === "members"
-							? "This episode is for supporters only."
-							: `Supporters can read this episode now; everyone else on ${when(result.releaseAt)}.`}{" "}
-						{signedIn ? (
-							<a href="/support">Become a supporter</a>
-						) : (
-							<a href={`/sign-in?next=${encodeURIComponent(`/early/${slug}`)}`}>Sign in</a>
-						)}
-					</p>
+					<Locked tier={tierName} signedIn={signedIn} returnPath={`/early/${slug}`}>
+						<p>
+							{result.kind === "members"
+								? "This episode is for supporters only."
+								: `Supporters can read this episode now; everyone else on ${when(result.releaseAt)}.`}
+						</p>
+					</Locked>
 				</>
 			)
 		}

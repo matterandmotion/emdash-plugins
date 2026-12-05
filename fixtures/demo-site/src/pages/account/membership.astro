@@ -1,0 +1,55 @@
+---
+// The signed-in reader's membership (emdash-payments components): their
+// memberships and the billing portal, the other addresses they pay with, and
+// their private feed. Personal, so never cached; signed-out visitors go to
+// the sign-in page and come back.
+import { noStore } from "@matterandmotion/emdash-payments/astro";
+import LinkedEmails from "@matterandmotion/emdash-payments/components/LinkedEmails.astro";
+import Memberships from "@matterandmotion/emdash-payments/components/Memberships.astro";
+import PrivateFeed from "@matterandmotion/emdash-payments/components/PrivateFeed.astro";
+import { getReader } from "@matterandmotion/emdash-readers/astro";
+import Base from "../../layouts/Base.astro";
+
+noStore(Astro);
+const reader = getReader(Astro);
+if (!reader) {
+	return new Response(null, {
+		status: 303,
+		headers: {
+			location: "/sign-in?next=%2Faccount%2Fmembership",
+			"cache-control": "private, no-store",
+		},
+	});
+}
+---
+
+<Base title="Your membership" description="Memberships, email addresses and your private feed" robots="noindex">
+	<main class="frame membership" data-testid="membership">
+		<h1>Your membership</h1>
+		<section aria-labelledby="memberships-title">
+			<h2 id="memberships-title">Memberships</h2>
+			<Memberships />
+		</section>
+		<section aria-labelledby="emails-title">
+			<h2 id="emails-title">Email addresses</h2>
+			<LinkedEmails />
+		</section>
+		<section aria-labelledby="feed-title">
+			<h2 id="feed-title">Private feed</h2>
+			<PrivateFeed feedPath="/feed/supporters.xml" />
+		</section>
+		<p><a href="/account">Back to your account</a></p>
+	</main>
+</Base>
+
+<style>
+	.membership {
+		display: grid;
+		gap: var(--spacing-8, 2rem);
+		max-width: 40rem;
+	}
+	.membership section {
+		display: grid;
+		gap: var(--spacing-3, 0.75rem);
+	}
+</style>

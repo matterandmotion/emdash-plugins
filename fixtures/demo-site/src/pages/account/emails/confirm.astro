@@ -1,0 +1,16 @@
+---
+// Where linked-email confirmation links land (emdash-payments'
+// linkConfirmPath): a button confirms the address for the signed-in reader.
+// Personal, so never cached.
+import { noStore } from "@matterandmotion/emdash-payments/astro";
+import EmailConfirm from "@matterandmotion/emdash-payments/components/EmailConfirm.astro";
+import Base from "../../../layouts/Base.astro";
+
+noStore(Astro);
+---
+
+<Base title="Confirm your email address" robots="noindex">
+	<main class="frame">
+		<EmailConfirm accountPath="/account/membership" />
+	</main>
+</Base>
