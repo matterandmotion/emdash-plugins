@@ -415,6 +415,7 @@ describe("admin routes", () => {
 		expect((await admin("account/purge", { email: "A@example.com" })).body).toEqual({
 			ok: true,
 			deleted: { subscriptions: 1, deliveries: 0 },
+			suppressed: 0,
 		});
 		expect((await admin("stats")).body).toMatchObject({ subscriptions: { active: 1 } });
 	});
@@ -443,20 +444,22 @@ describe("admin routes", () => {
 		// Without an address there is nothing to find.
 		expect((await admin("account/export", { userId: "user-1" })).body).toEqual({
 			ok: true,
-			data: { email: null, subscriptions: [], supporterEmails: [] },
+			data: { email: null, subscriptions: [], supporterEmails: [], suppression: null },
 		});
 		expect((await admin("account/purge", { userId: "user-1" })).body).toEqual({
 			ok: true,
 			deleted: { subscriptions: 0, deliveries: 0 },
+			suppressed: 0,
 		});
 
 		// { userId, email } and { email } both work; a second purge deletes nothing.
 		expect(
 			(await admin("account/purge", { userId: "user-1", email: "reader@example.com" })).body,
-		).toEqual({ ok: true, deleted: { subscriptions: 2, deliveries: 0 } });
+		).toEqual({ ok: true, deleted: { subscriptions: 2, deliveries: 0 }, suppressed: 0 });
 		expect((await admin("account/purge", { email: "reader@example.com" })).body).toEqual({
 			ok: true,
 			deleted: { subscriptions: 0, deliveries: 0 },
+			suppressed: 0,
 		});
 		expect(
 			(

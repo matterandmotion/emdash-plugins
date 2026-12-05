@@ -23,9 +23,11 @@
 	"allowedHosts": ["api.resend.com"],
 	"storage": {
 		// One document per (email, scope). Ordered by email so a reader
-		// subscribed to several matching scopes gets one email.
+		// subscribed to several matching scopes gets one email. Supporter
+		// records carry a keyed hash of the site user ("user"), so account
+		// deletion finds a reader's other addresses.
 		"subscriptions": {
-			"indexes": ["email", "status", ["status", "email"], ["scope", "status", "email"]]
+			"indexes": ["email", "status", ["status", "email"], ["scope", "status", "email"], "user"]
 		},
 		// One document per published entry: the notification and its send progress.
 		"notices": { "indexes": ["status", "createdAt", ["status", "createdAt"]] },
@@ -36,7 +38,10 @@
 		"messages": { "indexes": ["createdAt"] },
 		// One document per (message, address) or (message, site user), keyed by
 		// a hash: queued until sent, then kept without the address for the dedupe.
-		"deliveries": { "indexes": ["email", "finishedAt", ["status", "queuedAt"]] }
+		"deliveries": { "indexes": ["email", "finishedAt", ["status", "queuedAt"], "user"] },
+		// Opt-outs kept after account deletion: keyed by a hash of the address
+		// under the link key, holding only the status and its date.
+		"suppressions": { "indexes": [] }
 	},
 
 	"admin": {
@@ -68,7 +73,7 @@
 			"resendApiKey": {
 				"type": "secret",
 				"label": "Resend API key",
-				"description": "Leave empty to send through the site's own email (EmDash's email settings, such as SMTP): about 10 to 20 emails a minute, without one-click unsubscribe headers or bounce handling."
+				"description": "Leave empty to send through the site's own email (EmDash's email settings, such as SMTP): up to 10 emails a minute, without one-click unsubscribe headers or bounce handling."
 			},
 			"resendWebhookSecret": {
 				"type": "secret",

@@ -11,6 +11,12 @@ export interface Subscription {
 	updatedAt: string;
 	confirmedAt: string | null;
 	confirmationSentAt: string | null;
+	/**
+	 * `supporters` records only: the keyed hash of the site user whose address
+	 * this is (`userKey`), when site code named one, so account deletion finds
+	 * the reader's other addresses.
+	 */
+	user?: string | null;
 }
 
 /** A confirmation email isn't sent again for the same subscription within this window. */

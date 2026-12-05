@@ -13,6 +13,8 @@ import type {
 	SandboxedPlugin,
 } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
+import { exportAccount, purgeAccount, readAccount } from "./account.js";
+import { CallBudget, metered, RUN_CALLS } from "./budget.js";
 import { chooseMailer, deliveryMethod, type Mailer } from "./mailer.js";
 import { confirmationMessage } from "./messages.js";
 import {
@@ -23,6 +25,7 @@ import {
 	newNotice,
 	noticeId,
 } from "./notices.js";
+import { redactError } from "./redact.js";
 import { describeScope, isAllowedScope, SUPPORTERS_SCOPE, scopesForEntry } from "./scopes.js";
 import {
 	deliveryProblems,
@@ -47,6 +50,7 @@ import {
 	readMessage,
 	readRecipients,
 	type SupporterMessage,
+	type Suppression,
 	suppressAddress,
 	taskRoute,
 } from "./supporters.js";
@@ -67,9 +71,10 @@ const SUPPORTERS_TASK = "supporters";
 const EVERY_MINUTE = "* * * * *";
 const SUBSCRIBE_LIMIT_PER_HOUR = 10;
 /**
- * Pages of readers per cron run. With Resend a page is one batch of 100 and
- * costs three bridge calls (sandbox limit: 30); the site's email is limited by
- * the run's time budget instead.
+ * Pages of readers per cron run at most. With Resend a page is one batch of
+ * 100 and costs three bridge calls; through the site's email a run stops
+ * after about ten emails, when its bridge calls (sandbox limit: 30) or its
+ * time run low.
  */
 const MAX_BATCHES = 6;
 
@@ -80,6 +85,7 @@ function stores(ctx: PluginContext) {
 		limits: typedStore<LimitDoc>(ctx.storage.limits),
 		messages: typedStore<SupporterMessage>(ctx.storage.messages),
 		deliveries: typedStore<Delivery>(ctx.storage.deliveries),
+		suppressions: typedStore<Suppression>(ctx.storage.suppressions),
 	};
 }
 
@@ -186,21 +192,23 @@ function drainDeps(ctx: PluginContext, settings: NotifySettings, mailer: Mailer)
 	};
 }
 
-async function runDrain(ctx: PluginContext) {
+/** `ctx` counts its bridge calls into `calls` (see `metered`). */
+async function runDrain(ctx: PluginContext, calls: CallBudget) {
 	const settings = await loadSettings(ctx.settings);
 	const now = Date.now();
-	if (new Date(now).getUTCMinutes() % 15 === 0) await pruneExpired(stores(ctx).limits, now);
-	if (sendingProblems(settings, hasSiteEmail(ctx)).length > 0) return;
-	const mailer = chooseMailer(settings, ctx);
-	if (!mailer) return;
-	const result = await drainOnce(
-		drainDeps(ctx, settings, mailer),
-		new TimeBudget(15_000),
-		MAX_BATCHES,
-	);
+	const mailer =
+		sendingProblems(settings, hasSiteEmail(ctx)).length > 0 ? null : chooseMailer(settings, ctx);
+	const result = mailer
+		? await drainOnce(drainDeps(ctx, settings, mailer), new TimeBudget(15_000), MAX_BATCHES, calls)
+		: ({ state: "idle" } as const);
+	if (result.state === "idle") {
+		// Only in runs that send nothing, so a sending run keeps its calls.
+		if (new Date(now).getUTCMinutes() % 15 === 0) await pruneExpired(stores(ctx).limits, now);
+		return;
+	}
 	if (result.state === "failed") {
 		ctx.log.error("A notice failed and won't be retried; see the stats route", result);
-	} else if (result.state !== "idle") {
+	} else {
 		ctx.log.info("Notice drain", result);
 	}
 }
@@ -211,13 +219,15 @@ function absoluteUrl(ctx: PluginContext, pathOrUrl: string): string {
 	return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : ctx.url(pathOrUrl);
 }
 
-async function runSupporterDrain(ctx: PluginContext) {
+/** `ctx` counts its bridge calls into `calls` (see `metered`). */
+async function runSupporterDrain(ctx: PluginContext, calls: CallBudget) {
 	const all = stores(ctx);
 	const now = Date.now();
-	// Cheap when there's nothing to send: one query, no settings.
+	// Cheap when there's nothing to send: one query, no settings, then old
+	// deliveries are deleted with a few calls (messages once an hour).
 	const waiting = await all.deliveries.query({ where: { status: "queued" }, limit: 1 });
 	if (waiting.items.length === 0) {
-		if (new Date(now).getUTCMinutes() === 7) await pruneSupporterEmails(all, now);
+		await pruneSupporterEmails(all, now, calls, { messages: new Date(now).getUTCMinutes() === 7 });
 		return;
 	}
 	const settings = await loadSettings(ctx.settings);
@@ -236,6 +246,7 @@ async function runSupporterDrain(ctx: PluginContext) {
 			now: () => new Date(),
 		},
 		new TimeBudget(15_000),
+		calls,
 	);
 	if (result.state === "failed") {
 		ctx.log.error("Supporter emails failed and won't be retried", result);
@@ -415,10 +426,15 @@ const plugin: SandboxedPlugin = {
 		cron: {
 			timeout: 20_000,
 			errorPolicy: "continue",
-			handler: guardAfterHook("notice drain", async (event: CronEvent, ctx: PluginContext) => {
-				if (event.name === DRAIN_TASK) await runDrain(ctx);
-				else if (event.name === SUPPORTERS_TASK) await runSupporterDrain(ctx);
-			}),
+			handler: async (event: CronEvent, raw: PluginContext) => {
+				// Each task is its own invocation, with its own 30 bridge calls.
+				const calls = new CallBudget(RUN_CALLS);
+				const ctx = metered(raw, calls);
+				await guardAfterHook("notice drain", async (task: CronEvent, inner: PluginContext) => {
+					if (task.name === DRAIN_TASK) await runDrain(inner, calls);
+					else if (task.name === SUPPORTERS_TASK) await runSupporterDrain(inner, calls);
+				})(event, ctx);
+			},
 		},
 	},
 
@@ -637,7 +653,8 @@ const plugin: SandboxedPlugin = {
 						sent: data.sent,
 						createdAt: data.createdAt,
 						finishedAt: data.finishedAt,
-						lastError: data.lastError,
+						// Saved before 0.3, an error could still hold an address.
+						lastError: redactError(data.lastError ?? null),
 					})),
 				};
 			},
@@ -661,72 +678,33 @@ const plugin: SandboxedPlugin = {
 		},
 
 		/**
-		 * Hub-only: `{ email, userId? }` → the address's subscriptions and the
-		 * supporter emails waiting to be sent to it, without link tokens.
-		 * Subscriptions are keyed by address, so `userId` is ignored.
+		 * Hub-only: `{ userId, email? }` → the reader's subscriptions and the
+		 * supporter emails waiting for them, without link tokens: those of the
+		 * account email, and the supporter records of their other addresses
+		 * (found by user). See `account.ts`.
 		 */
 		"account/export": {
 			permission: "plugins:manage",
 			handler: async (routeCtx, ctx) => {
-				const email = normalizeEmail(record(routeCtx.input).email);
-				if (!email) {
-					return { ok: true, data: { email: null, subscriptions: [], supporterEmails: [] } };
-				}
-				const { subscriptions, deliveries, messages } = stores(ctx);
-				const [items, waiting] = await Promise.all([
-					listForEmail(subscriptions, email),
-					deliveries.query({ where: { email }, limit: 100 }),
-				]);
-				const titles =
-					waiting.items.length > 0
-						? await messages.getMany([...new Set(waiting.items.map((item) => item.data.message))])
-						: new Map<string, SupporterMessage>();
-				return {
-					ok: true,
-					data: {
-						email,
-						subscriptions: items.map(({ data }) => ({
-							scope: data.scope,
-							label: describeScope(data.scope),
-							status: data.status,
-							createdAt: data.createdAt,
-							updatedAt: data.updatedAt,
-							confirmedAt: data.confirmedAt,
-							confirmationSentAt: data.confirmationSentAt,
-						})),
-						// Sent ones keep no address, so only waiting ones can be listed.
-						supporterEmails: waiting.items.map(({ data }) => ({
-							title: titles.get(data.message)?.title ?? null,
-							status: data.status,
-							queuedAt: data.queuedAt,
-						})),
-					},
-				};
+				const account = readAccount(record(routeCtx.input));
+				const key = account.email || account.userId ? await linkKey(ctx.kv) : "";
+				return exportAccount(stores(ctx), account, key);
 			},
 		},
 
 		/**
-		 * Hub-only: `{ email, userId? }` → deletes every subscription for the
-		 * address and the supporter emails waiting for it:
-		 * `{ ok: true, deleted: { subscriptions, deliveries } }`. Idempotent.
+		 * Hub-only: `{ userId, email? }` → deletes what `account/export` lists,
+		 * keeping a hash of each address that had opted out, bounced or
+		 * complained: `{ ok: true, deleted: { subscriptions, deliveries },
+		 * suppressed }`, or `{ ok: false, error: "incomplete", deleted }` when
+		 * there was more than a page (call again). Idempotent.
 		 */
 		"account/purge": {
 			permission: "plugins:manage",
 			handler: async (routeCtx, ctx) => {
-				const email = normalizeEmail(record(routeCtx.input).email);
-				if (!email) return { ok: true, deleted: { subscriptions: 0, deliveries: 0 } };
-				const { subscriptions, deliveries } = stores(ctx);
-				const [items, waiting] = await Promise.all([
-					listForEmail(subscriptions, email),
-					deliveries.query({ where: { email }, limit: 100 }),
-				]);
-				const [deleted, unsent] = await Promise.all([
-					items.length > 0 ? subscriptions.deleteMany(items.map((item) => item.id)) : 0,
-					waiting.items.length > 0
-						? deliveries.deleteMany(waiting.items.map((item) => item.id))
-						: 0,
-				]);
-				return { ok: true, deleted: { subscriptions: deleted, deliveries: unsent } };
+				const account = readAccount(record(routeCtx.input));
+				const key = account.email || account.userId ? await linkKey(ctx.kv) : "";
+				return purgeAccount(stores(ctx), account, key);
 			},
 		},
 	},

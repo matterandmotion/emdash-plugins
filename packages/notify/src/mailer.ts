@@ -10,6 +10,8 @@
  *   `List-Unsubscribe` headers; the link in every email still works. Each
  *   email is sent on its own.
  */
+
+import { redactError } from "./redact.js";
 import {
 	type HttpClient,
 	type OutgoingEmail,
@@ -56,7 +58,9 @@ export function resendMailer(http: HttpClient, apiKey: string): Mailer {
 		sendOne: (email, key) => sendOne(http, apiKey, email, key),
 		sendBatch: async (emails, key) => {
 			const result = await sendBatch(http, apiKey, emails, key);
-			// A retry Resend refused because the batch changed: the first try went out.
+			// Callers key each batch by the readers in it and retry only those
+			// readers under that key, so a retry Resend refuses because its body
+			// changed (someone opted out meanwhile) means the first try went out.
 			return wasAlreadySent(result) ? { ok: true, ids: [] } : result;
 		},
 	};
@@ -77,13 +81,14 @@ export function siteMailer(email: SiteEmail): Mailer {
 				return { ok: true, ids: [] };
 			} catch (error) {
 				// SMTP errors don't say reliably whether a retry can help; the
-				// notice's failure limit stops one that keeps failing.
+				// notice's failure limit stops one that keeps failing. SMTP replies
+				// echo the recipient, so the address is taken out.
 				return {
 					ok: false,
 					retry: true,
 					status: 0,
 					name: "site_email_error",
-					error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+					error: redactError(error instanceof Error ? error.message : String(error), [message.to]),
 				};
 			}
 		},

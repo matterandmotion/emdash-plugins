@@ -1,5 +1,6 @@
 import { utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { describe, expect, it } from "vitest";
+import { CallBudget, metered } from "../src/budget.js";
 import { deliveryMethod } from "../src/mailer.js";
 import { confirmationMessage, fillTemplate, notificationMessage } from "../src/messages.js";
 import { isRecent } from "../src/notices.js";
@@ -222,5 +223,39 @@ describe("sending rules", () => {
 				error: "",
 			}),
 		).toBe(true);
+	});
+});
+
+describe("call budget", () => {
+	it("counts every bridge call on a metered context, and nothing local", async () => {
+		class Collection {
+			#docs = new Map<string, unknown>([["a", 1]]);
+			async get(id: string) {
+				return this.#docs.get(id) ?? null;
+			}
+		}
+		const logged: string[] = [];
+		const ctx = {
+			storage: { things: new Collection() },
+			kv: { get: async () => "value" },
+			log: { info: (message: string) => void logged.push(message) },
+			email: undefined as { send(): Promise<void> } | undefined,
+			site: { url: "https://example.com" },
+			url: (path: string) => `https://example.com${path}`,
+		};
+		const calls = new CallBudget(5);
+		const counted = metered(ctx, calls);
+		// Methods keep their own `this` (class instances with private fields work).
+		expect(await counted.storage.things.get("a")).toBe(1);
+		expect(await counted.kv.get()).toBe("value");
+		counted.log.info("hello");
+		expect(counted.url("/x")).toBe("https://example.com/x");
+		expect(counted.site.url).toBe("https://example.com");
+		expect(counted.email).toBeUndefined();
+		expect(calls.used).toBe(3);
+		expect(logged).toEqual(["hello"]);
+		expect(calls.left()).toBe(2);
+		expect(calls.allows(1, 1)).toBe(true);
+		expect(calls.allows(2, 1)).toBe(false);
 	});
 });

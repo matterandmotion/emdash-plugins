@@ -18,7 +18,14 @@
  * - **sends from a queue** within the sandbox budget, checking the opt-out
  *   again just before sending, and dropping messages past their expiry;
  * - **forgets addresses once sent**: a finished delivery keeps only its
- *   hashed ID, for the dedupe.
+ *   hashed ID, for the dedupe;
+ * - **knows whose they are**: when the caller names the site user, the
+ *   address's `supporters` record and its queued deliveries carry a keyed
+ *   hash of the user ID, so account deletion finds them whichever address
+ *   (linked, Patreon, Ko-fi, guest) they were queued for;
+ * - **keeps opt-outs after deletion**: `account/purge` leaves a keyed hash of
+ *   each address that had stopped supporter emails, bounced or complained
+ *   (`suppressions`), and queueing honours it.
  *
  * `supporters/task` keeps the site task's progress and a lease, so two runs
  * of the task never overlap.
@@ -30,8 +37,10 @@ import {
 	type TypedStore,
 	toHex,
 } from "@matterandmotion/emdash-plugin-toolkit";
+import { type CallBudget, unlimited } from "./budget.js";
 import type { Mailer } from "./mailer.js";
 import { fillTemplate, supporterMessage } from "./messages.js";
+import { redactError } from "./redact.js";
 import { BATCH_LIMIT, type OutgoingEmail, type SendResult } from "./resend.js";
 import { SUPPORTERS_SCOPE } from "./scopes.js";
 import type { NotifySettings } from "./settings.js";
@@ -65,25 +74,53 @@ export interface Delivery {
 	message: string;
 	/** The address while queued; null once finished. */
 	email: string | null;
+	/** While queued: the keyed hash of the site user it was queued for (`userKey`), if known. */
+	user?: string | null;
+	/**
+	 * Resend only, while queued: the idempotency key of the batch it went out
+	 * in, saved before the request. A retry sends that batch's deliveries
+	 * alone, under the same key.
+	 */
+	batch?: string | null;
 	status: DeliveryStatus;
 	queuedAt: string;
 	finishedAt: string | null;
 	attempts: number;
+	/** The last error, without email addresses. */
 	lastError: string | null;
+}
+
+/**
+ * An opt-out kept after account deletion, keyed by `suppressionId` (a hash of
+ * the address under the link key). It holds no address.
+ */
+export interface Suppression {
+	status: "unsubscribed" | "bounced" | "complained";
+	/** When the address stopped supporter emails. */
+	since: string;
 }
 
 export interface SupporterStores {
 	messages: TypedStore<SupporterMessage>;
 	deliveries: TypedStore<Delivery>;
 	subscriptions: TypedStore<Subscription>;
+	suppressions: TypedStore<Suppression>;
 }
 
 /** Recipients one `supporters/queue` call takes. */
 export const QUEUE_LIMIT = 50;
-/** Emails a drain run sends through the site's email (two bridge calls each). */
+/** Emails a drain run sends through the site's email at most (two bridge calls each). */
 export const SITE_SEND_LIMIT = 10;
-/** Resend batches a drain run sends. */
+/** Resend batches a drain run sends at most (six bridge calls each). */
 export const RESEND_BATCHES = 2;
+/** Bridge calls one Resend round needs: the page, its messages and records, a save, the request, the results. */
+const RESEND_ROUND_CALLS = 6;
+/** Bridge calls before the first email through the site's email: the page, its messages and records, the skips. */
+const SITE_ROUND_CALLS = 4;
+/** Bridge calls kept for the end of a run: a failed send's save and one log line. */
+const RESERVE_CALLS = 2;
+/** Bridge calls an idle run spends at most on deleting old deliveries. */
+export const PRUNE_CALLS = 8;
 /** Failed sends before a delivery is given up. */
 export const MAX_ATTEMPTS = 5;
 /** Finished deliveries and messages are kept this long, for the dedupe. */
@@ -110,6 +147,21 @@ export async function deliveryId(
 ): Promise<string> {
 	const subject = "email" in who ? `email:${who.email}` : `user:${who.userId}`;
 	return toHex(await hmacSha256(linkKey, `delivery\n${key}\n${subject}`)).slice(0, 32);
+}
+
+/** A keyed hash of a site user ID, stored on what notify holds for that user. */
+export async function userKey(linkKey: string, userId: string): Promise<string> {
+	return toHex(await hmacSha256(linkKey, `user\n${userId}`)).slice(0, 32);
+}
+
+/** The ID of an address's opt-out kept after account deletion. */
+export async function suppressionId(linkKey: string, email: string): Promise<string> {
+	return toHex(await hmacSha256(linkKey, `suppressed\n${email}`)).slice(0, 32);
+}
+
+/** A Resend batch's idempotency key: a hash of the deliveries in it. */
+export async function batchKey(ids: readonly string[]): Promise<string> {
+	return `supporters/${toHex(await sha256(`batch\n${[...ids].sort().join("\n")}`)).slice(0, 32)}`;
 }
 
 // ── Input ──────────────────────────────────────────────────────────────────
@@ -206,7 +258,7 @@ export interface QueueResult {
 /**
  * Stores the message (or updates its text) and queues a delivery for each
  * recipient who hasn't had this message and hasn't opted out. Bridge calls:
- * six, whatever the number of recipients.
+ * seven at most, whatever the number of recipients.
  */
 export async function queueSupporterMessage(
 	stores: SupporterStores,
@@ -236,11 +288,29 @@ export async function queueSupporterMessage(
 	const skipped = { duplicate: 0, optedOut: 0, invalid: input.invalid };
 	if (recipients.length === 0) return { ok: true, queued: 0, skipped };
 
-	// Opt-outs: the address's `supporters` record (unsubscribed, bounced, complained).
+	// Opt-outs: the address's `supporters` record (unsubscribed, bounced,
+	// complained), or, for an address without one, an opt-out kept when an
+	// account was deleted.
 	const subscriptionIds = await Promise.all(
 		recipients.map((recipient) => subscriptionId(recipient.email, SUPPORTERS_SCOPE)),
 	);
 	const records = await stores.subscriptions.getMany(subscriptionIds);
+	const unknown = recipients.filter((_, index) => !records.has(subscriptionIds[index] ?? ""));
+	const suppressionIds = new Map(
+		await Promise.all(
+			unknown.map(
+				async (recipient) =>
+					[recipient.email, await suppressionId(linkKey, recipient.email)] as const,
+			),
+		),
+	);
+	const suppressed =
+		suppressionIds.size > 0
+			? await stores.suppressions.getMany([...suppressionIds.values()])
+			: new Map<string, Suppression>();
+	const users = await Promise.all(
+		recipients.map((recipient) => (recipient.userId ? userKey(linkKey, recipient.userId) : null)),
+	);
 	const ids = await Promise.all(
 		recipients.map(async (recipient) => ({
 			email: await deliveryId(linkKey, message.key, { email: recipient.email }),
@@ -259,13 +329,23 @@ export async function queueSupporterMessage(
 		const pair = ids[index];
 		const recordId = subscriptionIds[index];
 		if (!pair || !recordId) continue;
+		const user = users[index] ?? null;
 		const record = records.get(recordId);
+		// Remember whose address it is, so account deletion finds it.
+		if (record && user && record.user !== user) {
+			newRecords.push({ id: recordId, data: { ...record, user } });
+		}
 		if (record && record.status !== "active") {
 			skipped.optedOut++;
 			continue;
 		}
-		const alias = (user: string) => ({
-			id: user,
+		const kept = suppressionIds.get(recipient.email);
+		if (!record && kept && suppressed.has(kept)) {
+			skipped.optedOut++;
+			continue;
+		}
+		const alias = (aliasId: string) => ({
+			id: aliasId,
 			data: {
 				message: id,
 				email: null,
@@ -294,6 +374,7 @@ export async function queueSupporterMessage(
 					updatedAt: iso,
 					confirmedAt: null,
 					confirmationSentAt: null,
+					user,
 				},
 			});
 		}
@@ -302,6 +383,7 @@ export async function queueSupporterMessage(
 			data: {
 				message: id,
 				email: recipient.email,
+				user,
 				status: "queued",
 				queuedAt: iso,
 				finishedAt: null,
@@ -347,22 +429,30 @@ export type SupporterDrainResult = { state: "idle" } | PageResult;
 type Queued = { id: string; data: Delivery };
 
 /**
- * Sends the oldest queued deliveries: up to two Resend batches of 100, or ten
- * emails through the site's email, saving each result as it goes. A delivery
- * whose reader opted out since it was queued, or whose message expired, is
- * skipped. One run at a time: EmDash never runs a cron task while it's
- * already running.
+ * Sends the oldest queued deliveries: up to two Resend batches of 100, or up
+ * to ten emails through the site's email, while the bridge calls left allow
+ * saving each result. A delivery whose reader opted out since it was queued,
+ * or whose message expired, is skipped. One run at a time: EmDash never runs
+ * a cron task while it's already running.
+ *
+ * Nothing is sent twice when a run is cut off: through the site's email each
+ * delivery is marked sent just before its email goes out (a run cut off
+ * during the send skips that reader), and a Resend batch is marked with its
+ * idempotency key before the request, so a retry sends exactly those
+ * deliveries under the same key.
  */
 export async function drainSupporters(
 	deps: SupporterDrainDeps,
 	budget: TimeBudget,
+	calls: CallBudget = unlimited(),
 ): Promise<SupporterDrainResult> {
 	const resend = Boolean(deps.mailer.sendBatch);
 	let sent = 0;
 	let skipped = 0;
 	let key: string | null = null;
 	for (let round = 0; round < (resend ? RESEND_BATCHES : 1); round++) {
-		if (budget.exhausted(3000)) break;
+		const needs = resend ? RESEND_ROUND_CALLS : SITE_ROUND_CALLS + 2;
+		if (budget.exhausted(3000) || !calls.allows(needs + (key ? 0 : 1), RESERVE_CALLS)) break;
 		const page = await deps.stores.deliveries.query({
 			where: { status: "queued" },
 			orderBy: { queuedAt: "asc" },
@@ -372,11 +462,15 @@ export async function drainSupporters(
 			return round === 0 ? { state: "idle" } : { state: "sent", sent, skipped };
 		}
 		key ??= await deps.linkKey();
-		const result = await sendPage(deps, budget, page.items, key);
+		// A Resend batch whose result never arrived goes again first, alone.
+		const retry = resend ? (page.items.find((item) => item.data.batch)?.data.batch ?? null) : null;
+		const items = retry ? page.items.filter((item) => item.data.batch === retry) : page.items;
+		const result = await sendPage(deps, budget, calls, items, key, retry);
 		sent += result.sent;
 		skipped += result.skipped;
 		if (result.state !== "sent") return { ...result, sent, skipped };
-		if (!page.hasMore) return { state: "sent", sent, skipped };
+		if (!page.hasMore && items.length === page.items.length)
+			return { state: "sent", sent, skipped };
 	}
 	return { state: "partial", sent, skipped };
 }
@@ -384,8 +478,10 @@ export async function drainSupporters(
 async function sendPage(
 	deps: SupporterDrainDeps,
 	budget: TimeBudget,
+	calls: CallBudget,
 	items: Queued[],
 	key: string,
+	retry: string | null,
 ): Promise<PageResult> {
 	const now = deps.now();
 	const iso = now.toISOString();
@@ -404,9 +500,11 @@ async function sendPage(
 		data: {
 			...item.data,
 			email: null,
+			user: null,
+			batch: null,
 			status,
 			finishedAt: iso,
-			lastError: error,
+			lastError: redactError(error),
 		},
 	});
 
@@ -445,10 +543,17 @@ async function sendPage(
 		});
 	}
 
-	const failure = (item: Queued, result: Extract<SendResult, { ok: false }>) => {
+	const failure = (
+		item: Queued,
+		result: Extract<SendResult, { ok: false }>,
+		batch: string | null = null,
+	) => {
 		const attempts = item.data.attempts + 1;
 		if (result.retry && attempts < MAX_ATTEMPTS) {
-			return { id: item.id, data: { ...item.data, attempts, lastError: result.error } };
+			return {
+				id: item.id,
+				data: { ...item.data, batch, attempts, lastError: redactError(result.error) },
+			};
 		}
 		const done = finished(item, "failed", result.error);
 		return { id: done.id, data: { ...done.data, attempts } };
@@ -456,43 +561,53 @@ async function sendPage(
 
 	const sendBatch = deps.mailer.sendBatch;
 	if (sendBatch) {
-		const first = toSend[0];
-		if (!first) {
+		if (toSend.length === 0) {
 			if (toSkip.length > 0) await deps.stores.deliveries.putMany(toSkip);
 			return { state: "sent", sent: 0, skipped: toSkip.length };
 		}
-		// Keyed by the oldest delivery: a retry of the same batch within 24 hours
-		// isn't sent again, and one that changed meanwhile (someone opted out)
-		// is refused as already sent (see `resendMailer`).
+		// Keyed by the deliveries in it, and saved on them before the request:
+		// a retry (the response was lost, or the run was cut off) sends these
+		// deliveries alone under this key, so Resend sends nothing twice, and a
+		// retry that lost readers who opted out meanwhile is refused as already
+		// sent (see `resendMailer`).
+		const idempotencyKey = retry ?? (await batchKey(toSend.map((entry) => entry.item.id)));
+		const marked = retry
+			? []
+			: toSend.map((entry) => ({
+					id: entry.item.id,
+					data: { ...entry.item.data, batch: idempotencyKey },
+				}));
+		if (toSkip.length > 0 || marked.length > 0) {
+			await deps.stores.deliveries.putMany([...toSkip, ...marked]);
+		}
 		const result = await sendBatch(
 			toSend.map((entry) => entry.email),
-			`supporters/${first.item.id}`,
+			idempotencyKey,
 		);
 		if (!result.ok) {
-			const updates = [...toSkip, ...toSend.map((entry) => failure(entry.item, result))];
+			const updates = toSend.map((entry) => failure(entry.item, result, idempotencyKey));
 			await deps.stores.deliveries.putMany(updates);
 			const gaveUp = updates.some((update) => update.data.status === "failed");
 			return {
 				state: gaveUp ? "failed" : "retrying",
 				sent: 0,
 				skipped: toSkip.length,
-				error: result.error,
+				error: redactError(result.error),
 			};
 		}
-		await deps.stores.deliveries.putMany([
-			...toSkip,
-			...toSend.map((entry) => finished(entry.item, "sent")),
-		]);
+		await deps.stores.deliveries.putMany(toSend.map((entry) => finished(entry.item, "sent")));
 		return { state: "sent", sent: toSend.length, skipped: toSkip.length };
 	}
 
-	// The site's email: one at a time, saving each result.
+	// The site's email: one at a time, each marked sent just before it goes out.
 	if (toSkip.length > 0) await deps.stores.deliveries.putMany(toSkip);
 	let sent = 0;
 	for (const entry of toSend) {
-		if (budget.exhausted(SITE_SEND_MARGIN_MS)) {
+		if (budget.exhausted(SITE_SEND_MARGIN_MS) || !calls.allows(2, RESERVE_CALLS)) {
 			return { state: "partial", sent, skipped: toSkip.length };
 		}
+		const done = finished(entry.item, "sent");
+		await deps.stores.deliveries.put(done.id, done.data);
 		const result = await deps.mailer.sendOne(entry.email, `supporters/${entry.item.id}`);
 		if (!result.ok) {
 			const update = failure(entry.item, result);
@@ -501,29 +616,42 @@ async function sendPage(
 				state: update.data.status === "failed" ? "failed" : "retrying",
 				sent,
 				skipped: toSkip.length,
-				error: result.error,
+				error: redactError(result.error),
 			};
 		}
-		const done = finished(entry.item, "sent");
-		await deps.stores.deliveries.put(done.id, done.data);
 		sent++;
 	}
 	return { state: "sent", sent, skipped: toSkip.length };
 }
 
-/** Deletes up to 100 finished deliveries and 100 messages past `KEEP_MS`. */
-export async function pruneSupporterEmails(stores: SupporterStores, now: number): Promise<number> {
+/**
+ * Deletes finished deliveries past `KEEP_MS`, 100 at a time, while it has
+ * `PRUNE_CALLS` bridge calls (two per 100), and with `messages` also up to
+ * 100 messages past it. Returns how many were deleted.
+ */
+export async function pruneSupporterEmails(
+	stores: SupporterStores,
+	now: number,
+	calls: CallBudget = unlimited(),
+	{ messages = true }: { messages?: boolean } = {},
+): Promise<number> {
 	const cutoff = new Date(now - KEEP_MS).toISOString();
-	const [deliveries, messages] = await Promise.all([
-		stores.deliveries.query({ where: { finishedAt: { lt: cutoff } }, limit: 100 }),
-		stores.messages.query({ where: { createdAt: { lt: cutoff } }, limit: 100 }),
-	]);
 	let deleted = 0;
-	if (deliveries.items.length > 0) {
-		deleted += await stores.deliveries.deleteMany(deliveries.items.map((item) => item.id));
+	for (let spent = 0; spent + 2 <= PRUNE_CALLS && calls.allows(2); spent += 2) {
+		const page = await stores.deliveries.query({
+			where: { finishedAt: { lt: cutoff } },
+			limit: 100,
+		});
+		if (page.items.length > 0) {
+			deleted += await stores.deliveries.deleteMany(page.items.map((item) => item.id));
+		}
+		if (!page.hasMore) break;
 	}
-	if (messages.items.length > 0) {
-		deleted += await stores.messages.deleteMany(messages.items.map((item) => item.id));
+	if (messages && calls.allows(2)) {
+		const page = await stores.messages.query({ where: { createdAt: { lt: cutoff } }, limit: 100 });
+		if (page.items.length > 0) {
+			deleted += await stores.messages.deleteMany(page.items.map((item) => item.id));
+		}
 	}
 	return deleted;
 }

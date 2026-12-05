@@ -1,151 +1,17 @@
 import type { PluginContext } from "emdash/plugin";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RUN_CALLS, SANDBOX_CALLS } from "../src/budget.js";
 import plugin from "../src/plugin.js";
+import { SUPPORTERS_SCOPE } from "../src/scopes.js";
+import { KEEP_MS } from "../src/supporters.js";
+import { subscriptionId } from "../src/tokens.js";
+import { countingContext, type Doc, resendRecipients } from "./counting.js";
 
 /**
- * Sandboxed plugins on Cloudflare get 30 bridge calls per invocation, and the
- * plugin test host doesn't enforce that, so the supporter-email route and
- * cron task are run here against an in-memory context that counts every
- * storage, KV, settings, cron, HTTP, email and log call.
+ * The supporter-email route and cron task against an in-memory context that
+ * counts every storage, KV, settings, cron, HTTP, email and log call, and (with
+ * `limit`) throws past it as Cloudflare does past 30.
  */
-
-type Doc = Record<string, unknown>;
-type Where = Record<string, unknown>;
-
-function matches(doc: Doc, where: Where = {}): boolean {
-	return Object.entries(where).every(([field, condition]) => {
-		const value = doc[field] as string | number | null;
-		if (condition !== null && typeof condition === "object") {
-			const filter = condition as Record<string, unknown>;
-			if (Array.isArray(filter.in)) return filter.in.includes(value);
-			if (value === null || value === undefined) return false;
-			if ("gt" in filter && !(value > (filter.gt as string | number))) return false;
-			if ("gte" in filter && !(value >= (filter.gte as string | number))) return false;
-			if ("lt" in filter && !(value < (filter.lt as string | number))) return false;
-			if ("lte" in filter && !(value <= (filter.lte as string | number))) return false;
-			return true;
-		}
-		return value === condition;
-	});
-}
-
-function countingContext(settings: Record<string, unknown>, options: { siteEmail?: boolean } = {}) {
-	const counter = { calls: 0 };
-	const counted =
-		<A extends unknown[], R>(fn: (...args: A) => R) =>
-		async (...args: A): Promise<Awaited<R>> => {
-			counter.calls++;
-			return await fn(...args);
-		};
-	const collections = new Map<string, Map<string, Doc>>();
-	function docs(name: string) {
-		let map = collections.get(name);
-		if (!map) {
-			map = new Map();
-			collections.set(name, map);
-		}
-		return map;
-	}
-	function collection(name: string) {
-		const store = docs(name);
-		return {
-			get: counted((id: string) => store.get(id) ?? null),
-			getMany: counted(
-				(ids: string[]) =>
-					new Map(ids.flatMap((id) => (store.has(id) ? [[id, store.get(id)]] : []))),
-			),
-			put: counted((id: string, data: Doc) => {
-				store.set(id, data);
-			}),
-			putMany: counted((items: Array<{ id: string; data: Doc }>) => {
-				for (const item of items) store.set(item.id, item.data);
-			}),
-			deleteMany: counted((ids: string[]) => ids.filter((id) => store.delete(id)).length),
-			count: counted(
-				(where?: Where) => [...store.values()].filter((d) => matches(d, where)).length,
-			),
-			query: counted(
-				(
-					options: {
-						where?: Where;
-						orderBy?: Record<string, "asc" | "desc">;
-						limit?: number;
-						cursor?: string;
-					} = {},
-				) => {
-					let items = [...store.entries()]
-						.filter(([, data]) => matches(data, options.where))
-						.map(([id, data]) => ({ id, data }));
-					const [field, direction] = Object.entries(options.orderBy ?? {})[0] ?? [];
-					if (field) {
-						items.sort((a, b) => {
-							const left = String(a.data[field]);
-							const right = String(b.data[field]);
-							return (left < right ? -1 : left > right ? 1 : 0) * (direction === "desc" ? -1 : 1);
-						});
-					}
-					const start = options.cursor ? Number(options.cursor) : 0;
-					const limit = options.limit ?? 50;
-					const page = items.slice(start, start + limit);
-					items = page;
-					const hasMore = start + limit < store.size;
-					return { items, hasMore, ...(hasMore ? { cursor: String(start + limit) } : {}) };
-				},
-			),
-		};
-	}
-	const kv = new Map<string, { value: unknown; revision: string }>();
-	let revisions = 0;
-	const log = counted(() => undefined);
-	const sent: unknown[] = [];
-	const tasks: Array<{ name: string; schedule: string }> = [];
-	const ctx = {
-		plugin: { id: "mm-notify", version: "0.0.0" },
-		storage: new Proxy({}, { get: (_target, name) => collection(String(name)) }),
-		kv: {
-			get: counted((key: string) => kv.get(key)?.value ?? null),
-			getVersioned: counted((key: string) => kv.get(key) ?? null),
-			set: counted((key: string, value: unknown) => {
-				kv.set(key, { value, revision: String(++revisions) });
-			}),
-			compareAndSet: counted((key: string, revision: string | null, value: unknown) => {
-				const current = kv.get(key);
-				if ((current?.revision ?? null) !== revision) return { applied: false };
-				const next = String(++revisions);
-				kv.set(key, { value, revision: next });
-				return { applied: true, revision: next };
-			}),
-		},
-		settings: {
-			list: counted(() => Object.entries(settings).map(([key, value]) => ({ key, value }))),
-		},
-		cron: {
-			list: counted(() => tasks),
-			schedule: counted((name: string, opts: { schedule: string }) => {
-				tasks.push({ name, schedule: opts.schedule });
-			}),
-		},
-		http: {
-			fetch: counted((_url: string, init?: RequestInit) => {
-				sent.push(...(JSON.parse(String(init?.body)) as unknown[]));
-				return new Response(JSON.stringify({ data: [] }), { status: 200 });
-			}),
-		},
-		...(options.siteEmail
-			? {
-					email: {
-						send: counted((message: unknown) => {
-							sent.push(message);
-						}),
-					},
-				}
-			: {}),
-		log: { debug: log, info: log, warn: log, error: log },
-		site: { name: "Demo", url: "https://example.com", locale: "en" },
-		url: (path: string) => `https://example.com${path}`,
-	};
-	return { ctx: ctx as unknown as PluginContext, counter, docs, sent };
-}
 
 const RESEND = {
 	resendApiKey: "re_test_key",
@@ -179,57 +45,138 @@ async function runSupportersTask(ctx: PluginContext) {
 	await cron({ name: "supporters", scheduledAt: new Date().toISOString() }, ctx);
 }
 
+/** Opts an address out after it was queued, so the page has a skip to save. */
+async function optOut(docs: (name: string) => Map<string, Doc>, email: string) {
+	const id = await subscriptionId(email, SUPPORTERS_SCOPE);
+	const record = docs("subscriptions").get(id) as Doc;
+	docs("subscriptions").set(id, { ...record, status: "unsubscribed" });
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 describe("supporter email call budget", () => {
 	it("queues 50 supporters (with their user IDs) in a handful of calls", async () => {
-		const { ctx, counter, docs } = countingContext(RESEND);
+		// Worst case: the call creates the link key and schedules the task.
+		const { ctx, counter, docs } = countingContext(RESEND, { noLinkKey: true });
 		const result = (await queueRoute(queueBody("early:episodes:e1", 0, 50), ctx)) as {
 			queued: number;
 		};
 		expect(result.queued).toBe(50);
-		expect(counter.calls).toBeLessThanOrEqual(12);
+		expect(counter.calls).toBeLessThanOrEqual(14);
 		// 50 deliveries and 50 user aliases.
 		expect(docs("deliveries").size).toBe(100);
 	});
 
-	it("sends two Resend batches of 100 in one run, within 30 calls", async () => {
-		const { ctx, counter, sent } = countingContext(RESEND);
+	it("sends two Resend batches of 100 in one run, within the limit in the worst case", async () => {
+		const { ctx, counter, docs, requests, logged, forgetLinkKey } = countingContext(RESEND, {
+			limit: SANDBOX_CALLS,
+		});
 		for (let page = 0; page < 5; page++) {
+			counter.calls = 0;
 			await queueRoute(queueBody("early:episodes:e1", page * 50, 50), ctx);
 		}
+		// Worst case: the run creates the link key, and both pages have a skip.
+		await optOut(docs, "reader0@example.com");
+		await optOut(docs, "reader150@example.com");
+		forgetLinkKey();
 		counter.calls = 0;
 		await runSupportersTask(ctx);
-		expect(counter.calls).toBeLessThanOrEqual(30);
-		expect(sent).toHaveLength(200);
+		expect(logged.join("\n")).not.toMatch(/failed|Too many/);
+		expect(counter.calls).toBeLessThanOrEqual(RUN_CALLS);
+		expect(resendRecipients(requests)).toHaveLength(198);
 
 		counter.calls = 0;
 		await runSupportersTask(ctx);
-		expect(counter.calls).toBeLessThanOrEqual(30);
-		expect(sent).toHaveLength(250);
+		expect(counter.calls).toBeLessThanOrEqual(RUN_CALLS);
+		expect(resendRecipients(requests)).toHaveLength(248);
+		expect(new Set(resendRecipients(requests)).size).toBe(248);
 	});
 
-	it("sends ten emails a run through the site's email, within 30 calls", async () => {
-		const { ctx, counter, sent } = countingContext({}, { siteEmail: true });
+	it("sends up to ten emails a run through the site's email, within the limit in the worst case", async () => {
+		const { ctx, counter, docs, sent, logged, forgetLinkKey } = countingContext(
+			{},
+			{ siteEmail: true, limit: SANDBOX_CALLS },
+		);
 		await queueRoute(queueBody("early:episodes:e1", 0, 25), ctx);
-		counter.calls = 0;
-		await runSupportersTask(ctx);
-		expect(counter.calls).toBeLessThanOrEqual(30);
-		expect(sent).toHaveLength(10);
+		await optOut(docs, "reader0@example.com");
+		forgetLinkKey();
+		const perRun: number[] = [];
+		for (let run = 0; run < 4; run++) {
+			counter.calls = 0;
+			await runSupportersTask(ctx);
+			expect(counter.calls).toBeLessThanOrEqual(RUN_CALLS);
+			perRun.push(sent.length);
+		}
+		expect(logged.join("\n")).not.toMatch(/failed|Too many/);
+		// Ten a run at most; the first also creates the link key, and a page with a skip saves it.
+		const perRunSent = perRun.map((total, run) => total - (perRun[run - 1] ?? 0));
+		expect(perRunSent[0]).toBeGreaterThanOrEqual(8);
+		expect(Math.max(...perRunSent)).toBeLessThanOrEqual(10);
+		expect(sent).toHaveLength(24);
+		expect(new Set(sent.map((email) => email.to)).size).toBe(24);
 	});
 
-	it("costs one call a minute when there's nothing to send, three once an hour", async () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
-		try {
-			const { ctx, counter } = countingContext(RESEND);
-			vi.setSystemTime(new Date("2030-01-01T10:06:00.000Z"));
-			await runSupportersTask(ctx);
-			expect(counter.calls).toBe(1);
-			// Minute 7 of each hour also prunes old deliveries and messages.
+	it("never emails anyone twice through the site's email when runs are cut off", async () => {
+		// Tighter limits than the plan, so runs die during a send or the save before it.
+		const { ctx, counter, sent } = countingContext({}, { siteEmail: true });
+		await queueRoute(queueBody("early:episodes:e1", 0, 30), ctx);
+		for (let run = 0; run < 30; run++) {
 			counter.calls = 0;
-			vi.setSystemTime(new Date("2030-01-01T10:07:00.000Z"));
+			counter.limit = 9 + (run % 4);
 			await runSupportersTask(ctx);
-			expect(counter.calls).toBeLessThanOrEqual(5);
-		} finally {
-			vi.useRealTimers();
 		}
+		const counts = new Map<string, number>();
+		for (const email of sent) counts.set(email.to, (counts.get(email.to) ?? 0) + 1);
+		expect(Math.max(...counts.values())).toBe(1);
+		// A cut during a send loses that one email at most; most still go out.
+		expect(sent.length).toBeGreaterThan(20);
+	});
+
+	it("costs two calls a minute when there's nothing to send or delete, three once an hour", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const { ctx, counter } = countingContext(RESEND);
+		vi.setSystemTime(new Date("2030-01-01T10:06:00.000Z"));
+		await runSupportersTask(ctx);
+		expect(counter.calls).toBe(2);
+		// Minute 7 of each hour also looks for old messages.
+		counter.calls = 0;
+		vi.setSystemTime(new Date("2030-01-01T10:07:00.000Z"));
+		await runSupportersTask(ctx);
+		expect(counter.calls).toBe(3);
+	});
+
+	it("deletes old deliveries on every idle run, up to 400 a run", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const now = new Date("2030-06-01T10:05:00.000Z");
+		vi.setSystemTime(now);
+		const { ctx, counter, docs } = countingContext(RESEND, { limit: SANDBOX_CALLS });
+		const delivery = (at: string) => ({
+			message: "m",
+			email: null,
+			status: "sent",
+			queuedAt: at,
+			finishedAt: at,
+			attempts: 0,
+			lastError: null,
+		});
+		const old = new Date(now.getTime() - KEEP_MS - 60_000).toISOString();
+		for (let i = 0; i < 1000; i++) docs("deliveries").set(`old-${i}`, delivery(old));
+		docs("deliveries").set("recent", delivery(new Date(now.getTime() - 60_000).toISOString()));
+		docs("messages").set("old-message", { key: "k", createdAt: old });
+
+		await runSupportersTask(ctx);
+		expect(counter.calls).toBeLessThanOrEqual(10);
+		expect(docs("deliveries").size).toBe(601);
+		// Not only at minute 7: the next minute deletes 400 more.
+		vi.setSystemTime(new Date(now.getTime() + 60_000));
+		await runSupportersTask(ctx);
+		expect(docs("deliveries").size).toBe(201);
+		expect(docs("messages").size).toBe(1);
+		vi.setSystemTime(new Date("2030-06-01T11:07:00.000Z"));
+		await runSupportersTask(ctx);
+		expect([...docs("deliveries").keys()]).toEqual(["recent"]);
+		expect(docs("messages").size).toBe(0);
 	});
 });

@@ -400,14 +400,61 @@ describe("supporters routes", () => {
 		expect((await admin("account/purge", { email: "reader@example.com" })).body).toEqual({
 			ok: true,
 			deleted: { subscriptions: 1, deliveries: 1 },
+			suppressed: 0,
 		});
 		expect((await admin("account/purge", { email: "reader@example.com" })).body).toEqual({
 			ok: true,
 			deleted: { subscriptions: 0, deliveries: 0 },
+			suppressed: 0,
 		});
 		await host.http.respond(`${RESEND}/emails/batch`, ok({ data: [] }));
 		await drain();
 		expect((batches()[0] ?? []).map((email) => email.to[0])).toEqual(["other@example.com"]);
+	});
+
+	it("purges a reader's other addresses by user, and keeps their opt-outs as hashes", async () => {
+		await setup(RESEND_SETTINGS);
+		await queue([
+			{ email: "reader@example.com", userId: "u1" },
+			{ email: "other@example.com", userId: "u2" },
+		]);
+		await queue([{ email: "pay@elsewhere.example", userId: "u1" }], {
+			...MESSAGE,
+			key: "early:episodes:e2",
+		});
+		await setSupporterStatus("pay@elsewhere.example", "unsubscribed");
+		// The opt-out record lost its user above; queueing again with the user restores it.
+		await queue([{ email: "pay@elsewhere.example", userId: "u1" }], {
+			...MESSAGE,
+			key: "early:episodes:e3",
+		});
+		const account = { userId: "u1", email: "reader@example.com" };
+		const exported = (await admin("account/export", account)).body as {
+			data: { subscriptions: Array<{ email: string; status: string }> };
+		};
+		expect(exported.data.subscriptions.map((item) => [item.email, item.status]).sort()).toEqual([
+			["pay@elsewhere.example", "unsubscribed"],
+			["reader@example.com", "active"],
+		]);
+		expect((await admin("account/purge", account)).body).toEqual({
+			ok: true,
+			deleted: { subscriptions: 2, deliveries: 2 },
+			suppressed: 1,
+		});
+		const stored = JSON.stringify([
+			...(await host.inspect.storage.list("subscriptions")),
+			...(await host.inspect.storage.list("deliveries")),
+			...(await host.inspect.storage.list("suppressions")),
+		]);
+		expect(stored).not.toMatch(/reader@|pay@elsewhere/);
+		expect(stored).toMatch(/other@example\.com/);
+		// The address comes back (a pledge outlives the account): still opted out.
+		expect(
+			await queue(["pay@elsewhere.example"], { ...MESSAGE, key: "early:episodes:e4" }),
+		).toMatchObject({
+			queued: 0,
+			skipped: { optedOut: 1 },
+		});
 	});
 
 	it("counts supporter records apart from public subscriptions", async () => {

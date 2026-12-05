@@ -306,7 +306,7 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 **Routes**
 - **Subscription routes (public, token-based):** `subscribe`, `confirm` (double opt-in), `manage`, and `unsubscribe` (RFC 8058 one-click on POST; GET redirects to the site's manage page so link scanners can't unsubscribe anyone). Site pages call them in-process through the `/astro` helpers (`locals.emdash.handlePublicPluginApiRoute`), so they work as plain HTML forms.
 - **Email-provider webhooks:** Resend's `email.bounced` (permanent) and `email.complained`, verified with Svix signatures.
-- **Admin:** `stats`, `export`, `account/purge`.
+- **Admin:** `stats`, `export`, `account/export`, `account/purge`. The account routes find a reader's data by the account email and, for supporter records and waiting supporter emails of their other addresses, by a keyed hash of the user ID stored when site code queued them; purging keeps a keyed hash of each address that had opted out, bounced or complained (`suppressions`), so an address that comes back through payments isn't emailed again.
 
 **Tokens.** A link token is `<subscription id>.<HMAC>` under a key the plugin creates once in KV. Nothing secret is stored per subscription, and unsubscribe links never expire.
 
@@ -314,10 +314,11 @@ A small, tree-shakeable library that's bundled into every plugin. It is also pub
 1. **`content:afterPublish`** runs at a low `priority` number, so it runs early. It queues a notice with `compareAndSet("<collection>:<entryId>")`, so republishing never sends twice, and only when:
    - `publishedAt` is within the last N hours, so importing or republishing a back catalogue doesn't send a mass email;
    - the collection is configured to notify.
-2. **A cron job (`drain`, every minute) sends the queue** in batches of 100 through Resend's batch API over `ctx.http`. Without a Resend key it sends through the site's own email (`ctx.email`, capability `email:send`: EmDash's built-in SMTP sender or an email provider plugin), one email at a time with its place saved after each, and without `List-Unsubscribe` headers or bounce webhooks (EmDash's messages carry no custom headers). Added in 0.2.0.
+2. **A cron job (`drain`, every minute) sends the queue** in batches of 100 through Resend's batch API over `ctx.http`. Without a Resend key it sends through the site's own email (`ctx.email`, capability `email:send`: EmDash's built-in SMTP sender or an email provider plugin), one email at a time with its place saved before each (a run cut off during a send skips that reader rather than emailing them twice), and without `List-Unsubscribe` headers or bounce webhooks (EmDash's messages carry no custom headers). Added in 0.2.0.
    - **Resend** is the default and first adapter (D19). Postmark, Brevo, Amazon SES and Mailgun can follow later behind the same interface.
    - The provider's API carries `List-Unsubscribe` and `List-Unsubscribe-Post`, which `ctx.email` can't set.
-   - Each batch has an idempotency key (`notice/<id>/<batch>`), and progress is saved after every batch, so a retry never double-sends.
+   - Each batch has an idempotency key (`notice/<id>/<batch>`), saved with the batch's last reader before the request. A retry sends exactly those readers again under that key, so Resend never double-sends, and a 409 `invalid_idempotent_request` on a retry whose readers changed (someone unsubscribed) counts as sent.
+   - Each run counts its bridge calls (a metered `ctx`) and plans for 28 of the 30 (P4), keeping the calls it needs to save its place: up to six Resend batches, or about ten emails through `ctx.email`. Runs that send don't prune.
    - Subscriptions are read ordered by email, so a reader with several matching subscriptions gets one email.
    - Before sending, the drain checks that the entry is still published, and drops a notice older than the recency window.
 3. **Later:** a reconciliation cron for entries that were never notified, and optional Discord webhook posts.
@@ -473,7 +474,7 @@ sequenceDiagram
 ```
 
 - **Opened, not just due.** A window's `openAt` is its `earlyAccessAt`, or the time it was stored if that was later (an entry scheduled with its early access already running), so the time-range read misses neither. `gated/opened` reads up to a minute behind now, so a window being written isn't skipped, and re-checks each entry's row.
-- **At most once.** The watermark and the run's progress live in notify under a lease, so runs never overlap and a run cut short continues. Notify keeps one delivery per (entry, address) and per (entry, user), keyed by hashes, so a repeated run or a reader with two payment addresses still gets one email. The first run only records the time.
+- **At most once.** The watermark and the run's progress live in notify under a lease, so runs never overlap and a run cut short continues. Notify keeps one delivery per (entry, address) and per (entry, user), keyed by hashes, so a repeated run or a reader with two payment addresses still gets one email. The first run only records the time. A Resend batch is keyed by its deliveries, marked with that key before the request, and retried alone under it.
 - **Its own scope.** Each supporter address gets a `supporters` subscription record in notify: stopping supporter emails (manage page, `List-Unsubscribe`) is separate from the public announcements; payments' `emails/preferences` opt-out is honoured before the list reaches notify. Addresses never leave the server except to the email provider, and a delivery forgets its address once sent.
 - **Running it.** The `supporterEmails()` plugin (native, from `emdash-notify/supporters`) runs the task on EmDash's own cron on both Node and Cloudflare. On Cloudflare a site can instead extend `EmDashWorker` and run `sendSupporterEmails()` from its own Cron Trigger (P21), which keeps the work out of EmDash's cron run; the demo site does that, and uses the plugin on Node.
 

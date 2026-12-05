@@ -4,6 +4,8 @@
  * `Idempotency-Key`, so a retried batch within 24 hours is not sent twice.
  */
 
+import { redactError } from "./redact.js";
+
 export const RESEND_API = "https://api.resend.com";
 export const BATCH_LIMIT = 100;
 
@@ -43,7 +45,8 @@ async function readError(response: Response): Promise<{ name: string; error: str
 		const body = (await response.json()) as { name?: unknown; message?: unknown };
 		const name = typeof body.name === "string" ? body.name : "error";
 		const message = typeof body.message === "string" ? body.message : "";
-		return { name, error: `${name}: ${message}`.slice(0, 300) };
+		// Validation errors can quote an address.
+		return { name, error: redactError(`${name}: ${message}`) };
 	} catch {
 		return { name: "error", error: `HTTP ${response.status}` };
 	}
@@ -60,9 +63,12 @@ export function isRetryable(status: number, name: string): boolean {
 }
 
 /**
- * True when Resend refused a retry because the batch changed since the first
- * attempt (someone unsubscribed in between). The first attempt was accepted,
- * so the batch counts as sent.
+ * True when Resend refused a request because its idempotency key was used in
+ * the last 24 hours with a different body (409 `invalid_idempotent_request`,
+ * resend.com/docs/dashboard/emails/idempotency-keys). The same key with the
+ * same body answers as the first time and sends nothing. Notify keys each
+ * batch by its readers and retries only those readers under that key, so this
+ * means the first attempt was accepted and the batch counts as sent.
  */
 export function wasAlreadySent(result: SendResult): boolean {
 	return !result.ok && result.status === 409 && result.name === "invalid_idempotent_request";
@@ -94,7 +100,7 @@ async function post(
 			retry: true,
 			status: 0,
 			name: "network_error",
-			error: error instanceof Error ? error.message : String(error),
+			error: redactError(error instanceof Error ? error.message : String(error)),
 		};
 	}
 	if (!response.ok) {
