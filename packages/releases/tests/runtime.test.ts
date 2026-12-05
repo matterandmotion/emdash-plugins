@@ -1,5 +1,6 @@
 import { createPluginRuntimeTestHost, type PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getEarlyEntry, listEarlyAccess } from "../astro/index.js";
 
 /**
  * End-to-end tests through EmDash's runtime: real schedules fire the schedule
@@ -146,13 +147,14 @@ describe("scheduled entries", () => {
 		});
 	});
 
-	it("isn't open before early access starts", async () => {
+	it("isn't open before early access starts, and doesn't say what it is", async () => {
 		await publishSeries("alpha", { early_access_days: 3 });
 		const episode = await create("episodes", { title: "Later", series: "alpha" }, "later");
 		await schedule(episode.id, new Date(Date.now() + 10 * DAY));
 		const entry = await route("gated/entry", { collection: "episodes", slug: "later" });
 		expect(entry.body.state).toBe("not-yet");
-		expect(entry.body).not.toHaveProperty("data");
+		expect(entry.body).toMatchObject({ kind: "early", series: "alpha" });
+		for (const field of ["data", "title", "slug"]) expect(entry.body).not.toHaveProperty(field);
 	});
 
 	it("keeps a date the editor typed in, and recomputes its own on reschedule", async () => {
@@ -353,6 +355,48 @@ describe("routes", () => {
 		const second = await route("rebuild", { next: first.body.next });
 		expect(second.body).toMatchObject({ done: 2, next: null });
 		expect(await openWindows()).toHaveLength(episodes.length);
+	});
+
+	it("gives windows stored before open times existed one, on rebuild or the next save", async () => {
+		await publishSeries("alpha", { early_access_days: 3 });
+		const open = await create("episodes", { title: "Open", series: "alpha" }, "open");
+		const waiting = await create("episodes", { title: "Waiting", series: "alpha" }, "waiting");
+		const saved = await create("episodes", { title: "Saved", series: "alpha" }, "saved");
+		await schedule(open.id, new Date(Date.now() + DAY));
+		await schedule(waiting.id, new Date(Date.now() + 10 * DAY));
+		await schedule(saved.id, new Date(Date.now() + 10 * DAY));
+
+		// As stored before `openAt` existed, last written an hour ago.
+		const storedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+		const windows: Record<string, Record<string, unknown>> = {};
+		for (const { id } of [open, waiting, saved]) {
+			const key = `episodes:${id}`;
+			const { openAt: _openAt, ...old } =
+				(await host.inspect.storage.get<Record<string, unknown>>("windows", key)) ?? {};
+			windows[id] = old;
+			await host.fixtures.plugin.storage("windows", key, { ...old, updatedAt: storedAt });
+		}
+		const opened = async () =>
+			(
+				(await route("gated/opened", { since: new Date(Date.now() - DAY).toISOString() })).body
+					.items as Array<{ slug: string }>
+			).map((item) => item.slug);
+		expect(await opened()).toEqual([]);
+
+		await edit(saved.id, { title: "Saved", series: "alpha" });
+		expect(
+			await host.inspect.storage.get<{ openAt: string }>("windows", `episodes:${saved.id}`),
+		).toMatchObject({ openAt: windows[saved.id]?.earlyAccessAt });
+
+		expect((await route("rebuild", {})).body).toMatchObject({ done: 3, next: null });
+		// Open already: when it was last stored. Not open yet: when it opens.
+		expect(
+			await host.inspect.storage.get<{ openAt: string }>("windows", `episodes:${open.id}`),
+		).toMatchObject({ openAt: storedAt });
+		expect(
+			await host.inspect.storage.get<{ openAt: string }>("windows", `episodes:${waiting.id}`),
+		).toMatchObject({ openAt: windows[waiting.id]?.earlyAccessAt });
+		expect(await opened()).toEqual(["open"]);
 	});
 
 	it("reports setup problems and counts", async () => {
@@ -650,5 +694,100 @@ describe("newly opened early access (gated/opened)", () => {
 			},
 		});
 		expect(reader.status).toBe(403);
+	});
+});
+
+describe("the /astro helpers on the plugin", () => {
+	/** An `Astro`-like object whose hub calls go to the plugin's routes, as the site's would. */
+	function site() {
+		return {
+			locals: {
+				emdash: {
+					handlePluginApiRoute: async (
+						_pluginId: string,
+						_method: string,
+						path: string,
+						request: Request,
+					) => {
+						const response = await route(path.slice(1), await request.json());
+						return { success: response.status === 200, data: response.body };
+					},
+				},
+			},
+		};
+	}
+	const yes = () => true;
+	const no = () => false;
+	const query = (slug: string, canRead: () => boolean) => ({
+		collection: "episodes",
+		slug,
+		canRead,
+	});
+
+	it("names an entry only to readers the access check lets in", async () => {
+		await publishSeries("alpha", { early_access_days: 3, early_access_tier: "supporter" });
+		const open = await create("episodes", { title: "Open Canary", series: "alpha" }, "open-one");
+		const later = await create("episodes", { title: "Later Canary", series: "alpha" }, "later-one");
+		const bonus = await create(
+			"episodes",
+			{ title: "Bonus Canary", series: "alpha", members_only: true },
+			"bonus-one",
+		);
+		const releaseAt = new Date(Date.now() + DAY);
+		await schedule(open.id, releaseAt);
+		await schedule(later.id, new Date(Date.now() + 10 * DAY));
+		await edit(bonus.id, { title: "Bonus Canary", series: "alpha", members_only: true });
+
+		const astro = site();
+		const readable = await getEarlyEntry(astro, query("open-one", yes));
+		expect(readable).toMatchObject({
+			state: "open",
+			slug: "open-one",
+			title: "Open Canary",
+			tier: "supporter",
+			releaseAt: releaseAt.toISOString(),
+			data: { title: "Open Canary" },
+		});
+
+		const locked = await getEarlyEntry(astro, query("open-one", no));
+		expect(locked).toEqual({
+			state: "locked",
+			kind: "early",
+			collection: "episodes",
+			id: open.id,
+			series: "alpha",
+			tier: "supporter",
+			earlyAccessAt: new Date(releaseAt.getTime() - 3 * DAY).toISOString(),
+			releaseAt: releaseAt.toISOString(),
+		});
+		const lockedBonus = await getEarlyEntry(astro, query("bonus-one", no));
+		expect(lockedBonus).toMatchObject({ state: "locked", kind: "members", series: "alpha" });
+		const notYet = await getEarlyEntry(astro, query("later-one", yes));
+		expect(notYet).toMatchObject({ state: "not-yet", kind: "early", series: "alpha" });
+		for (const result of [locked, lockedBonus, notYet]) {
+			expect(JSON.stringify(result)).not.toMatch(/Canary|-one/);
+		}
+
+		expect(await getEarlyEntry(astro, query("nothing", yes))).toEqual({ state: "not-found" });
+
+		// The list: titles for what the check lets in, counts for the rest.
+		const supporter = await listEarlyAccess(astro, {
+			collection: "episodes",
+			canRead: (tier, entry) => tier === "supporter" && entry.kind === "early",
+		});
+		expect(supporter.map((item) => item.state)).toEqual(["open", "locked"]);
+		expect(supporter[0]).toMatchObject({ slug: "open-one", title: "Open Canary" });
+		expect(JSON.stringify(supporter[1])).not.toMatch(/Canary|-one/);
+		const nobody = await listEarlyAccess(astro, { collection: "episodes", canRead: no });
+		expect(nobody).toHaveLength(2);
+		expect(JSON.stringify(nobody)).not.toMatch(/Canary|-one/);
+
+		// Released: the old link leads to the public page.
+		unwrap(await host.actions.content.publish("episodes", open.id));
+		await host.waitForDeferredTasks();
+		expect(await getEarlyEntry(astro, query("open-one", no))).toEqual({
+			state: "released",
+			url: "https://example.com/episodes/open-one",
+		});
 	});
 });

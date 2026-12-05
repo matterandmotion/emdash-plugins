@@ -76,6 +76,19 @@ describe("decideWindow", () => {
 		});
 	});
 
+	it("gives a window stored before open times existed one, as `rebuild` does", () => {
+		const earlyAccessAt = new Date(Date.parse(RELEASE) - 3 * DAY).toISOString();
+		const stored = "2027-01-09T18:00:00.000Z";
+		const old = decideWindow(entry(), series, null, options).window as Window;
+		const { openAt: _openAt, ...previous } = { ...old, updatedAt: stored };
+		const current = entry({ data: { title: "Part One", early_access_at: earlyAccessAt } });
+		// Rebuild recomputes; a save doesn't. Both keep the time it opened.
+		for (const recompute of [true, false]) {
+			const decision = decideWindow(current, series, previous, { ...options, recompute });
+			expect(decision.window).toMatchObject({ kind: "early", earlyAccessAt, openAt: stored });
+		}
+	});
+
 	it("keeps an editor's date", () => {
 		const typed = "2027-01-11T00:00:00.000Z";
 		const decision = decideWindow(

@@ -296,37 +296,52 @@ async function publicUrl(
 	return path.includes("{") ? null : path;
 }
 
+/** What anyone may know about a gated entry: when, which series, which tier. Never what it is. */
 interface GatedSummary {
 	kind: WindowKind;
 	collection: string;
 	id: string;
-	slug: string | null;
 	series: string | null;
-	title: string | null;
 	tier: string | null;
 	earlyAccessAt: string | null;
 	releaseAt: string | null;
 }
 
-function summarize(window: Window): GatedSummary {
+/**
+ * A gated entry with what it is (title and slug). Only the hub routes return
+ * it; the site shows it only to readers its access check lets in (the `/astro`
+ * helpers enforce that).
+ */
+interface GatedEntry extends GatedSummary {
+	slug: string | null;
+	title: string | null;
+}
+
+function summaryOf(entry: GatedSummary): GatedSummary {
 	return {
-		kind: window.kind,
-		collection: window.collection,
-		id: window.id,
-		slug: window.slug,
-		series: window.series,
-		title: window.title,
-		tier: window.tier,
-		earlyAccessAt: window.earlyAccessAt,
-		releaseAt: window.releaseAt,
+		kind: entry.kind,
+		collection: entry.collection,
+		id: entry.id,
+		series: entry.series,
+		tier: entry.tier,
+		earlyAccessAt: entry.earlyAccessAt,
+		releaseAt: entry.releaseAt,
 	};
 }
 
+function summarize(window: Window): GatedEntry {
+	return { ...summaryOf(window), slug: window.slug, title: window.title };
+}
+
+/**
+ * `gated/entry`'s answer. Only `open` says what the entry is (title, slug,
+ * latest fields); the site still decides whether the reader may see it.
+ */
 export type GatedEntryResult =
 	| { state: "not-found" }
 	| { state: "released"; url: string | null }
 	| ({ state: "not-yet" } & GatedSummary)
-	| ({ state: "open"; data: Record<string, unknown> } & GatedSummary);
+	| ({ state: "open"; data: Record<string, unknown> } & GatedEntry);
 
 async function findWindow(
 	store: TypedStore<Window>,
@@ -344,8 +359,9 @@ async function findWindow(
 /**
  * The entry behind an early-access or members-only page. Checks the live row,
  * so an entry that was published, unscheduled or trashed since its window was
- * stored is never served. Data comes back only once the window is open; the
- * caller still decides whether the reader has the tier.
+ * stored is never served. The title, slug and data come back only once the
+ * window is open; the caller still decides whether the reader has the tier
+ * (`getEarlyEntry()` drops them when the reader doesn't).
  */
 async function gatedEntry(
 	input: Record<string, unknown>,
@@ -384,7 +400,7 @@ async function gatedEntry(
 	const data = revision?.data ?? item.data;
 	if (window.kind === "members" && !readBoolean(data[MEMBERS_ONLY])) return { state: "not-found" };
 
-	const summary: GatedSummary = {
+	const entry: GatedEntry = {
 		...summarize(window),
 		slug: item.slug,
 		tier: parseTier(data[ACCESS_TIER]) ?? window.tier,
@@ -394,11 +410,16 @@ async function gatedEntry(
 				: null,
 		releaseAt: window.kind === "early" ? (item.scheduledAt ?? window.releaseAt) : null,
 	};
-	if (!isOpen(summary, new Date())) return { state: "not-yet", ...summary };
-	return { state: "open", ...summary, data };
+	// Not open to anyone yet: nothing about what it is, not even to the site.
+	if (!isOpen(entry, new Date())) return { state: "not-yet", ...summaryOf(entry) };
+	return { state: "open", ...entry, data };
 }
 
-/** Entries readers with access can open now (no content), newest first. */
+/**
+ * Entries readers with access can open now, newest first: titles and slugs,
+ * no content. For site code (a supporters' page or feed) that checks each
+ * entry's tier before showing it; `listEarlyAccess()` does.
+ */
 async function gatedList(input: Record<string, unknown>, ctx: PluginContext) {
 	const collection = text(input.collection, 64);
 	const series = text(input.series);
@@ -939,14 +960,20 @@ const plugin: SandboxedPlugin = {
 		/**
 		 * Hub-only (the site calls it in-process; readers can't): the entry behind
 		 * an early-access or members-only page, by `{ collection, slug }` or
-		 * `{ collection, id }`. See `GatedEntryResult`.
+		 * `{ collection, id }`. See `GatedEntryResult`. Once open, the answer
+		 * holds the title and content whatever the reader's tier: show it only
+		 * after the site's access check (`getEarlyEntry()` does).
 		 */
 		"gated/entry": {
 			permission: "plugins:manage",
 			handler: (routeCtx, ctx) => gatedEntry(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
 		},
 
-		/** Hub-only: entries readers with access can open now, without content. */
+		/**
+		 * Hub-only: entries readers with access can open now, with titles and
+		 * slugs but no content. Show an entry only after the site's access check
+		 * (`listEarlyAccess()` does).
+		 */
 		"gated/list": {
 			permission: "plugins:manage",
 			handler: (routeCtx, ctx) => gatedList(isRecord(routeCtx.input) ? routeCtx.input : {}, ctx),
@@ -954,9 +981,10 @@ const plugin: SandboxedPlugin = {
 
 		/**
 		 * Hub-only: early-access entries that opened in `(since, until]`, oldest
-		 * first, without content: `{ since, until?, cursor?, limit? }` →
-		 * `{ ok, items, cursor, since, until }`. For site code that emails
-		 * supporters (see `OpenedResult`).
+		 * first, with titles but no content: `{ since, until?, cursor?, limit? }`
+		 * → `{ ok, items, cursor, since, until }`. For site code that emails
+		 * supporters of each entry's tier (see `OpenedResult`); never hand the
+		 * items to a page.
 		 */
 		"gated/opened": {
 			permission: "plugins:manage",

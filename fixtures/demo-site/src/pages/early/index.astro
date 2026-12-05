@@ -1,18 +1,18 @@
 ---
 // What supporters can read now (emdash-releases), checked with
 // emdash-payments' tierCheck(), one access check per tier. Signed-in readers
-// without access see how many episodes there are, never their titles. Never
-// cached.
+// without access see how many episodes there are, never their titles
+// (listEarlyAccess() leaves them out of `locked` items). Never cached.
 import { tierCheck } from "@matterandmotion/emdash-payments/astro";
 import { listEarlyAccess, noStore } from "@matterandmotion/emdash-releases/astro";
 import Base from "../../layouts/Base.astro";
 
 noStore(Astro);
 const signedIn = Boolean(Astro.locals.user);
-const items = signedIn ? await listEarlyAccess(Astro, { collection: "episodes" }) : [];
-const canRead = tierCheck(Astro);
-const readable = await Promise.all(items.map((item) => canRead(item.tier)));
-const open = items.filter((_, index) => readable[index]);
+const items = signedIn
+	? await listEarlyAccess(Astro, { collection: "episodes", canRead: tierCheck(Astro) })
+	: [];
+const open = items.filter((item) => item.state === "open");
 const locked = items.length - open.length;
 ---
 

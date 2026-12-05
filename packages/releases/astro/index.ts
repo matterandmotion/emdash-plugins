@@ -1,8 +1,10 @@
 /**
  * Site-side helpers for early-access and members-only pages. They call the
  * plugin's hub-only routes in-process (readers can't reach those routes over
- * HTTP), and only hand back an entry's content after the site's own access
- * check says yes.
+ * HTTP), and only hand back what an entry is (its title, slug and content)
+ * after the site's own access check says yes. Safe by default: a page that
+ * renders whatever it gets back can't show an entry to a reader without
+ * access.
  *
  * Pages that use them vary by reader, so they must never be cached: call
  * `noStore(Astro)` and give them no route cache rule.
@@ -23,13 +25,16 @@ export interface ReleasesOptions {
 
 export type WindowKind = "early" | "members";
 
+/**
+ * What a page may show about a gated entry whether or not the reader has
+ * access: when it opens, its series, the tier it needs. Never what it is: no
+ * title and no slug (slugs are usually made from the title).
+ */
 export interface GatedSummary {
 	kind: WindowKind;
 	collection: string;
 	id: string;
-	slug: string | null;
 	series: string | null;
-	title: string | null;
 	/** The tier needed, or null when neither the entry, its series nor the settings name one. */
 	tier: string | null;
 	/** When readers with access can open it (early access only). */
@@ -38,6 +43,23 @@ export interface GatedSummary {
 	releaseAt: string | null;
 }
 
+/** A gated entry the reader may open: the summary plus what it is. */
+export interface GatedEntry extends GatedSummary {
+	slug: string | null;
+	title: string | null;
+}
+
+/**
+ * The site's access check. It gets the summary only (never the title), and
+ * the content or title is handed back only when it says yes.
+ */
+export type CanRead = (tier: string | null, entry: GatedSummary) => boolean | Promise<boolean>;
+
+/**
+ * The answer of `getEarlyEntry()`. Only the `open` state says what the entry
+ * is (`title`, `slug`, `data`); reading them in any other state is a type
+ * error, and they aren't there at run time either.
+ */
 export type EarlyEntryResult =
 	/** No early-access or members-only entry by that slug. */
 	| { state: "not-found" }
@@ -48,9 +70,14 @@ export type EarlyEntryResult =
 	/** Open, but the reader doesn't have the tier (or isn't signed in). */
 	| ({ state: "locked" } & GatedSummary)
 	/** The reader may read it: `data` holds the entry's latest fields. */
-	| ({ state: "open"; data: Record<string, unknown> } & GatedSummary)
+	| ({ state: "open"; data: Record<string, unknown> } & GatedEntry)
 	/** The plugin couldn't be reached. */
 	| { state: "unavailable" };
+
+/** One entry of `listEarlyAccess()`: with its title and slug only when `canRead` said yes. */
+export type EarlyAccessItem =
+	| ({ state: "open" } & GatedEntry)
+	| ({ state: "locked" } & GatedSummary);
 
 type RouteHandler = (
 	pluginId: string,
@@ -100,12 +127,42 @@ export function noStore(astro: AstroLike): void {
 	astro.response?.headers.set("Cache-Control", "private, no-store");
 }
 
+/** What the hub routes answer: titles and slugs included (they're hub-only). */
+type HubEntry = GatedEntry & Record<string, unknown>;
+type HubEntryResult =
+	| { state: "not-found" }
+	| { state: "released"; url?: string | null }
+	| ({ state: "not-yet" } & Partial<HubEntry>)
+	| ({ state: "open"; data?: Record<string, unknown> } & HubEntry);
+
+/**
+ * The summary of a hub answer, field by field: whatever else the answer holds
+ * (a title, a slug, a field added later) never reaches a reader without access.
+ */
+function summaryOf(entry: Partial<GatedSummary>): GatedSummary {
+	return {
+		kind: entry.kind === "members" ? "members" : "early",
+		collection: String(entry.collection ?? ""),
+		id: String(entry.id ?? ""),
+		series: entry.series ?? null,
+		tier: entry.tier ?? null,
+		earlyAccessAt: entry.earlyAccessAt ?? null,
+		releaseAt: entry.releaseAt ?? null,
+	};
+}
+
+function entryOf(entry: Partial<GatedEntry>): GatedEntry {
+	return { ...summaryOf(entry), slug: entry.slug ?? null, title: entry.title ?? null };
+}
+
 /**
  * The entry behind an early-access or members-only page.
  *
- * `canRead(tier)` is the site's access check (for example `emdash-payments`'
- * `getAccess`). It's only called when the entry is open, and the content is
- * only returned when it says yes.
+ * `canRead(tier, summary)` is the site's access check (for example
+ * `emdash-payments`' `tierCheck()`). It's only called when the entry is open,
+ * and the entry's title, slug and fields are only returned when it says yes:
+ * the `not-yet` and `locked` states carry the series, the tier and the dates,
+ * never what the entry is, so a page can't show it to the wrong reader.
  *
  * ```astro
  * ---
@@ -125,16 +182,11 @@ export async function getEarlyEntry(
 		collection: string;
 		slug?: string;
 		id?: string;
-		canRead: (tier: string | null, entry: GatedSummary) => boolean | Promise<boolean>;
+		canRead: CanRead;
 	},
 	options: ReleasesOptions = {},
 ): Promise<EarlyEntryResult> {
-	const result = await hub<
-		| { state: "not-found" }
-		| { state: "released"; url: string | null }
-		| ({ state: "not-yet" } & GatedSummary)
-		| ({ state: "open"; data: Record<string, unknown> } & GatedSummary)
-	>(
+	const result = await hub<HubEntryResult>(
 		astro,
 		"gated/entry",
 		{
@@ -144,25 +196,63 @@ export async function getEarlyEntry(
 		},
 		options,
 	);
-	if (!result) return { state: "unavailable" };
-	if (result.state !== "open") return result;
-	const { data, state: _open, ...summary } = result;
-	if (!(await query.canRead(summary.tier, summary))) return { state: "locked", ...summary };
-	return { state: "open", ...summary, data };
+	switch (result?.state) {
+		case "not-found":
+			return { state: "not-found" };
+		case "released":
+			return { state: "released", url: result.url ?? null };
+		case "not-yet":
+			return { state: "not-yet", ...summaryOf(result) };
+		case "open": {
+			const summary = summaryOf(result);
+			// Without a check (a JavaScript caller that left it out), nobody may read it.
+			const readable =
+				typeof query.canRead === "function" && (await query.canRead(summary.tier, summary));
+			if (!readable) return { state: "locked", ...summary };
+			return { state: "open", ...entryOf(result), data: result.data ?? {} };
+		}
+		default:
+			return { state: "unavailable" };
+	}
 }
 
 /**
  * Entries readers with access can open now (early access that has started,
- * and members-only entries), without their content. Use it for a supporters'
- * page; the links go to the site's early-access route.
+ * and members-only entries), without their content, for a supporters' page.
+ *
+ * Each entry goes through `canRead(tier, summary)`, like `getEarlyEntry()`'s.
+ * Entries it says yes to come back `open`, with their title and slug for a
+ * link to the site's early-access route; the rest come back `locked`, with no
+ * title or slug, so a page can count them ("3 more for supporters") but not
+ * name them. `canRead: () => false` gives counts only.
+ *
+ * ```astro
+ * const items = await listEarlyAccess(Astro, { collection: "chapters", canRead: tierCheck(Astro) });
+ * const open = items.filter((item) => item.state === "open");
+ * ```
  */
 export async function listEarlyAccess(
 	astro: AstroLike,
-	filter: { collection?: string; series?: string; limit?: number; membersOnly?: boolean } = {},
+	query: {
+		collection?: string;
+		series?: string;
+		limit?: number;
+		membersOnly?: boolean;
+		canRead: CanRead;
+	},
 	options: ReleasesOptions = {},
-): Promise<GatedSummary[]> {
-	const result = await hub<{ items: GatedSummary[] }>(astro, "gated/list", filter, options);
-	return result?.items ?? [];
+): Promise<EarlyAccessItem[]> {
+	const { canRead, ...filter } = query ?? ({} as Partial<typeof query>);
+	const result = await hub<{ items?: HubEntry[] }>(astro, "gated/list", filter, options);
+	const items = Array.isArray(result?.items) ? result.items : [];
+	return Promise.all(
+		items.map(async (item): Promise<EarlyAccessItem> => {
+			const summary = summaryOf(item);
+			// Without a check (a JavaScript caller that left it out), nothing is readable.
+			const readable = typeof canRead === "function" && (await canRead(summary.tier, summary));
+			return readable ? { state: "open", ...entryOf(item) } : { state: "locked", ...summary };
+		}),
+	);
 }
 
 export interface ReleaseStatus {

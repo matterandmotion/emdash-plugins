@@ -94,18 +94,35 @@ if (result.state === "not-found" || result.state === "released") return Astro.re
 ---
 ```
 
+**Safe by default.** Only an `open` result says what the entry is. In every other state the result holds no title, slug or content, so a page that renders whatever it gets back can't show an entry to a reader without access, and reading `result.title` before checking `result.state === "open"` is a type error.
+
 `result.state` is one of:
 
-| State | Meaning |
-|---|---|
-| `open` | The reader may read it; `result.data` has the entry's latest fields. |
-| `locked` | Open, but `canRead` said no: show a sign-in or support prompt. |
-| `not-yet` | Scheduled, but early access starts at `result.earlyAccessAt`. |
-| `released` | Already public, at `result.url`. |
-| `not-found` | No early-access or members-only entry by that slug. |
-| `unavailable` | The plugin couldn't be reached. |
+| State | Meaning | Fields |
+|---|---|---|
+| `open` | The reader may read it. | The summary, plus `slug`, `title` and `data` (the entry's latest fields). |
+| `locked` | Open, but `canRead` said no: show a sign-in or support prompt. | The summary only. |
+| `not-yet` | Scheduled, but early access starts at `result.earlyAccessAt`. | The summary only. |
+| `released` | Already public. | `url`, for a redirect. |
+| `not-found` | No early-access or members-only entry by that slug. | None. |
+| `unavailable` | The plugin couldn't be reached. | None. |
 
-`listEarlyAccess(Astro, { collection?, series?, limit?, membersOnly? })` lists what readers with access can open now, without content, for a supporters' page.
+The summary (`GatedSummary`) is what a locked page legitimately needs: `kind` (`early` or `members`), `collection`, `id`, `series`, `tier`, `earlyAccessAt` and `releaseAt`. It has no slug, because slugs are usually made from the title. `canRead(tier, summary)` gets the same summary, and only runs once the entry is open.
+
+`listEarlyAccess()` lists what readers with access can open now (early access that has started, and members-only entries), without content, for a supporters' page. It takes the same access check, run once per entry. Entries it allows come back `open`, with `slug` and `title` for a link; the rest come back `locked`, with the summary only, so the page can say "3 more for supporters" without naming them. Pass `canRead: () => false` for counts only.
+
+```astro
+---
+// src/pages/early/index.astro
+const items = await listEarlyAccess(Astro, {
+	collection: "chapters", // also series?, limit? (20, at most 100), membersOnly?
+	canRead: tierCheck(Astro),
+});
+const open = items.filter((item) => item.state === "open");
+const locked = items.length - open.length;
+---
+{open.map((item) => <a href={`/early/${item.slug}`}>{item.title}</a>)}
+```
 
 A page that varies by reader must not have a route cache rule: once an anonymous copy is cached, signed-in requests get that copy.
 
@@ -113,7 +130,7 @@ A page that varies by reader must not have a route cache rule: once an anonymous
 
 Plugins can't call each other, so telling supporters that an entry has opened to them is site code: `sendSupporterEmails()` from `@matterandmotion/emdash-notify/astro` (or its `supporterEmails()` plugin) reads the hub-only `gated/opened` route, lists the supporters of each entry's tier through `emdash-payments`, and queues one email per entry through `emdash-notify`. See the notify README.
 
-`gated/opened` `{ since, until?, cursor?, limit? }` lists early-access entries that opened in `(since, until]`, oldest first, up to 20 a page: `{ ok, items, cursor, since, until }`, each item with `collection`, `id`, `slug`, `series`, `title`, `tier`, `earlyAccessAt`, `releaseAt` and `openAt`, and no content. An entry "opens" at its `earlyAccessAt`, or when it was scheduled if its early access had already started by then (an entry scheduled for tomorrow with three days of early access), so neither kind is missed. `until` defaults to a minute ago, so a window being saved while the route reads isn't skipped; it can't be later than now. Each entry's row is checked again, so one that was released, unscheduled or trashed since is left out.
+`gated/opened` `{ since, until?, cursor?, limit? }` lists early-access entries that opened in `(since, until]`, oldest first, up to 20 a page: `{ ok, items, cursor, since, until }`, each item with `collection`, `id`, `slug`, `series`, `title`, `tier`, `earlyAccessAt`, `releaseAt` and `openAt`, and no content. The titles are there for emails to the entry's supporters; never hand the items to a page. An entry "opens" at its `earlyAccessAt`, or when it was scheduled if its early access had already started by then (an entry scheduled for tomorrow with three days of early access), so neither kind is missed. `until` defaults to a minute ago, so a window being saved while the route reads isn't skipped; it can't be later than now. Each entry's row is checked again, so one that was released, unscheduled or trashed since is left out.
 
 ## Settings
 
@@ -131,16 +148,16 @@ Plugins can't call each other, so telling supporters that an entry has opened to
 
 | Route | Access | Purpose |
 |---|---|---|
-| `POST gated/entry` | Hub-only | `{ collection, slug }` or `{ collection, id }`: the entry's state, and its latest fields once open. |
-| `POST gated/list` | Hub-only | What readers with access can open now. |
-| `POST gated/opened` | Hub-only | `{ since, until?, cursor?, limit? }`: early-access entries that opened in `(since, until]`, without content, for emailing supporters. Errors: `invalid-since`, `invalid-until`, `invalid-cursor`. |
+| `POST gated/entry` | Hub-only | `{ collection, slug }` or `{ collection, id }`: the entry's state; once open, its title, slug and latest fields, whatever the reader's tier. Before then, the summary only. |
+| `POST gated/list` | Hub-only | `{ collection?, series?, limit?, membersOnly? }`: what readers with access can open now, with titles and slugs, without content. |
+| `POST gated/opened` | Hub-only | `{ since, until?, cursor?, limit? }`: early-access entries that opened in `(since, until]`, with titles, without content, for emailing supporters. Errors: `invalid-since`, `invalid-until`, `invalid-cursor`. |
 | `GET status?series=` | Public | Schedule, hiatus and next release time. Cached for a minute. |
 | `POST slots/reserve` | Administrators | `{ collection, series, count?, after?, minutes? }`: holds up to 12 free release times. Returns `{ ok, slots, token, expiresAt }`, or `{ ok: false, error }` with `no-schedule`, `invalid-schedule`, `hiatus` or `not-managed`. |
 | `POST slots/release` | Administrators | `{ token }`: lets go of a hold's unused slots. |
 | `POST overview` | Administrators | Setup problems, counts, upcoming early access and the buffer report. |
 | `POST rebuild` | Administrators | Re-reads scheduled entries, five per call; repeat with the returned `next` until it is null. Run it after installing the plugin on a site with scheduled entries, or after changing a series' early-access days. |
 
-Hub-only routes need `plugins:manage`, which readers never have; site code calls them in-process.
+Hub-only routes need `plugins:manage`, which readers never have; site code calls them in-process. They answer with titles (supporter feeds and emails need them), and the plugin can't know who the page is for, so site code shows an entry only after its own access check. The `/astro` helpers do that for you; call the routes directly only for things like a supporters' email or private feed, and check each entry's tier there.
 
 ## Hooks
 
@@ -159,7 +176,12 @@ Hub-only routes need `plugins:manage`, which readers never have; site code calls
 - Counting scheduled entries reads up to 500 per run; on a larger queue the counts stop there.
 - Capabilities: `content:read`, `content:revisions:read`, `content:write` (to set `early_access_at`), `schema:read` and `email:send` (alerts).
 - Members-only drafts that existed before the plugin was installed are picked up the next time they are saved.
-- Early windows stored before `openAt` existed get it the next time the entry is saved, or from `rebuild`; until then `gated/opened` doesn't list them.
+
+## Upgrading from an earlier pre-release
+
+- **Run `rebuild` once.** Early-access windows stored before `openAt` existed get it the next time their entry is saved, or from `rebuild` (repeat with `next` until it is null). Until then `gated/opened` doesn't list them, so supporter emails skip them. An entry whose early access has already started gets the time its window was last stored; one still waiting gets its `earlyAccessAt`.
+- **`getEarlyEntry()` results.** `locked` and `not-yet` no longer carry `title` or `slug`; read them only from an `open` result. The exported `GatedSummary` type lost both fields; `GatedEntry` has them.
+- **`listEarlyAccess()` needs `canRead`**, and returns `{ state: "open" | "locked", … }` items: replace a page's own per-item tier check with `canRead: tierCheck(Astro)`, and filter on `item.state === "open"`.
 
 ## License
 
