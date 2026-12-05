@@ -21,7 +21,7 @@ import readers from "@matterandmotion/emdash-readers";
 const reader = readers({
 	signUp: "open", // the default policy until an admin changes it
 	layout: "./src/layouts/Base.astro", // optional: render the pages in your layout
-	purgeTargets: ["mm-bookmarks", "mm-payments", "mm-notify"], // plugins holding reader data
+	purgeTargets: ["mm-bookmarks", "mm-notify", "mm-payments"], // plugins holding reader data; payments last
 });
 
 export default defineConfig({
@@ -55,13 +55,14 @@ The plugin and the provider are native (they run in-process and can't be sandbox
 
 1. A reader enters their address on `/sign-in`.
 2. The site answers at once, with the same message for every address. Only afterwards, past the response, does it look the address up and send the email, so neither the answer nor its timing tells anyone whether an address has an account.
-3. The email holds a link to `/sign-in?token=…`. Opening it shows a **Sign in** button rather than signing in straight away, so mail scanners that open links don't use the token up.
+3. The email holds a link to `/sign-in?token=…`. Opening it shows a **Sign in** button rather than signing in straight away, so mail scanners that open links don't use the token up. The page names the account the link signs in to (the address it was sent to), and when another reader is already signed in in that browser, it says that the link signs them out there. So a link someone forwards ("confirm your support here") can't quietly sign a visitor in to the sender's account.
 4. The button signs the reader in, creating their Subscriber account first if the sign-up policy allows it (the policy is checked again at this point). Following the link proves the reader controls the address, so the account's email counts as verified. When the link creates the account, the page also asks for a [display name](#display-names-and-comments) (optional).
 
 Details:
 - **Tokens** are 256-bit random strings that work once and expire after 15 minutes. Only their SHA-256 hash is stored, in the provider's own storage, so EmDash's built-in sign-in routes never accept them.
 - **Sessions** start with `session.regenerate()` before the user is set, as EmDash's own sign-ins do, so a session ID planted in the browser beforehand doesn't become signed in.
-- **Staff accounts** (Contributor and above) and disabled accounts get no link: staff sign in through `/_emdash/admin`.
+- **Staff accounts** (Contributor and above) and disabled accounts get no link: staff sign in through `/_emdash/admin`. The role is checked again when a link is used, so a link doesn't sign in to an account that has become staff since it was sent (`403 STAFF_SIGN_IN`), nor to a staff account created since for the address a new-account link went to.
+- **Tokens and the URL.** The confirm page (and the account-deletion page) sends `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`, so the token in its URL isn't cached or sent on to other sites.
 - **The email** goes out as a system email, so plugin `email:beforeSend` and `email:afterSend` hooks never see the link.
 
 ## Settings
@@ -75,8 +76,14 @@ The plugin's settings page (*Plugins → Readers*) holds:
 | `invitedEmails` | — | For `invite`: one per line or comma-separated. |
 | `turnstileSiteKey` | — | Optional Cloudflare Turnstile check on the sign-in form. |
 | `turnstileSecretKey` | — | Secret, so the site needs `EMDASH_ENCRYPTION_KEY`. Turnstile is on only when both keys are saved. |
+| `signInEmailsPerHour` | `100` | The most sign-in emails the whole site sends in an hour, 1 to 100,000. Past it, the form answers "try again later" (`429 SITE_RATE_LIMITED`) for every address. Only emails actually sent count, so requests for refused addresses don't use it up. It's the backstop when the site can't tell clients apart by IP (see [Data and limits](#data-and-limits)). |
 
-Without the settings plugin, sign-in still works with the options below and no Turnstile.
+**The settings plugin is required.** The sign-in routes read these settings from it, in-process, on every request. When they can't, they refuse rather than fall back to the options below, which would drop the invite list, the allowed domains and Turnstile:
+
+| The settings plugin… | Sign-in (`/sign-in`, send, verify) | Everything else |
+|---|---|---|
+| is disabled in the admin, or the site never registered `reader.plugin` | **Off.** `/sign-in` says "Reader sign-in is turned off on this site"; send and verify answer `403 SIGN_IN_OFF`. A link that was sent before isn't used up, and works again once the plugin is enabled. | Signed-in readers keep their session and their account pages (name, export, deletion, sign-out), so they can still take their data or delete their account. The guard keeps blocking readers. The hourly prune task doesn't run (EmDash pauses a disabled plugin's cron tasks); nothing new is stored meanwhile. |
+| can't answer (an error, an unexpected answer) | **That request is refused:** "try again in a few minutes" (`503 SIGN_IN_UNAVAILABLE`, `Retry-After: 60`). A form post to verify goes back to the same confirm page; the link isn't used up. | Unaffected: they don't read the settings. |
 
 **Turnstile.** Create a widget in the Cloudflare dashboard for your site's hostname, then paste its site key and secret key into the settings. The plugin keeps the secret: it checks tokens itself, and no route returns the key. For testing, Cloudflare publishes keys that always pass (site key `1x00000000000000000000AA`, secret `1x0000000000000000000000000000000AA`) or always fail (secret `2x0000000000000000000000000000000AA`).
 
@@ -88,18 +95,18 @@ Without the settings plugin, sign-in still works with the options below and no T
 |---|---|---|
 | `signUp` | `"open"` | The sign-up policy until an admin saves the settings. |
 | `allowedDomains` | `[]` | Default allowed domains. |
-| `rateLimits` | see below | `{ perEmail, perIp, exportsPerAccount, deletionEmailsPerAccount, nameChangesPerAccount }`, each `{ max, windowSeconds }`. |
+| `rateLimits` | see below | `{ perEmail, perIp, exportsPerAccount, deletionEmailsPerAccount, nameChangesPerAccount }`, each `{ max, windowSeconds }`. The site-wide cap is a setting (`signInEmailsPerHour`). |
 | `afterSignIn` | `/account` | Where readers land after signing in, unless the form carried `next`. |
 | `afterSignOut` | `/` | Where readers land after signing out. |
 | `layout` | the package's plain layout | A layout component for the pages, relative to the project root. It gets `title` and `description` props and the page in its default slot. |
 | `pages` | all `true` | `{ signIn, checkEmail, account, signOut, exportData, deleteAccount, accountDeleted, displayName }`: set one to `false` to leave it out. |
-| `purgeTargets` | `[]` | Plugin IDs that hold per-reader data, in the order deletion purges them. See [Account export and deletion](#account-export-and-deletion). |
+| `purgeTargets` | `[]` | Plugin IDs that hold per-reader data, in the order deletion purges them; list any whose purge can't be undone (`mm-payments`) last. See [Purge targets](#purge-targets). |
 
 ## Pages
 
 | Path | What it does |
 |---|---|
-| `/sign-in` | The email form; with `?token=`, the confirm button (and, when the link creates the account, an optional display name field); with `?next=/path`, where to go afterwards. Says so when the site has no email provider. |
+| `/sign-in` | The email form; with `?token=`, the confirm button naming the account (and, when the link creates the account, an optional display name field), or why the link no longer works; with `?next=/path`, where to go afterwards. Says so when the site has no email provider, and when reader sign-in is off. |
 | `/sign-in/check-email` | Where the form lands: "a sign-in link is on its way". |
 | `/account` | Who is signed in, the "Display name" section, the "Your data" section (export and deletion) and the sign-out button. Anonymous visitors go to `/sign-in?next=/account`. |
 | `/account/name` | `POST` from the site's own pages sets, changes or (when empty) removes the display name, then comes back to `/account#display-name`, or goes on to `next`. `GET` leads to the section. |
@@ -194,20 +201,23 @@ Exports are limited to 5 an hour per account (`rateLimits.exportsPerAccount`).
 Confirming:
 1. uses the token up, and checks the account still exists, still has the address the link went to, and isn't staff;
 2. calls each purge target's `account/purge` in the order of `purgeTargets`, with `{ userId, email }`. The first failure stops the run: nothing after it is called, the account stays, and the page says which target failed and offers **Try again** (a fresh token). Purges are idempotent, so trying again, or asking for a new link from the account page, finishes the job;
-3. deletes the EmDash user, ends the session in the confirming browser (when it's the deleted account's), and redirects to `/account/deleted`.
+3. deletes the account's other sign-in and deletion links, including links sent to its address before the account existed (which would otherwise create it again);
+4. deletes the EmDash user, ends the session in the confirming browser (when it's the deleted account's), and redirects to `/account/deleted`.
 
 **How the user is deleted.** EmDash 1.7 has no API that deletes a user (the admin can only disable one). The package calls `deleteUser(id)` on EmDash's own auth adapter (`@emdash-cms/auth`, the same adapter it creates accounts with), which deletes the `users` row and nothing else. The database then does the rest, through EmDash's foreign keys: passkeys, sign-in and invite tokens, OAuth accounts, API and OAuth tokens (so the reader's bearer tokens stop working), authorization codes and edit locks are deleted with it; comments, bylines and editorial notes keep their row but lose the link to the user. Other sessions of the account stop signing anyone in at once, because EmDash finds no user for them.
 
 **What stays.**
 - **Comments.** They can't be deleted through the plugin API. They stay under the name and address given when posting, unlinked from the account; the pages say so and suggest contacting the site. Admins can delete them in the comments inbox.
 - **Patreon.** `emdash-payments` cancels live Stripe subscriptions in its own purge (when it's a target, the pages say so), but Patreon memberships are managed on Patreon: the pages tell readers to cancel there.
-- **Rate-limit counters** (salted hashes, no address) and unused sign-in links (which no longer work) expire on their own.
+- **Rate-limit counters** (salted hashes, no address or account) expire on their own and are pruned.
 
 Staff accounts (Contributor and above) can export their data but can't delete themselves here: the account page doesn't offer it, and both steps refuse.
 
 ### Purge targets
 
-A purge target is a plugin that keeps data about readers. List its plugin ID in `purgeTargets`, in the order deletion should run; put a target that can fail for outside reasons (such as payments, which talks to Stripe) where a failure leaves what you prefer. It must implement two **hub-only** routes (`permission: "plugins:manage"`): the package calls them in-process, which doesn't check permissions, while readers can't call them over HTTP.
+A purge target is a plugin that keeps data about readers. List its plugin ID in `purgeTargets`, in the order deletion should run. **Targets whose purge has effects outside the site that can't be undone go last**: `mm-payments` cancels the reader's Stripe subscriptions. The run stops at the first failure and nothing is rolled back, so with payments listed before a target that then fails, the reader keeps their account, still signed in, but has lost their paid membership until they try again; listed last, it runs only once everything else has succeeded. The recommended order is `["mm-bookmarks", "mm-notify", "mm-payments"]`.
+
+A target must implement two **hub-only** routes (`permission: "plugins:manage"`): the package calls them in-process, which doesn't check permissions, while readers can't call them over HTTP.
 
 ```
 POST account/export  { userId: string, email?: string | null }
@@ -241,9 +251,9 @@ Options: `minRole` (default 20, Contributor) and `extraPaths` (more prefixes to 
 
 | Route | Access | Purpose |
 |---|---|---|
-| `POST /_emdash/api/auth/readers/send` | Public, same origin | `{ email, next?, "cf-turnstile-response"? }` as a form (redirects) or JSON. Answers `{ success, message }` for every address; `400 INVALID_EMAIL`, `400 TURNSTILE_FAILED`, `429 RATE_LIMITED` (with `Retry-After`) or `503 EMAIL_NOT_CONFIGURED`. |
-| `POST /_emdash/api/auth/readers/verify` | Public, same origin | `{ token, name? }`: signs in; `name` is the display name of an account the link creates (ignored for existing accounts). `400 NAME_TOO_LONG`, `NAME_INVALID_CHARACTERS` or `NAME_LOOKS_LIKE_EMAIL` (checked first, so the link still works; a form post goes back to the confirm page), `400 INVALID_TOKEN`, `410 TOKEN_EXPIRED`, `403 SIGNUP_CLOSED` or `403 ACCOUNT_DISABLED`. |
-| `POST /_emdash/api/plugins/mm-readers/settings` | Hub-only | The settings, without the Turnstile secret. |
+| `POST /_emdash/api/auth/readers/send` | Public, same origin | `{ email, next?, "cf-turnstile-response"? }` as a form (redirects) or JSON. Answers `{ success, message }` for every address; `400 INVALID_EMAIL`, `403 SIGN_IN_OFF`, `503 SIGN_IN_UNAVAILABLE`, `400 TURNSTILE_FAILED`, `429 SITE_RATE_LIMITED` or `429 RATE_LIMITED` (both with `Retry-After`), or `503 EMAIL_NOT_CONFIGURED`. |
+| `POST /_emdash/api/auth/readers/verify` | Public, same origin | `{ token, name? }`: signs in; `name` is the display name of an account the link creates (ignored for existing accounts). Checked before the link is used up, so it still works afterwards: `400 NAME_TOO_LONG`, `NAME_INVALID_CHARACTERS` or `NAME_LOOKS_LIKE_EMAIL`, `403 SIGN_IN_OFF` and `503 SIGN_IN_UNAVAILABLE` (a form post goes back to the confirm page). Then `400 INVALID_TOKEN`, `410 TOKEN_EXPIRED`, `403 SIGNUP_CLOSED`, `403 STAFF_SIGN_IN` or `403 ACCOUNT_DISABLED`. |
+| `POST /_emdash/api/plugins/mm-readers/settings` | Hub-only | The settings, without the Turnstile secret. Also schedules the plugin's `prune` cron task if it's missing. |
 | `POST /_emdash/api/plugins/mm-readers/turnstile/verify` | Hub-only | `{ token, remoteIp? }` → `{ ok, codes }`. |
 
 Form posts get a `303` to the next page, or back to `/sign-in?error=<code>`, which explains the code. Hub-only routes need `plugins:manage`; the sign-in routes call them in-process.
@@ -251,9 +261,11 @@ Form posts get a `303` to the next page, or back to `/sign-in?error=<code>`, whi
 ## Data and limits
 
 - **Users** are EmDash users (role 10). The display name is the user's `name`, written through EmDash's auth adapter (`createUser` at sign-up, `updateUser` on the account page). The package stores no profile data of its own.
-- **Storage** (auth-provider storage, namespace `auth:readers`): sign-in and deletion tokens (hash, address, account, 15-minute expiry), rate-limit windows and a random salt. Expired tokens and windows are deleted now and then as links are sent.
+- **Storage** (auth-provider storage, namespace `auth:readers`): sign-in and deletion tokens, rate-limit windows and a random per-site salt. A token's document holds the token's hash (its ID), the account ID (or none, for a link that creates the account), a keyed hash of the address it went to, where to go next and its 15-minute expiry. Only a link that creates an account keeps the address itself, which it needs to create the account.
+- **Deleting an account** deletes all its tokens: by account ID, and by the address hash, which also catches new-account links sent before the account existed. Nothing in the provider's storage names the account afterwards (rate-limit windows hold only salted hashes).
+- **Pruning.** Expired tokens and rate-limit windows are deleted after every sign-in, on 5% of sends, and hourly by the settings plugin's `prune` cron task (scheduled when the plugin is activated, or by its settings route on sites that had the plugin before). So an unused link's document lasts about an hour past its expiry at most, as long as the plugin is enabled.
 - **EmDash tables read directly:** `users.last_login_at` (written at sign-in, read for the export) and `_emdash_comments` (the reader's comments, for the export and the deletion page), since EmDash has no API for either.
-- **Rate limits** for sending links: 3 per address per 15 minutes and 20 per client network per hour, counted under salted hashes (no address or IP is stored). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy; with neither, only the per-address limit applies. Per account: 5 exports an hour, 3 deletion emails per 15 minutes and 10 display-name changes an hour, counted under salted hashes of the account ID.
+- **Rate limits** for sending links: 3 per address per 15 minutes, 20 per client network per hour, and the site-wide `signInEmailsPerHour` cap (100 by default). The first two are counted under salted hashes (no address or IP is stored). A `+tag` doesn't make a new address for the count (`me+1@example.org` counts as `me@example.org`; the email still goes to the exact address). An IPv6 client counts as its /64 network, as in EmDash core. The client IP comes from Cloudflare's headers on Cloudflare, or from the headers in EmDash's `trustedProxyHeaders` (or `EMDASH_TRUSTED_PROXY_HEADERS`) behind your own proxy. **With neither** (a Node site that isn't told which proxy header to trust), there's no per-client limit: only the per-address limit and the site-wide cap stop a script from making the site send sign-in emails to made-up addresses, and a script can use the cap up for everyone for the rest of the hour. Set `EMDASH_TRUSTED_PROXY_HEADERS` behind a proxy. Per account: 5 exports an hour, 3 deletion emails per 15 minutes and 10 display-name changes an hour, counted under salted hashes of the account ID.
 - **Turnstile** calls `challenges.cloudflare.com` (capability `network:request`).
 
 ## License

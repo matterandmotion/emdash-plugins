@@ -7,8 +7,15 @@
  * The two kinds share one collection but not one ID space: a deletion
  * token's ID is `delete:<hash>`, so a sign-in token can never confirm a
  * deletion and a deletion token can never sign anyone in.
+ *
+ * A token's document names its address by a keyed hash (`emailHash`, with
+ * the site's salt). Only a link that creates an account keeps the address
+ * itself, which it needs to create the account; a link to an existing
+ * account is checked against the account's current address. Deleting an
+ * account deletes its links by `userId` and by `emailHash`.
  */
 import { sha256, type TypedStore, toHex } from "@matterandmotion/emdash-plugin-toolkit";
+import { subjectHash } from "./limits.js";
 import { DELETE_TOKEN_TTL_MS, TOKEN_TTL_MS } from "./options.js";
 
 /** What a token is for. */
@@ -20,8 +27,13 @@ const TTL: Record<TokenPurpose, number> = {
 };
 
 export interface TokenDoc {
-	/** The address the link was sent to (lowercase). */
-	email: string;
+	/**
+	 * The address the link was sent to (lowercase). Only on links that create
+	 * an account (`userId: null`); older documents may have it on any link.
+	 */
+	email?: string;
+	/** A keyed hash of the address the link was sent to (`addressHash()`). Absent on older documents. */
+	emailHash?: string;
 	/** The account the link signs in to, or null when the link creates one. */
 	userId: string | null;
 	/** A local path to open after signing in. */
@@ -34,7 +46,7 @@ export interface TokenDoc {
 
 /** The storage collections this provider declares (auth-provider storage, namespace `auth:readers`). */
 export const STORAGE = {
-	tokens: { indexes: ["expiresAt"] },
+	tokens: { indexes: ["expiresAt", "userId", "emailHash"] },
 	limits: { indexes: ["expiresAt"] },
 	state: { indexes: [] },
 } satisfies Record<string, { indexes: Array<string | string[]> }>;
@@ -79,27 +91,61 @@ export function isExpired(doc: Pick<TokenDoc, "expiresAt">, now = Date.now()): b
 	return doc.expiresAt <= now;
 }
 
-/** Stores a new token for `email` and returns the token to put in the link. */
+/** The keyed hash of an address that token documents carry (lowercase it first). */
+export async function addressHash(salt: string, email: string): Promise<string> {
+	return subjectHash(salt, `token-address:${email}`);
+}
+
+/** Whether a link was sent to `email`, the account's current address. */
+export async function linkMatchesAddress(
+	doc: Pick<TokenDoc, "email" | "emailHash">,
+	email: string,
+	salt: string,
+): Promise<boolean> {
+	const address = email.toLowerCase();
+	if (doc.emailHash) return doc.emailHash === (await addressHash(salt, address));
+	return doc.email === address;
+}
+
+/**
+ * Stores a new token and returns the token to put in the link. `email` is
+ * kept only when the link creates an account (`userId: null`); every link
+ * keeps its hash.
+ */
 export async function issueToken(
 	store: TokenStore,
-	input: { email: string; userId: string | null; next: string | null },
+	input: { email: string; userId: string | null; next: string | null; salt: string },
 	now = Date.now(),
 	purpose: TokenPurpose = "sign-in",
 ): Promise<string> {
+	const emailHash = await addressHash(input.salt, input.email);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const token = newToken();
 		const doc: TokenDoc = {
-			email: input.email,
+			emailHash,
 			userId: input.userId,
 			next: input.next,
 			createdAt: now,
 			expiresAt: now + TTL[purpose],
 		};
+		if (input.userId === null) doc.email = input.email;
 		if (purpose !== "sign-in") doc.purpose = purpose;
 		const created = await store.compareAndSet(await tokenId(token, purpose), null, doc);
 		if (created.applied) return token;
 	}
 	throw new Error(`Could not store a ${purpose} token`);
+}
+
+/** The token's document and whether it has expired, without using it up; null when there's none. */
+export async function findToken(
+	store: TokenStore,
+	token: unknown,
+	purpose: TokenPurpose = "sign-in",
+	now = Date.now(),
+): Promise<{ doc: TokenDoc; expired: boolean } | null> {
+	if (!isTokenShaped(token)) return null;
+	const doc = await store.get(await tokenId(token, purpose));
+	return doc ? { doc, expired: isExpired(doc, now) } : null;
 }
 
 /** The token's document if it exists and hasn't expired, without using it up. */
@@ -109,9 +155,30 @@ export async function peekToken(
 	purpose: TokenPurpose = "sign-in",
 	now = Date.now(),
 ): Promise<TokenDoc | null> {
-	if (!isTokenShaped(token)) return null;
-	const doc = await store.get(await tokenId(token, purpose));
-	return doc && !isExpired(doc, now) ? doc : null;
+	const found = await findToken(store, token, purpose, now);
+	return found && !found.expired ? found.doc : null;
+}
+
+/**
+ * Deletes every link (sign-in and deletion, used or not) for an account:
+ * those carrying its ID, and those sent to its address, which include links
+ * that would create the account again (`userId: null`). Returns how many.
+ */
+export async function deleteAccountTokens(
+	store: TokenStore,
+	account: { userId: string; emailHash: string },
+	maxRounds = 10,
+): Promise<number> {
+	let deleted = 0;
+	for (const where of [{ userId: account.userId }, { emailHash: account.emailHash }]) {
+		for (let round = 0; round < maxRounds; round++) {
+			const { items, hasMore } = await store.query({ where, limit: 100 });
+			if (items.length === 0) break;
+			deleted += await store.deleteMany(items.map((item) => item.id));
+			if (!hasMore) break;
+		}
+	}
+	return deleted;
 }
 
 export type ConsumeResult =

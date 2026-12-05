@@ -14,7 +14,7 @@ import { MemoryStore } from "./memory-store.js";
 
 const store = () =>
 	new MemoryStore<TokenDoc & Record<string, unknown>>() as unknown as TokenStore & MemoryStore;
-const input = { email: "reader@example.test", userId: null, next: "/somewhere" };
+const input = { email: "reader@example.test", userId: null, next: "/somewhere", salt: "test-salt" };
 
 describe("tokens", () => {
 	it("are 256-bit base64url strings, different every time", () => {

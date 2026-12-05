@@ -11,7 +11,7 @@ import { handleVerify } from "../src/handlers.js";
 import { configFromEmDash, type ReadersOptions } from "../src/options.js";
 import { changeDisplayName, handleDisplayName } from "../src/profile.js";
 import { readerStores } from "../src/server.js";
-import { issueToken, peekToken } from "../src/tokens.js";
+import { peekToken } from "../src/tokens.js";
 import { type FakeSite, fakeSite } from "./fake-site.js";
 
 const ORIGIN = "https://site.example";
@@ -30,9 +30,7 @@ const adapter = () => createKyselyAdapter(site.db);
 const nameOf = async (id: string) => (await adapter().getUserById(id))?.name ?? null;
 
 /** A sign-in link's token, as the send route stores it after the lookup. */
-async function signInLink(email: string, userId: string | null = null) {
-	return issueToken(readerStores(site.db).tokens, { email, userId, next: null });
-}
+const signInLink = (email: string, userId: string | null = null) => site.signInLink(email, userId);
 
 /** An `Astro`/`APIContext`-like context with a recording session. */
 function context(input: {

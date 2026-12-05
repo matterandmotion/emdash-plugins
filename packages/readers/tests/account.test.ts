@@ -10,8 +10,8 @@ import {
 } from "../src/account.js";
 import { type DeletePageState, getDeletePageState } from "../src/astro.js";
 import { configFromEmDash, type ReadersOptions } from "../src/options.js";
-import { readerStores } from "../src/server.js";
-import { consumeToken, hashToken, issueToken } from "../src/tokens.js";
+import { readerStores, siteSalt } from "../src/server.js";
+import { addressHash, consumeToken, hashToken, issueToken } from "../src/tokens.js";
 import { addComment, deletionToken, type FakeSite, fakeSite } from "./fake-site.js";
 
 const ORIGIN = "https://site.example";
@@ -76,11 +76,18 @@ describe("asking to delete an account", () => {
 			.execute();
 		expect(stored.map((row) => row.id)).toEqual([`delete:${await hashToken(token)}`]);
 		expect(JSON.stringify(stored)).not.toContain(token);
-		expect(JSON.parse(String(stored[0]?.data))).toMatchObject({
+		// The account is named by its ID and a keyed hash of its address, never the address.
+		const doc = JSON.parse(String(stored[0]?.data));
+		expect(doc).toMatchObject({
 			purpose: "delete",
 			userId: user.id,
-			email: "reader@example.test",
+			emailHash: await addressHash(
+				await siteSalt(readerStores(site.db).state),
+				"reader@example.test",
+			),
 		});
+		expect(doc.email).toBeUndefined();
+		expect(JSON.stringify(stored).toLowerCase()).not.toContain("reader@example.test");
 	});
 
 	it("keeps the two kinds of link apart: neither signs in nor deletes as the other", async () => {
@@ -95,6 +102,7 @@ describe("asking to delete an account", () => {
 			email: "reader@example.test",
 			userId: user.id,
 			next: null,
+			salt: await siteSalt(readerStores(site.db).state),
 		});
 		expect(await confirmDeletion(site.runtime, config, signInToken)).toEqual({
 			kind: "refused",
@@ -224,6 +232,7 @@ describe("confirming a deletion", () => {
 	it("refuses staff, changed addresses and expired links, and reports an account already gone", async () => {
 		const { config } = await setup();
 		const tokens = readerStores(site.db).tokens;
+		const salt = await siteSalt(readerStores(site.db).state);
 		const adapter = createKyselyAdapter(site.db);
 
 		const promoted = await site.createUser("promoted@example.test");
@@ -253,7 +262,7 @@ describe("confirming a deletion", () => {
 		const now = Date.now();
 		const old = await issueToken(
 			tokens,
-			{ email: late.email, userId: late.id, next: null },
+			{ email: late.email, userId: late.id, next: null, salt },
 			now - 16 * 60 * 1000,
 			"delete",
 		);
@@ -269,18 +278,30 @@ describe("confirming a deletion", () => {
 		const twice = await site.createUser("twice@example.test");
 		const first = await issueToken(
 			tokens,
-			{ email: twice.email, userId: twice.id, next: null },
+			{ email: twice.email, userId: twice.id, next: null, salt },
 			now,
 			"delete",
 		);
 		const second = await issueToken(
 			tokens,
-			{ email: twice.email, userId: twice.id, next: null },
+			{ email: twice.email, userId: twice.id, next: null, salt },
 			now,
 			"delete",
 		);
 		expect((await confirmDeletion(site.runtime, config, first)).kind).toBe("deleted");
+		// The account's other links went with it.
 		expect(await confirmDeletion(site.runtime, config, second)).toEqual({
+			kind: "refused",
+			code: "DELETE_LINK_INVALID",
+		});
+		// A link that outlived the account (another confirmation got there first).
+		const raced = await issueToken(
+			tokens,
+			{ email: twice.email, userId: twice.id, next: null, salt },
+			now,
+			"delete",
+		);
+		expect(await confirmDeletion(site.runtime, config, raced)).toEqual({
 			kind: "already-deleted",
 			userId: twice.id,
 		});

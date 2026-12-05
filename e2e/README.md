@@ -101,7 +101,7 @@ With `LEAK_ADMIN_TOKEN`, the suite reads each entry (GET only) to check its stat
 
 ## Reader sign-in
 
-`readers-e2e.mjs` checks `emdash-readers` end to end on the demo site's dev server (the console email provider, whose inbox the script reads, exists only under `astro dev`): the pages and their `no-store` headers, sign-up by link, the confirm page, sign-in and the account page, used and malformed links, the same answer for every address, staff and disabled accounts, a planted session ID, sign-out, the reader guard for a session and a bearer token, each sign-up policy, the per-address and per-network rate limits (IPv6 by /64), display names (the confirm page's field for new accounts, the account page's form, a comment through EmDash's form under the name, the prompt for a reader without one), and Turnstile with Cloudflare's published test keys.
+`readers-e2e.mjs` checks `emdash-readers` end to end on the demo site's dev server (the console email provider, whose inbox the script reads, exists only under `astro dev`): the pages and their `no-store` headers, sign-up by link, the confirm page, sign-in and the account page, used and malformed links, the same answer for every address, staff and disabled accounts, a planted session ID, sign-out, the reader guard for a session and a bearer token, each sign-up policy, the per-address and per-network rate limits (IPv6 by /64), display names (the confirm page's field for new accounts, the account page's form, a comment through EmDash's form under the name, the prompt for a reader without one), and Turnstile with Cloudflare's published test keys. From the P2-12b review: a link refused once its account has become staff (an administrator promotes the reader between send and verify), the confirm page naming the account and the reader it would replace, `+tags` sharing the per-address limit and the site-wide hourly cap, and the Readers plugin disabled in the admin (sign-in off: sends and verifies refused, a pending link kept for later, signed-in readers' pages and the guard unaffected, the saved policy back once it's enabled).
 
 ```
 node e2e/readers-e2e.mjs --start                      # own dev server on port 5020, fresh database
@@ -114,10 +114,14 @@ A dev server you start yourself needs `EMDASH_TRUSTED_PROXY_HEADERS=x-forwarded-
 
 `account-e2e.mjs` checks `emdash-readers`' account export and deletion on the demo site's dev server, with the demo's purge targets (`emdash-bookmarks`, `emdash-payments`, `emdash-notify`). A reader signs up, bookmarks an episode, comments on a post, subscribes to email updates (confirmed) and mints a bearer token; exports their data (the file must hold all of it, and nothing secret); asks to delete the account and confirms from the emailed link. The script then checks that the user, their bookmarks and their subscription are gone, that both of the reader's sessions and the bearer token are signed out, that the comment stays without its link to the account, and that another reader's bookmark and another address's subscription are untouched. It also checks the signed-out pages, cross-site posts, the export rate limit, staff refusal and single-use links.
 
+A second reader then deletes their account while `emdash-payments` holds a live Stripe subscription for them that it can't cancel (written into payments' storage in the dev database; the dev site has no Stripe key): the failure page names `mm-payments`, says the earlier targets finished (payments goes last), the account stays signed in, and **Try again** finishes once the subscription has ended. Afterwards no sign-in or deletion link of theirs is left in readers' storage, and a new-account link sent before the account existed no longer works. Last, it makes readers' hourly `prune` task due and waits, up to a minute, for EmDash's cron to delete an expired link.
+
 ```
 node e2e/account-e2e.mjs --start                      # own dev server on port 5040, fresh database
 node e2e/account-e2e.mjs --base http://127.0.0.1:5040 # or a dev server you started
 ```
+
+A server you start yourself needs its database in `fixtures/demo-site/.e2e/account` (`EMDASH_DATA_DIR`), where the script writes payments' storage and reads readers' tokens.
 
 ## Supporter early-access emails
 

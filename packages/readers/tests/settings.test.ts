@@ -6,7 +6,7 @@ import {
 	parseList,
 	parseSettings,
 	type ReaderSettings,
-	settingsFromConfig,
+	readSettingsAnswer,
 	settingsSchema,
 } from "../src/settings.js";
 
@@ -18,6 +18,7 @@ describe("sign-up policies", () => {
 		allowedDomains: [],
 		invitedEmails: [],
 		turnstileSiteKey: null,
+		signInEmailsPerHour: 100,
 		...patch,
 	});
 
@@ -50,6 +51,7 @@ describe("settings", () => {
 			invitedEmails: [],
 			turnstileSiteKey: null,
 			turnstileSecretKey: null,
+			signInEmailsPerHour: 100,
 		});
 	});
 
@@ -93,13 +95,39 @@ describe("settings", () => {
 		expect(schema.turnstileSecretKey.type).toBe("secret");
 	});
 
-	it("without the plugin, come from the config with no Turnstile", () => {
-		expect(settingsFromConfig(resolveConfig({ signUp: "invite" }))).toEqual({
+	it("cap sign-in emails per hour at a saved whole number, else 100", () => {
+		const cap = (value: unknown) =>
+			parseSettings([{ key: "signInEmailsPerHour", value }], defaults).signInEmailsPerHour;
+		expect(cap(25)).toBe(25);
+		expect(cap("40")).toBe(40);
+		expect(cap(12.9)).toBe(12);
+		for (const bad of [0, -5, "", "lots", null, Number.NaN]) expect(cap(bad)).toBe(100);
+		expect(cap(10_000_000)).toBe(100_000);
+		const schema = settingsSchema(defaults);
+		expect(schema.signInEmailsPerHour).toMatchObject({ type: "number", default: 100, min: 1 });
+	});
+
+	it("are checked when the plugin answers, and refused when odd", () => {
+		const good = {
 			signUp: "invite",
 			allowedDomains: [],
-			invitedEmails: [],
+			invitedEmails: ["a@example.test"],
 			turnstileSiteKey: null,
-		});
+			signInEmailsPerHour: 50,
+		};
+		expect(readSettingsAnswer(good)).toEqual(good);
+		// An answer from before the cap existed gets the default.
+		const { signInEmailsPerHour: _cap, ...older } = good;
+		expect(readSettingsAnswer(older)?.signInEmailsPerHour).toBe(100);
+		for (const bad of [
+			null,
+			"open",
+			{ ...good, signUp: "everyone" },
+			{ ...good, invitedEmails: "a@example.test" },
+			{ ...good, allowedDomains: [1] },
+			{ ...good, turnstileSiteKey: 5 },
+		])
+			expect(readSettingsAnswer(bad)).toBeNull();
 	});
 
 	it("split lists on commas, spaces and lines", () => {

@@ -215,6 +215,7 @@ describe("the settings plugin", () => {
 			allowedDomains: [],
 			invitedEmails: ["a@example.test"],
 			turnstileSiteKey: "site-key",
+			signInEmailsPerHour: 100,
 		});
 		expect(JSON.stringify(settings)).not.toContain("secret-key");
 	});

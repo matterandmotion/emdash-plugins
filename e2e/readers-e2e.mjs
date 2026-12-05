@@ -11,6 +11,11 @@
 // when offline.
 //
 // Exit code: 0 when every check passes, 1 otherwise.
+//
+// Also checked here, from the P2-12b review: a link doesn't sign in to an
+// account that became staff (S-5), the confirm page names the account (S-6),
+// +tags share the per-address limit and the site-wide cap (S-8), and a
+// disabled Readers plugin turns sign-in off instead of opening it (S-2).
 import {
 	checker,
 	clearDevEmails,
@@ -102,6 +107,9 @@ try {
 		allowedDomains: "",
 		turnstileSiteKey: "",
 		turnstileSecretKey: "",
+		// The site-wide cap (default 100 an hour) has its own check below; a
+		// dev server reused within the hour shouldn't trip it elsewhere.
+		signInEmailsPerHour: 10000,
 	});
 
 	console.log("\n# Pages");
@@ -294,6 +302,106 @@ try {
 		await clearDevEmails(base, admin);
 		await send(disabled);
 		check("disabled accounts get no link", (await mailFor(disabled, { expect: false })) === null);
+	}
+
+	console.log("\n# Staff at verify: a link doesn't sign in to an account that became staff");
+	{
+		// Two links that create the account; the second creates it.
+		const promoted = addr("promoted");
+		await clearDevEmails(base, admin);
+		await send(promoted);
+		const first = await mailFor(promoted);
+		await clearDevEmails(base, admin);
+		await send(promoted);
+		const second = await mailFor(promoted);
+		await request(base, "POST", VERIFY, { form: { token: second?.token ?? "" } });
+		// A sign-in link for the account, then an administrator promotes it to Editor.
+		await clearDevEmails(base, admin);
+		await send(promoted);
+		const third = await mailFor(promoted);
+		const row = await userRow(promoted);
+		const put = await request(base, "PUT", `/_emdash/api/admin/users/${row?.id}`, {
+			bearer: admin,
+			json: { role: 40 },
+		});
+		check("an administrator promotes the reader to Editor", put.status === 200, put.status);
+		const page = await request(base, "GET", `/sign-in?token=${third?.token}`);
+		check(
+			"the confirm page shows why instead of a button",
+			page.text.includes('data-readers-error="STAFF_SIGN_IN"') &&
+				!page.text.includes('data-readers="confirm"'),
+		);
+		const jar = new Jar();
+		const v = await request(base, "POST", VERIFY, { json: { token: third?.token }, jar });
+		check(
+			"the reader's link is refused (403 STAFF_SIGN_IN)",
+			v.status === 403 && v.json?.error?.code === "STAFF_SIGN_IN",
+			{ status: v.status, body: v.json },
+		);
+		check("…and signs nobody in", (await me(jar)).status === 401);
+		const jar2 = new Jar();
+		const late = await request(base, "POST", VERIFY, {
+			form: { token: first?.token ?? "" },
+			jar: jar2,
+		});
+		check(
+			"a new-account link sent before the account existed is refused too",
+			late.status === 303 && late.location === "/sign-in?error=STAFF_SIGN_IN",
+			{ status: late.status, location: late.location },
+		);
+		const admin2 = await request(base, "GET", "/_emdash/admin", { jar: jar2 });
+		check(
+			"…so it can't open the admin",
+			(await me(jar2)).status === 401 && admin2.status !== 200,
+			admin2.status,
+		);
+	}
+
+	console.log("\n# The confirm page names the account");
+	{
+		const owner = addr("link-owner");
+		await clearDevEmails(base, admin);
+		await send(owner);
+		const fresh = await mailFor(owner);
+		const page = await request(base, "GET", `/sign-in?token=${fresh?.token}`);
+		check(
+			"a new-account link names the address it creates the account for",
+			page.text.includes(`data-readers-email="${owner}"`) &&
+				page.text.includes("create an account for <strong>") &&
+				noStore(page) &&
+				page.headers.get("referrer-policy") === "no-referrer",
+			{ policy: page.headers.get("referrer-policy") },
+		);
+		await request(base, "POST", VERIFY, { form: { token: fresh?.token ?? "" } });
+		// The owner sends their own sign-in link to someone already signed in as another reader.
+		await clearDevEmails(base, admin);
+		await send(owner);
+		const forwarded = await mailFor(owner);
+		const victim = await signIn(addr("link-victim"));
+		const victimEmail = (await me(victim.jar)).user?.email;
+		const shown = await request(base, "GET", `/sign-in?token=${forwarded?.token}`, {
+			jar: victim.jar.clone(),
+		});
+		check(
+			"an existing account's link names it, and says it replaces the reader signed in here",
+			shown.text.includes(`data-readers-email="${owner}"`) &&
+				shown.text.includes('data-readers="switch-account"') &&
+				shown.text.includes(`<strong>${victimEmail}</strong>`) &&
+				shown.text.includes(`sign in as <strong>${owner}</strong>`),
+		);
+		const own = await request(base, "GET", `/sign-in?token=${forwarded?.token}`);
+		check(
+			"…and doesn't mention a switch in a browser with nobody signed in",
+			own.text.includes('data-readers="confirm"') &&
+				!own.text.includes('data-readers="switch-account"'),
+		);
+		const junk = await request(base, "GET", `/sign-in?token=${"A".repeat(43)}`);
+		check(
+			"a link that doesn't work shows why, and the form to ask again",
+			junk.text.includes('data-readers-error="INVALID_TOKEN"') &&
+				junk.text.includes('data-readers="send"') &&
+				!junk.text.includes('data-readers="confirm"'),
+		);
 	}
 
 	// Each address may ask for 3 links per 15 minutes, so later sections use their own readers.
@@ -552,6 +660,125 @@ try {
 			"per network: IPv6 addresses in one /64 share a limit; another /64 doesn't",
 			v6.every((s) => s === 200) && sameNet.status === 429 && otherNet.status === 200,
 			{ v6: v6.join(","), sameNet: sameNet.status, otherNet: otherNet.status },
+		);
+		await saveSettings(base, admin, PLUGIN, { signUp: "open" });
+	}
+
+	console.log("\n# +tags share the per-address limit; the site-wide cap");
+	{
+		const tagged = [1, 2, 3, 4].map((n) => `tagged-${stamp}+${n}@example.test`);
+		await clearDevEmails(base, admin);
+		const statuses = [];
+		for (const email of tagged) statuses.push((await send(email)).status);
+		check(
+			"per address: me+1@ … me+4@ count as one address (200,200,200,429)",
+			statuses.join(",") === "200,200,200,429",
+			statuses,
+		);
+		const mail = await mailFor(tagged[0]);
+		check("the email goes to the exact +tag address", mail?.to === tagged[0], mail?.to);
+
+		await saveSettings(base, admin, PLUGIN, { signInEmailsPerHour: 1 });
+		const capped = await send(addr("capped"));
+		check(
+			"with the site's hourly cap reached: 429 SITE_RATE_LIMITED with Retry-After",
+			capped.status === 429 &&
+				capped.json?.error?.code === "SITE_RATE_LIMITED" &&
+				Number(capped.headers.get("retry-after")) > 0,
+			{ status: capped.status, body: capped.json },
+		);
+		const cappedForm = await send(addr("capped"), { form: true });
+		check(
+			"…and the form lands on /sign-in?error=SITE_RATE_LIMITED",
+			cappedForm.location === "/sign-in?error=SITE_RATE_LIMITED",
+			cappedForm.location,
+		);
+		await saveSettings(base, admin, PLUGIN, { signInEmailsPerHour: 10000 });
+		check(
+			"raising the cap lets sends through again",
+			(await send(addr("uncapped"))).status === 200,
+		);
+	}
+
+	console.log("\n# Sign-in off: the Readers plugin disabled");
+	{
+		const offReader = addr("off-reader");
+		const outsider = addr("off-outsider");
+		const { jar } = await signIn(offReader);
+		await saveSettings(base, admin, PLUGIN, { signUp: "invite", invitedEmails: "" });
+		// A link sent while sign-in is on, used once it's off.
+		await clearDevEmails(base, admin);
+		await send(offReader);
+		const pending = await mailFor(offReader);
+		const disabled = await request(base, "POST", `/_emdash/api/admin/plugins/${PLUGIN}/disable`, {
+			bearer: admin,
+			json: {},
+			csrf: true,
+		});
+		check("an administrator disables the Readers plugin", disabled.status === 200, disabled.status);
+		const page = await request(base, "GET", "/sign-in");
+		check(
+			"/sign-in says reader sign-in is off, with no form",
+			page.text.includes('data-readers="sign-in-off"') &&
+				!page.text.includes('data-readers="send"') &&
+				noStore(page),
+		);
+		await clearDevEmails(base, admin);
+		const refused = await send(outsider);
+		const refusedExisting = await send(offReader);
+		check(
+			"sending is refused for new and existing addresses (403 SIGN_IN_OFF), not let through on the config's open policy",
+			refused.status === 403 &&
+				refused.json?.error?.code === "SIGN_IN_OFF" &&
+				refusedExisting.status === 403,
+			{ status: refused.status, body: refused.json },
+		);
+		const refusedForm = await send(outsider, { form: true });
+		check(
+			"…and the form lands on /sign-in?error=SIGN_IN_OFF",
+			refusedForm.location === "/sign-in?error=SIGN_IN_OFF",
+			refusedForm.location,
+		);
+		check("no email goes out", (await mailFor(outsider, { expect: false })) === null);
+		const confirm = await request(base, "GET", `/sign-in?token=${pending?.token}`);
+		check(
+			"a link sent before shows that sign-in is off, not a confirm button",
+			confirm.text.includes('data-readers="sign-in-off"') &&
+				!confirm.text.includes('data-readers="confirm"'),
+		);
+		const v = await request(base, "POST", VERIFY, { json: { token: pending?.token } });
+		check(
+			"…and verify refuses it (403 SIGN_IN_OFF)",
+			v.status === 403 && v.json?.error?.code === "SIGN_IN_OFF",
+			{ status: v.status, body: v.json },
+		);
+		const account = await request(base, "GET", "/account", { jar: jar.clone() });
+		const blocked = await request(base, "GET", "/_emdash/admin", { jar: jar.clone() });
+		check(
+			"a signed-in reader keeps their account page, and the guard still blocks the admin",
+			account.status === 200 && blocked.status === 403,
+			{ account: account.status, admin: blocked.status },
+		);
+		const enabled = await request(base, "POST", `/_emdash/api/admin/plugins/${PLUGIN}/enable`, {
+			bearer: admin,
+			json: {},
+			csrf: true,
+		});
+		const back = new Jar();
+		const later = await request(base, "POST", VERIFY, {
+			form: { token: pending?.token ?? "" },
+			jar: back,
+		});
+		check(
+			"enabled again: the same link still works (it wasn't used up)",
+			enabled.status === 200 && later.status === 303 && (await me(back)).user?.email === offReader,
+			{ enabled: enabled.status, verify: later.status, location: later.location },
+		);
+		await clearDevEmails(base, admin);
+		await send(outsider);
+		check(
+			"…and the saved policy applies again (invite-only: the outsider gets no link)",
+			(await mailFor(outsider, { expect: false })) === null,
 		);
 		await saveSettings(base, admin, PLUGIN, { signUp: "open" });
 	}

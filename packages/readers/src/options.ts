@@ -18,6 +18,17 @@ export const PACKAGE = "@matterandmotion/emdash-readers";
 export const ROLE_SUBSCRIBER = 10;
 export const ROLE_CONTRIBUTOR = 20;
 
+/** Whether a role is staff (Contributor and above), or unknown, which counts as staff. */
+export function isStaffRole(role: unknown): boolean {
+	return typeof role !== "number" || role >= ROLE_CONTRIBUTOR;
+}
+
+/**
+ * The most sign-in emails the whole site sends in an hour, until an
+ * administrator changes the setting.
+ */
+export const DEFAULT_SIGN_IN_EMAILS_PER_HOUR = 100;
+
 /** How long a sign-in link works. */
 export const TOKEN_TTL_MS = 15 * 60 * 1000;
 /** How long an account-deletion link works. */
@@ -61,7 +72,11 @@ export interface ReadersOptions {
 	allowedDomains?: string[];
 	/** Rate limits for sending sign-in links. */
 	rateLimits?: {
-		/** Per email address. Default 3 per 15 minutes. */
+		/**
+		 * Per email address, counted by a salted hash. A `+tag` in the address
+		 * doesn't make a new one (`me+1@…` counts as `me@…`). Default 3 per 15
+		 * minutes.
+		 */
 		perEmail?: RateLimitRule;
 		/** Per client network (IPv4 address or IPv6 /64), counted by a salted hash. Default 20 per hour. */
 		perIp?: RateLimitRule;
@@ -101,7 +116,9 @@ export interface ReadersOptions {
 	 * Plugins that hold per-reader data, by plugin ID (such as
 	 * `"mm-payments"`), in the order account deletion purges them. Each must
 	 * implement the hub-only `account/purge` route, and should implement
-	 * `account/export` (see the README). Default: none.
+	 * `account/export` (see the README). The first failure stops the run, so
+	 * list a target whose purge can't be undone outside the site (such as
+	 * `mm-payments`, which cancels subscriptions) last. Default: none.
 	 */
 	purgeTargets?: string[];
 }

@@ -3,11 +3,11 @@
  * runtime they talk to, settings, storage, the site's name and origin.
  */
 
-import type { TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
+import { pruneExpired, type TypedStore } from "@matterandmotion/emdash-plugin-toolkit";
 import { getAuthProviderStorage, getPublicOrigin, OptionsRepository } from "emdash/api/route-utils";
 import type { LimitDoc } from "./limits.js";
 import { PROVIDER_ID, type RuntimeConfig } from "./options.js";
-import { type ReaderSettings, settingsFromConfig } from "./settings.js";
+import { type ReaderSettings, readSettingsAnswer } from "./settings.js";
 import type { RouteEnvelope } from "./targets.js";
 import { STORAGE, type TokenStore } from "./tokens.js";
 
@@ -39,7 +39,22 @@ export function fullRuntime(emdash: unknown): ReadersRuntime | null {
 		: null;
 }
 
-/** Calls one of the settings plugin's hub routes in-process. */
+/** Calls one of the settings plugin's hub routes in-process; throws when EmDash does. */
+async function pluginRoute(
+	runtime: ReadersRuntime,
+	config: RuntimeConfig,
+	route: string,
+	body: Record<string, unknown>,
+): Promise<RouteEnvelope> {
+	const request = new Request(`http://localhost/_emdash/api/plugins/${config.pluginId}/${route}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	return runtime.handlePluginApiRoute(config.pluginId, "POST", `/${route}`, request);
+}
+
+/** Calls one of the settings plugin's hub routes in-process; null when it fails. */
 export async function callPlugin<T>(
 	runtime: ReadersRuntime,
 	config: RuntimeConfig,
@@ -47,20 +62,7 @@ export async function callPlugin<T>(
 	body: Record<string, unknown> = {},
 ): Promise<T | null> {
 	try {
-		const request = new Request(
-			`http://localhost/_emdash/api/plugins/${config.pluginId}/${route}`,
-			{
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(body),
-			},
-		);
-		const result = await runtime.handlePluginApiRoute(
-			config.pluginId,
-			"POST",
-			`/${route}`,
-			request,
-		);
+		const result = await pluginRoute(runtime, config, route, body);
 		return result.success ? (result.data as T) : null;
 	} catch (error) {
 		console.error(`[emdash-readers] ${route} failed:`, error);
@@ -68,13 +70,56 @@ export async function callPlugin<T>(
 	}
 }
 
-/** The admin settings, or the config alone when the settings plugin isn't installed. */
+/**
+ * The admin settings, or why there are none:
+ * - `off`: EmDash says the `mm-readers` plugin isn't enabled (an administrator
+ *   disabled it, or the site never registered `reader.plugin`). Reader
+ *   sign-in is off.
+ * - `unavailable`: anything else (an error, an unexpected answer). The
+ *   request is refused; the next one may work.
+ */
+export type SettingsResult =
+	| { ok: true; settings: ReaderSettings }
+	| { ok: false; reason: "off" | "unavailable" };
+
+let warnedOff = false;
+
+/**
+ * The admin settings, read from the settings plugin in-process. Fails
+ * closed: never the config's defaults, which would drop the invite list, the
+ * allowed domains and Turnstile.
+ */
 export async function loadSettings(
 	runtime: ReadersRuntime,
 	config: RuntimeConfig,
-): Promise<ReaderSettings> {
-	const fromPlugin = await callPlugin<ReaderSettings>(runtime, config, "settings");
-	return fromPlugin ?? settingsFromConfig(config);
+): Promise<SettingsResult> {
+	let result: RouteEnvelope;
+	try {
+		result = await pluginRoute(runtime, config, "settings", {});
+	} catch (error) {
+		console.error("[emdash-readers] couldn't read the sign-in settings:", error);
+		return { ok: false, reason: "unavailable" };
+	}
+	if (result.success) {
+		const settings = readSettingsAnswer(result.data);
+		warnedOff = false;
+		if (settings) return { ok: true, settings };
+		console.error("[emdash-readers] the sign-in settings answer isn't usable");
+		return { ok: false, reason: "unavailable" };
+	}
+	// EmDash answers NOT_FOUND ("Plugin not enabled" or "Plugin not found")
+	// before it looks at the route.
+	if (result.error?.code === "NOT_FOUND") {
+		if (!warnedOff) {
+			warnedOff = true;
+			console.warn(
+				`[emdash-readers] reader sign-in is off: ${result.error.message ?? `${config.pluginId} isn't enabled`}`,
+			);
+		}
+		return { ok: false, reason: "off" };
+	}
+	console.error("[emdash-readers] couldn't read the sign-in settings:", result.error?.code);
+	return { ok: false, reason: "unavailable" };
 }
 
 export interface ReaderStores {
@@ -97,10 +142,34 @@ export function readerStores(db: unknown): ReaderStores {
 	};
 }
 
+/**
+ * Deletes expired sign-in and deletion links and rate-limit windows, up to
+ * `rounds` × 100 of each. Runs after every sign-in, on 5% of sends, and from
+ * the settings plugin's hourly `prune` cron task.
+ */
+export async function pruneReaderStorage(
+	stores: Pick<ReaderStores, "tokens" | "limits">,
+	now = Date.now(),
+	rounds = 10,
+): Promise<{ tokens: number; limits: number }> {
+	const out = { tokens: 0, limits: 0 };
+	for (const name of ["tokens", "limits"] as const) {
+		for (let round = 0; round < rounds; round++) {
+			const deleted = await pruneExpired(stores[name], now);
+			out[name] += deleted;
+			if (deleted < 100) break;
+		}
+	}
+	return out;
+}
+
 let cachedSalt: string | null = null;
 
-/** A random per-site salt for rate-limit hashes, created on first use. */
-export async function rateLimitSalt(state: TypedStore<{ value: string }>): Promise<string> {
+/**
+ * A random per-site salt for keyed hashes (rate-limit keys and the addresses
+ * on links), created on first use.
+ */
+export async function siteSalt(state: TypedStore<{ value: string }>): Promise<string> {
 	if (cachedSalt) return cachedSalt;
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const existing = await state.get("salt");
@@ -112,7 +181,7 @@ export async function rateLimitSalt(state: TypedStore<{ value: string }>): Promi
 		const value = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 		await state.compareAndSet("salt", null, { value });
 	}
-	throw new Error("Could not read the rate-limit salt");
+	throw new Error("Could not read the site salt");
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);

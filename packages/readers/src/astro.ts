@@ -4,7 +4,6 @@
  * `Cache-Control: private, no-store` (`noStore(Astro)`) and have no route
  * cache rule.
  */
-import { createKyselyAdapter } from "@emdash-cms/auth/adapters/kysely";
 import {
 	confirmDeletion,
 	countComments,
@@ -20,7 +19,7 @@ import {
 	needsDisplayName,
 	parseDisplayName,
 } from "./display-name.js";
-import { isSameOrigin } from "./handlers.js";
+import { isSameOrigin, linkAccount } from "./handlers.js";
 import { type ErrorCode, errorMessage, isNameError, purgeErrorMessage } from "./messages.js";
 import {
 	configFromEmDash,
@@ -38,7 +37,7 @@ import {
 	readFields,
 	usesExternalAuth,
 } from "./server.js";
-import { isTokenShaped, peekToken } from "./tokens.js";
+import { findToken, isTokenShaped } from "./tokens.js";
 import { TURNSTILE_FIELD } from "./turnstile.js";
 
 export {
@@ -110,8 +109,22 @@ export async function withRuntime<T>(
 export interface SignInPageState {
 	/** The signed-in visitor, if any. */
 	reader: Reader | null;
-	/** A sign-in token from the emailed link (`?token=`): show the confirm button. */
+	/**
+	 * A sign-in token from the emailed link (`?token=`) that still works:
+	 * show the confirm button. Null when there's none, or when it's used,
+	 * expired or otherwise refused (then `error` says why).
+	 */
 	token: string | null;
+	/**
+	 * The address the link was sent to, which is the account it signs in to
+	 * (or creates): the confirm page names it. Only the link's holder sees it.
+	 */
+	linkEmail: string | null;
+	/**
+	 * Another reader is signed in in this browser: their address. Confirming
+	 * the link signs them out here, so the confirm page says so first.
+	 */
+	switchFrom: string | null;
 	/**
 	 * The link creates a new account: the confirm form also asks for a display
 	 * name (optional). Only the link's holder learns this, after following it.
@@ -124,8 +137,13 @@ export interface SignInPageState {
 	errorCode: string | null;
 	/** A plain-language message for `?error=`. */
 	error: string | null;
-	/** False when EmDash's runtime couldn't be reached (the page can't tell what works). */
+	/**
+	 * False when EmDash's runtime or the sign-in settings couldn't be read: the
+	 * page can't tell what works, so it asks to try again later.
+	 */
 	available: boolean;
+	/** Reader sign-in is turned off: the Readers plugin (`mm-readers`) is disabled. */
+	off: boolean;
 	/** False when the site has no email provider: no link can be sent. */
 	emailReady: boolean;
 	/** False when the site's admin uses an external sign-in (such as Cloudflare Access). */
@@ -137,50 +155,103 @@ export interface SignInPageState {
 	actions: { send: string; verify: string; signOut: string };
 }
 
+export type SignInLinkCheck =
+	| { ok: true; email: string; newAccount: boolean }
+	| {
+			ok: false;
+			code: Extract<
+				ErrorCode,
+				"INVALID_TOKEN" | "TOKEN_EXPIRED" | "STAFF_SIGN_IN" | "ACCOUNT_DISABLED"
+			>;
+	  };
+
 /**
- * Whether a sign-in link (still valid, not used up) would create an account:
- * it was sent to an address with no account, and none exists yet.
+ * What a sign-in link (not used up) would do, as the verify route would
+ * decide it: the address it signs in as, and whether it creates the account;
+ * or why it won't work.
  */
-async function linkCreatesAccount(runtime: ReadersRuntime, token: string): Promise<boolean> {
-	try {
-		const doc = await peekToken(readerStores(runtime.db).tokens, token);
-		if (!doc || doc.userId !== null) return false;
-		return !(await createKyselyAdapter(runtime.db).getUserByEmail(doc.email));
-	} catch (error) {
-		console.error("[emdash-readers] couldn't read the sign-in link:", error);
-		return false;
-	}
+export async function inspectSignInLink(
+	runtime: ReadersRuntime,
+	token: unknown,
+	now = Date.now(),
+): Promise<SignInLinkCheck> {
+	const stores = readerStores(runtime.db);
+	const found = await findToken(stores.tokens, token, "sign-in", now);
+	if (!found) return { ok: false, code: "INVALID_TOKEN" };
+	if (found.expired) return { ok: false, code: "TOKEN_EXPIRED" };
+	const account = await linkAccount(runtime, stores, found.doc);
+	if (!account.ok) return { ok: false, code: "INVALID_TOKEN" };
+	const { user } = account;
+	if (user && isStaff(user)) return { ok: false, code: "STAFF_SIGN_IN" };
+	if (user?.disabled) return { ok: false, code: "ACCOUNT_DISABLED" };
+	return { ok: true, email: account.email, newAccount: !user };
 }
 
+/**
+ * Sets `Referrer-Policy: no-referrer`, for pages whose URL carries a token
+ * (`/sign-in?token=`, `/account/delete?token=`): the token never leaves in a
+ * `Referer` header, whatever the layout loads.
+ */
+export function noReferrer(astro: Pick<AstroLike, "response">): void {
+	astro.response?.headers.set("Referrer-Policy", "no-referrer");
+}
+
+/**
+ * State for the sign-in page. With `?token=` it also sets
+ * `Referrer-Policy: no-referrer`; the page must send
+ * `Cache-Control: private, no-store` (`noStore(Astro)`).
+ */
 export async function getSignInState(astro: AstroLike): Promise<SignInPageState> {
 	const params = astro.url.searchParams;
 	const token = params.get("token");
-	const errorCode = params.get("error");
+	let errorCode = params.get("error");
 	const next = params.get("next");
+	if (token !== null) noReferrer(astro);
+	const reader = getReader(astro);
 	const facts = await withRuntime(astro, async (runtime) => {
 		const config = configFromEmDash(runtime.config);
 		const settings = await loadSettings(runtime, config);
+		let link: SignInLinkCheck | null = null;
+		if (settings.ok && token !== null) {
+			try {
+				link = await inspectSignInLink(runtime, token);
+			} catch (error) {
+				console.error("[emdash-readers] couldn't read the sign-in link:", error);
+				return null;
+			}
+		}
 		return {
 			emailReady: Boolean(runtime.email?.isAvailable()),
 			supported: !usesExternalAuth(runtime.config),
-			signUp: settings.signUp,
-			turnstileSiteKey: settings.turnstileSiteKey,
-			newAccount: isTokenShaped(token) ? await linkCreatesAccount(runtime, token) : false,
+			settings,
+			link,
 		};
 	});
+	const settings = facts?.settings.ok ? facts.settings.settings : null;
+	const off = facts?.settings.ok === false && facts.settings.reason === "off";
+	const link = facts?.link ?? null;
+	// A link that won't work shows why, and the form to ask for a new one.
+	if (link && !link.ok) errorCode = link.code;
+	// The page says so itself.
+	if (off && errorCode === "SIGN_IN_OFF") errorCode = null;
+	const linkEmail = link?.ok ? link.email : null;
 	return {
-		reader: getReader(astro),
-		token: isTokenShaped(token) ? token : null,
-		newAccount: facts?.newAccount ?? false,
+		reader,
+		token: link?.ok && isTokenShaped(token) ? token : null,
+		linkEmail,
+		switchFrom:
+			reader && linkEmail && reader.email.toLowerCase() !== linkEmail ? reader.email : null,
+		newAccount: link?.ok ? link.newAccount : false,
 		nameMaxLength: DISPLAY_NAME_MAX_LENGTH,
 		next: next ? safeLocalPath(next, "") || null : null,
 		errorCode,
 		error: errorMessage(errorCode),
-		available: facts !== null,
+		available: Boolean(facts && (settings || off)),
+		off,
 		emailReady: facts?.emailReady ?? false,
 		supported: facts?.supported ?? true,
-		signUp: facts?.signUp ?? "open",
-		turnstileSiteKey: facts?.turnstileSiteKey ?? null,
+		signUp: settings?.signUp ?? "open",
+		turnstileSiteKey: settings?.turnstileSiteKey ?? null,
 		actions: {
 			send: `/_emdash/api/auth/${PROVIDER_ID}/send`,
 			verify: `/_emdash/api/auth/${PROVIDER_ID}/verify`,
@@ -333,12 +404,14 @@ function invalid(code: ErrorCode): DeletePageState {
  *   and the state is a redirect to `/account/deleted`.
  *
  * Posts must come from this site (`Origin`). The page must send
- * `Cache-Control: private, no-store` and use `status`.
+ * `Cache-Control: private, no-store` and use `status`. With `?token=` this
+ * sets `Referrer-Policy: no-referrer`.
  */
 export async function getDeletePageState(astro: AstroLike): Promise<DeletePageState> {
 	const reader = getReader(astro);
 	const request = astro.request;
 	const method = request?.method.toUpperCase() ?? "GET";
+	if (astro.url.searchParams.has("token")) noReferrer(astro);
 	const signInFirst: DeletePageState = {
 		view: "redirect",
 		location: `${PATHS.signIn}?next=${encodeURIComponent(PATHS.deleteAccount)}`,

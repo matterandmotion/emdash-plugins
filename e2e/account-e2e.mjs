@@ -12,7 +12,17 @@
 // user, their bookmarks and subscription are gone, every session and token is
 // signed out, their comment stays unlinked, and other readers' data is intact.
 //
+// A second reader then deletes their account while emdash-payments can't
+// cancel their (planted) Stripe subscription: the failure page, the retry,
+// and that no sign-in link of theirs is left afterwards (P2-12b review S-7,
+// S-9). That part writes payments' storage in the dev database, so a server
+// you start yourself needs its database in fixtures/demo-site/.e2e/account.
+// Last, it makes readers' hourly prune task due and waits (up to a minute)
+// for EmDash's cron to run it.
+//
 // Exit code: 0 when every check passes, 1 otherwise.
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import {
 	checker,
 	clearDevEmails,
@@ -28,9 +38,8 @@ import {
 } from "./lib.mjs";
 
 const cli = parseCli({ port: "5040" });
-const server = cli.start
-	? await startDevServer({ port: cli.port, dataDir: `${DEMO_SITE}.e2e/account` })
-	: null;
+const dataDir = `${DEMO_SITE}.e2e/account`;
+const server = cli.start ? await startDevServer({ port: cli.port, dataDir }) : null;
 const base = server?.base ?? cli.base;
 const { check, summary } = checker();
 const SEND = "/_emdash/api/auth/readers/send";
@@ -135,6 +144,95 @@ async function deviceToken(jar) {
 	return (token.json?.data ?? token.json)?.access_token ?? null;
 }
 
+/** Runs `fn` with the dev database (node:sqlite), or returns null when it isn't there. */
+function withDatabase(fn) {
+	const file = `${dataDir}/data.db`;
+	if (!existsSync(file)) return null;
+	const db = new DatabaseSync(file);
+	try {
+		return fn(db);
+	} finally {
+		db.close();
+	}
+}
+
+/** Writes documents into a plugin's storage in the dev database. */
+function writeStorage(pluginId, docs) {
+	return withDatabase((db) => {
+		const columns = db
+			.prepare("PRAGMA table_info(_plugin_storage)")
+			.all()
+			.map((row) => row.name);
+		const now = new Date().toISOString();
+		for (const [collection, id, data] of docs) {
+			const values = {
+				plugin_id: pluginId,
+				collection,
+				id,
+				data: JSON.stringify(data),
+				created_at: now,
+				updated_at: now,
+				...(columns.includes("revision") ? { revision: crypto.randomUUID() } : {}),
+			};
+			const names = Object.keys(values);
+			db.prepare(
+				`INSERT OR REPLACE INTO _plugin_storage (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
+			).run(...Object.values(values));
+		}
+		return true;
+	});
+}
+
+/** A Stripe subscription as payments' webhooks store it (customer linked to the account). */
+function stripeMembership(userId, email, { ended = false } = {}) {
+	const now = new Date().toISOString();
+	const customer = `stripe:cus_e2e${stamp}`;
+	return [
+		[
+			"customers",
+			customer,
+			{
+				provider: "stripe",
+				providerId: `cus_e2e${stamp}`,
+				email,
+				userId,
+				createdAt: now,
+				updatedAt: now,
+			},
+		],
+		[
+			"grants",
+			`stripe:sub_e2e${stamp}`,
+			{
+				provider: "stripe",
+				kind: "subscription",
+				sourceId: `sub_e2e${stamp}`,
+				customer,
+				refs: ["stripe:price_e2e"],
+				status: ended ? "ended" : "active",
+				providerStatus: ended ? "canceled" : "active",
+				validUntil: new Date(Date.now() + (ended ? -1 : 30) * 86_400_000).toISOString(),
+				periodEnd: null,
+				cancelAtPeriodEnd: false,
+				sourceUpdatedAt: ended ? 2 : 1,
+				createdAt: now,
+				updatedAt: now,
+			},
+		],
+	];
+}
+
+/** Readers' token documents that name `email` or `userId` (any form). */
+function readerTokensFor(email, userId) {
+	return withDatabase((db) =>
+		db
+			.prepare(
+				"SELECT id, data FROM _plugin_storage WHERE plugin_id = 'auth:readers' AND collection = 'tokens' AND (data LIKE ? OR data LIKE ?)",
+			)
+			.all(`%${email}%`, `%${userId}%`),
+	);
+}
+
 async function commentsMatching(text) {
 	const found = [];
 	for (const status of ["pending", "approved"]) {
@@ -151,7 +249,11 @@ async function commentsMatching(text) {
 
 try {
 	admin = await devAdminToken(base);
-	await saveSettings(base, admin, "mm-readers", { signUp: "open", turnstileSiteKey: "" });
+	await saveSettings(base, admin, "mm-readers", {
+		signUp: "open",
+		turnstileSiteKey: "",
+		signInEmailsPerHour: 10000,
+	});
 	await saveSettings(base, admin, "mm-notify", { collections: "episodes" });
 	const episodes = await request(base, "GET", "/_emdash/api/content/episodes?limit=5", {
 		bearer: admin,
@@ -487,6 +589,134 @@ try {
 			response.status === 303 && Boolean(again) && again.id !== row.id,
 			{ status: response.status, again },
 		);
+	}
+
+	console.log("\n# A purge target that fails, the retry, and links after deletion");
+	{
+		const leaver = addr("leaver");
+		const SIGN_IN = /\/sign-in\?token=([A-Za-z0-9_-]+)/;
+		// A link that would create the account, never used; then the one that does.
+		await clearDevEmails(base, admin);
+		await request(base, "POST", SEND, {
+			json: { email: leaver },
+			headers: { "x-forwarded-for": freshIp() },
+		});
+		const unused = (await mailMatching(leaver, SIGN_IN))?.match;
+		await clearDevEmails(base, admin);
+		const { jar: leaverJar } = await signIn(leaver);
+		const leaverRow = await userRow(leaver);
+		check("a reader signs up, an earlier link unused", Boolean(unused && leaverRow?.id), {
+			unused: Boolean(unused),
+			row: leaverRow,
+		});
+		// A live Stripe subscription, which payments can't cancel here (no Stripe key).
+		const planted = writeStorage("mm-payments", stripeMembership(leaverRow?.id, leaver));
+		check(
+			"payments holds a live Stripe subscription for them (written to the dev database)",
+			planted === true,
+			planted === null ? `no database at ${dataDir}/data.db` : planted,
+		);
+		await clearDevEmails(base, admin);
+		await request(base, "POST", "/account/delete", {
+			jar: leaverJar.clone(),
+			form: { intent: "request" },
+		});
+		const del = (await mailMatching(leaver, /\/account\/delete\?token=([A-Za-z0-9_-]+)/))?.match;
+		const failed = await request(base, "POST", "/account/delete", {
+			jar: leaverJar.clone(),
+			form: { intent: "confirm", token: del ?? "" },
+		});
+		check(
+			"the failing target stops the deletion: the page names it and offers Try again",
+			failed.status === 200 &&
+				failed.text.includes('data-readers-failed="mm-payments"') &&
+				failed.text.includes('data-readers-error="not-configured"') &&
+				failed.text.includes('data-readers="delete-retry"') &&
+				noStore(failed),
+			{ status: failed.status, body: failed.text.slice(0, 300) },
+		);
+		check(
+			"payments runs last: bookmarks and notify finished before it",
+			failed.text.includes("Some of your data is already deleted"),
+		);
+		check(
+			"the account stays, still signed in",
+			(await userRow(leaver)) !== null && (await me(leaverJar)).status === 200,
+		);
+		const retryToken = /name="token" value="([A-Za-z0-9_-]{43})"/.exec(failed.text)?.[1];
+		// The subscription ends (as Stripe's webhook would record it), and the reader tries again.
+		writeStorage("mm-payments", stripeMembership(leaverRow?.id, leaver, { ended: true }));
+		const retried = await request(base, "POST", "/account/delete", {
+			jar: leaverJar,
+			form: { intent: "confirm", token: retryToken ?? "" },
+		});
+		check(
+			"Try again finishes the deletion",
+			retried.status === 303 &&
+				retried.location === "/account/deleted" &&
+				(await userRow(leaver)) === null,
+			{ status: retried.status, location: retried.location },
+		);
+		const left = readerTokensFor(leaver, leaverRow?.id);
+		check(
+			"no sign-in or deletion link of theirs is left in readers' storage",
+			Array.isArray(left) && left.length === 0,
+			left,
+		);
+		const resurrect = await request(base, "POST", VERIFY, { json: { token: unused } });
+		check(
+			"the link sent before the account existed no longer works, so it can't recreate the account",
+			resurrect.status === 400 &&
+				resurrect.json?.error?.code === "INVALID_TOKEN" &&
+				(await userRow(leaver)) === null,
+			{ status: resurrect.status, body: resurrect.json },
+		);
+	}
+
+	console.log("\n# The hourly prune task (EmDash's cron)");
+	{
+		// An expired link, and the task made due now; nothing else prunes while we wait.
+		const now = Date.now();
+		const planted = withDatabase((db) => {
+			const task = db
+				.prepare(
+					"SELECT schedule FROM _emdash_cron_tasks WHERE plugin_id = 'mm-readers' AND task_name = 'prune'",
+				)
+				.get();
+			db.prepare(
+				"INSERT INTO _plugin_storage (plugin_id, collection, id, data) VALUES ('auth:readers', 'tokens', ?, ?)",
+			).run(
+				`e2e-expired-${stamp}`,
+				JSON.stringify({
+					userId: null,
+					next: null,
+					createdAt: now - 7_200_000,
+					expiresAt: now - 3_600_000,
+				}),
+			);
+			db.prepare(
+				"UPDATE _emdash_cron_tasks SET next_run_at = ? WHERE plugin_id = 'mm-readers' AND task_name = 'prune'",
+			).run(new Date(now - 60_000).toISOString());
+			return task ?? null;
+		});
+		check(
+			"readers' settings plugin has an hourly prune task",
+			/^\d+ \* \* \* \*$/.test(planted?.schedule ?? ""),
+			planted ?? `no database at ${dataDir}/data.db`,
+		);
+		// EmDash's Node scheduler wakes at least once a minute.
+		let pruned = false;
+		for (let i = 0; i < 75 && !pruned; i++) {
+			await sleep(1000);
+			pruned =
+				withDatabase(
+					(db) =>
+						!db
+							.prepare("SELECT 1 FROM _plugin_storage WHERE plugin_id = 'auth:readers' AND id = ?")
+							.get(`e2e-expired-${stamp}`),
+				) === true;
+		}
+		check("the task runs and deletes the expired link", pruned);
 	}
 } catch (error) {
 	check("e2e run", false, error?.stack ?? String(error));

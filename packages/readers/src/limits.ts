@@ -1,8 +1,14 @@
 /**
- * Rate limits for sending sign-in links: per email address and per client
- * network. Both are counted under a salted hash, so storage never holds an
- * address or an IP. Like EmDash core (since 1.7.0), an IPv6 client counts as
- * its /64 network, because one client can send from any address in it.
+ * Rate limits for sending sign-in links: per email address, per client
+ * network and for the whole site. The first two are counted under a salted
+ * hash, so storage never holds an address or an IP. Like EmDash core (since
+ * 1.7.0), an IPv6 client counts as its /64 network, because one client can
+ * send from any address in it. A `+tag` doesn't make a new address for the
+ * per-address count.
+ *
+ * Without a client IP (a Node site with no trusted proxy headers), only the
+ * per-address limit and the site-wide cap apply; the cap is what stops a
+ * script from making the site send endless email to made-up addresses.
  */
 import {
 	hmacSha256,
@@ -134,7 +140,25 @@ export async function subjectHash(salt: string, value: string): Promise<string> 
 	return toHex(await hmacSha256(salt, value)).slice(0, 32);
 }
 
+/**
+ * The address a per-address limit counts: a `+tag` in the local part is
+ * dropped, so `me+1@example.org` and `me+2@example.org` count as
+ * `me@example.org`. Only the count uses it; the email goes to the exact
+ * address. Expects a normalised (lowercase) address.
+ */
+export function rateLimitAddress(email: string): string {
+	const at = email.lastIndexOf("@");
+	if (at <= 0) return email;
+	const local = email.slice(0, at);
+	const plus = local.indexOf("+");
+	return plus > 0 ? `${local.slice(0, plus)}${email.slice(at)}` : email;
+}
+
 export type LimitResult = { ok: true } | { ok: false; scope: "ip" | "email"; retryAfter: number };
+
+function secondsLeft(windowMs: number, now: number): number {
+	return Math.max(1, Math.ceil(((Math.floor(now / windowMs) + 1) * windowMs - now) / 1000));
+}
 
 /**
  * Counts one send against the client network (when known) and the address.
@@ -151,10 +175,7 @@ export async function checkSendLimits(
 	},
 	now = Date.now(),
 ): Promise<LimitResult> {
-	const retryAfter = (rule: RateLimitRule) => {
-		const windowMs = rule.windowSeconds * 1000;
-		return Math.max(1, Math.ceil(((Math.floor(now / windowMs) + 1) * windowMs - now) / 1000));
-	};
+	const retryAfter = (rule: RateLimitRule) => secondsLeft(rule.windowSeconds * 1000, now);
 	if (input.network) {
 		const rule = input.rules.perIp;
 		const key = `ip:${await subjectHash(input.salt, input.network)}`;
@@ -162,10 +183,48 @@ export async function checkSendLimits(
 			return { ok: false, scope: "ip", retryAfter: retryAfter(rule) };
 	}
 	const rule = input.rules.perEmail;
-	const key = `email:${await subjectHash(input.salt, input.email)}`;
+	const key = `email:${await subjectHash(input.salt, rateLimitAddress(input.email))}`;
 	if (!(await withinLimit(store, key, rule.max, { now, windowMs: rule.windowSeconds * 1000 })))
 		return { ok: false, scope: "email", retryAfter: retryAfter(rule) };
 	return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// The site-wide cap on sign-in emails
+
+/** The cap's window: an hour. */
+export const SITE_WINDOW_MS = 60 * 60 * 1000;
+const SITE_KEY = "site:sign-in-emails";
+
+/**
+ * Whether the site has already sent `max` sign-in emails this hour. Only
+ * reads: a request is refused up front when the cap is reached, the same for
+ * every address, and only emails actually sent are counted
+ * (`countSiteEmail()`), so requests for addresses that get no email (refused
+ * sign-ups, staff) can't use the cap up.
+ */
+export async function siteCapReached(
+	store: TypedStore<LimitDoc>,
+	max: number,
+	now = Date.now(),
+): Promise<{ reached: false } | { reached: true; retryAfter: number }> {
+	const doc = await store.get(`${SITE_KEY}:${Math.floor(now / SITE_WINDOW_MS)}`);
+	return (doc?.count ?? 0) >= max
+		? { reached: true, retryAfter: secondsLeft(SITE_WINDOW_MS, now) }
+		: { reached: false };
+}
+
+/**
+ * Counts one sign-in email against the site's hourly cap, just before it's
+ * sent. False when it would go over (requests that passed `siteCapReached()`
+ * at the same moment): then the email isn't sent.
+ */
+export async function countSiteEmail(
+	store: TypedStore<LimitDoc>,
+	max: number,
+	now = Date.now(),
+): Promise<boolean> {
+	return withinLimit(store, SITE_KEY, max, { now, windowMs: SITE_WINDOW_MS });
 }
 
 /**
@@ -180,9 +239,5 @@ export async function checkAccountLimit(
 	const key = `${input.scope}:${await subjectHash(input.salt, input.userId)}`;
 	const windowMs = input.rule.windowSeconds * 1000;
 	if (await withinLimit(store, key, input.rule.max, { now, windowMs })) return { ok: true };
-	const retryAfter = Math.max(
-		1,
-		Math.ceil(((Math.floor(now / windowMs) + 1) * windowMs - now) / 1000),
-	);
-	return { ok: false, retryAfter };
+	return { ok: false, retryAfter: secondsLeft(windowMs, now) };
 }

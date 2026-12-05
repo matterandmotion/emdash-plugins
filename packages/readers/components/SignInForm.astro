@@ -32,10 +32,27 @@ const signUpNote = {
 			</p>
 		) : state.token ? (
 			<form class="readers-form" method="post" action={state.actions.verify} data-readers="confirm">
-				<p>
-					{state.newAccount
-						? "Confirm to create your account and sign in on this device."
-						: "Confirm that you want to sign in on this device."}
+				{state.switchFrom && (
+					<p class="readers-notice" data-readers="switch-account">
+						You're signed in as <strong>{state.switchFrom}</strong> in this browser. This link signs
+						you in as <strong>{state.linkEmail}</strong> instead, and signs{" "}
+						<strong>{state.switchFrom}</strong> out here.
+					</p>
+				)}
+				<p data-readers="link-account" data-readers-email={state.linkEmail}>
+					{state.newAccount ? (
+						<>
+							Confirm to create an account for <strong>{state.linkEmail}</strong> and sign in on this
+							device.
+						</>
+					) : (
+						<>
+							Confirm that you want to sign in as <strong>{state.linkEmail}</strong> on this device.
+						</>
+					)}
+				</p>
+				<p class="readers-muted">
+					Only continue if you asked for this link yourself. If someone sent it to you, close this page.
 				</p>
 				<input type="hidden" name="token" value={state.token} />
 				{state.newAccount && (
@@ -54,7 +71,9 @@ const signUpNote = {
 						</span>
 					</label>
 				)}
-				<button class="readers-button" type="submit">Sign in</button>
+				<button class="readers-button" type="submit">
+					{state.newAccount ? "Create account and sign in" : "Sign in"}
+				</button>
 			</form>
 		) : state.reader ? (
 			<div class="readers-form" data-readers="signed-in">
@@ -68,9 +87,13 @@ const signUpNote = {
 					<button class="readers-button readers-secondary" type="submit">Sign out</button>
 				</form>
 			</div>
+		) : state.off ? (
+			<p class="readers-notice" data-readers="sign-in-off">
+				Reader sign-in is turned off on this site.
+			</p>
 		) : !state.available ? (
 			<p class="readers-notice" data-readers="unavailable">
-				Sign-in isn't available right now. Please try again later.
+				Sign-in isn't available right now. Please try again in a few minutes.
 			</p>
 		) : !state.emailReady ? (
 			<p class="readers-notice" data-readers="email-not-configured">
@@ -93,7 +116,7 @@ const signUpNote = {
 	}
 </section>
 {
-	state.turnstileSiteKey && !state.token && !state.reader && state.emailReady && (
+	state.turnstileSiteKey && !state.token && !state.reader && !state.off && state.available && state.emailReady && (
 		<script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />
 	)
 }

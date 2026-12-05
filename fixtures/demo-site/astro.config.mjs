@@ -46,10 +46,12 @@ const { adapter, database, storage } = await platform();
 // Reader accounts (emdash-readers): email sign-in links that create Subscriber
 // users, the /sign-in and /account pages in the site's layout, and the reader
 // guard in src/middleware.ts. Account export and deletion call these plugins'
-// account/export and account/purge routes, in this order.
+// account/export and account/purge routes, in this order. Payments goes last:
+// its purge cancels Stripe subscriptions, which can't be undone, so it runs
+// only once every other target has succeeded.
 const reader = readers({
 	layout: "./src/layouts/Base.astro",
-	purgeTargets: ["mm-bookmarks", "mm-payments", "mm-notify"],
+	purgeTargets: ["mm-bookmarks", "mm-notify", "mm-payments"],
 });
 
 // Supporter early-access emails (emdash-notify): when an episode opens to

@@ -9,6 +9,7 @@
  *   through the auth adapter's `deleteUser()` (EmDash has no user-deletion
  *   API; P22). The database cascades the delete to the user's credentials,
  *   tokens, OAuth accounts and edit locks, and unlinks their comments.
+ *   The account's pending sign-in and deletion links are deleted just before.
  */
 import { createKyselyAdapter } from "@emdash-cms/auth/adapters/kysely";
 import type { APIContext } from "astro";
@@ -18,19 +19,19 @@ import { checkAccountLimit } from "./limits.js";
 import type { ErrorCode } from "./messages.js";
 import {
 	configFromEmDash,
+	isStaffRole,
 	PATHS,
 	type RateLimitRule,
-	ROLE_CONTRIBUTOR,
 	type RuntimeConfig,
 } from "./options.js";
 import {
 	fullRuntime,
 	type ReaderStores,
 	type ReadersRuntime,
-	rateLimitSalt,
 	readerStores,
 	siteName,
 	siteOrigin,
+	siteSalt,
 } from "./server.js";
 import {
 	type AccountRef,
@@ -39,7 +40,15 @@ import {
 	type PurgeRun,
 	runPurges,
 } from "./targets.js";
-import { consumeToken, issueToken, peekToken, tokenId } from "./tokens.js";
+import {
+	addressHash,
+	consumeToken,
+	deleteAccountTokens,
+	issueToken,
+	linkMatchesAddress,
+	peekToken,
+	tokenId,
+} from "./tokens.js";
 
 /** The plugin ID of `emdash-payments`: the deletion page then explains what happens to subscriptions. */
 export const PAYMENTS_PLUGIN_ID = "mm-payments";
@@ -55,7 +64,7 @@ export interface AccountUser {
 }
 
 export function isStaff(user: Pick<AccountUser, "role">): boolean {
-	return typeof user.role !== "number" || user.role >= ROLE_CONTRIBUTOR;
+	return isStaffRole(user.role);
 }
 
 /** Counts one action of `scope` against the account (`limits.ts`). */
@@ -66,7 +75,7 @@ export async function withinAccountLimit(
 	rule: RateLimitRule,
 	now: number,
 ): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
-	const salt = await rateLimitSalt(stores.state);
+	const salt = await siteSalt(stores.state);
 	return checkAccountLimit(stores.limits, { salt, scope, userId, rule }, now);
 }
 
@@ -330,7 +339,7 @@ export async function requestDeletion(
 	const email = user.email.toLowerCase();
 	const token = await issueToken(
 		stores.tokens,
-		{ email, userId: user.id, next: null },
+		{ email, userId: user.id, next: null, salt: await siteSalt(stores.state) },
 		now,
 		"delete",
 	);
@@ -362,10 +371,11 @@ export async function inspectDeletionLink(
 	token: unknown,
 	now = Date.now(),
 ): Promise<DeletionLinkCheck> {
-	const doc = await peekToken(readerStores(runtime.db).tokens, token, "delete", now);
+	const stores = readerStores(runtime.db);
+	const doc = await peekToken(stores.tokens, token, "delete", now);
 	if (!doc?.userId) return { ok: false, code: "DELETE_LINK_INVALID" };
 	const user = await createKyselyAdapter(runtime.db).getUserById(doc.userId);
-	if (!user || user.email.toLowerCase() !== doc.email)
+	if (!user || !(await linkMatchesAddress(doc, user.email, await siteSalt(stores.state))))
 		return { ok: false, code: "DELETE_LINK_INVALID" };
 	if (isStaff(user)) return { ok: false, code: "STAFF_ACCOUNT" };
 	return {
@@ -387,9 +397,9 @@ export type DeletionOutcome =
 
 /**
  * Confirms a deletion: uses the link's token up, purges every target in
- * order (stopping at the first failure) and then deletes the user. On
- * failure the account stays, and a fresh token lets the reader try again;
- * every purge is idempotent.
+ * order (stopping at the first failure), deletes the account's other links
+ * and then the user. On failure the account stays, and a fresh token lets
+ * the reader try again; every purge is idempotent.
  */
 export async function confirmDeletion(
 	runtime: ReadersRuntime,
@@ -409,26 +419,33 @@ export async function confirmDeletion(
 	const adapter = createKyselyAdapter(runtime.db);
 	const user = await adapter.getUserById(doc.userId);
 	if (!user) return { kind: "already-deleted", userId: doc.userId };
+	const salt = await siteSalt(stores.state);
 	// The address changed since the link was sent: the link no longer proves it.
-	if (user.email.toLowerCase() !== doc.email)
+	if (!(await linkMatchesAddress(doc, user.email, salt)))
 		return { kind: "refused", code: "DELETE_LINK_INVALID" };
 	// Checked again: the role may have changed since the link was sent.
 	if (isStaff(user)) return { kind: "refused", code: "STAFF_ACCOUNT" };
 
 	// Following the link proved the address, so every target gets it.
-	const purge = await runPurges(runtime, config.purgeTargets, {
-		userId: user.id,
-		email: doc.email,
-	});
+	const email = user.email.toLowerCase();
+	const purge = await runPurges(runtime, config.purgeTargets, { userId: user.id, email });
 	if (!purge.ok) {
 		const retryToken = await issueToken(
 			stores.tokens,
-			{ email: doc.email, userId: user.id, next: null },
+			{ email, userId: user.id, next: null, salt },
 			now,
 			"delete",
 		);
 		return { kind: "failed", userId: user.id, email: user.email, purge, retryToken };
 	}
+	// Before the user goes: its other sign-in and deletion links, and links
+	// sent to its address before the account existed, which would otherwise
+	// create it again. Should this fail, the account stays and the reader
+	// asks for a new link.
+	await deleteAccountTokens(stores.tokens, {
+		userId: user.id,
+		emailHash: await addressHash(salt, email),
+	});
 	await adapter.deleteUser(user.id);
 	if (await adapter.getUserById(user.id)) throw new Error(`User ${user.id} wasn't deleted`);
 	return { kind: "deleted", userId: user.id, email: user.email, purge };

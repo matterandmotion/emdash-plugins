@@ -1,9 +1,11 @@
 /**
  * A small stand-in for an EmDash site: a real database (EmDash's own
  * migrations on SQLite, so the auth adapter, auth-provider storage and the
- * foreign-key cascades are the real ones), a recording email provider, and
- * fake purge-target plugins behind `handlePluginApiRoute`, answering with the
- * same envelopes EmDash's in-process route registry uses.
+ * foreign-key cascades are the real ones), a recording email provider, the
+ * real `mm-readers` settings plugin (its settings in memory), and fake
+ * purge-target plugins behind `handlePluginApiRoute`, answering with the
+ * same envelopes EmDash's in-process route registry uses. A plugin missing
+ * from `plugins` answers as EmDash answers a disabled one.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,9 +14,11 @@ import { createKyselyAdapter } from "@emdash-cms/auth/adapters/kysely";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { Kysely } from "kysely";
-import { PROVIDER_ID, type ReadersOptions, resolveConfig } from "../src/options.js";
-import type { ReadersRuntime } from "../src/server.js";
+import { PLUGIN_ID, PROVIDER_ID, type ReadersOptions, resolveConfig } from "../src/options.js";
+import { createPlugin } from "../src/plugin.js";
+import { type ReadersRuntime, readerStores, siteSalt } from "../src/server.js";
 import type { RouteEnvelope } from "../src/targets.js";
+import { issueToken } from "../src/tokens.js";
 
 export type RouteHandler = (input: Record<string, unknown>) => unknown | Promise<unknown>;
 
@@ -27,14 +31,20 @@ export interface FakeSite {
 	/** Every in-process call, in order. */
 	calls: Array<{ pluginId: string; route: string; input: Record<string, unknown> }>;
 	emails: Array<{ to: string; subject: string; text: string }>;
+	/** The `mm-readers` plugin's saved settings, by key (as the admin form saves them). */
+	readerSettings: Record<string, unknown>;
 	setEmailAvailable(available: boolean): void;
 	setEmailFails(fails: boolean): void;
 	createUser(
 		email: string,
 		options?: { role?: number; emailVerified?: boolean; name?: string | null },
 	): Promise<{ id: string; email: string; role: number }>;
+	/** A sign-in link's token, stored as the send route stores it. */
+	signInLink(email: string, userId?: string | null, now?: number): Promise<string>;
 	dispose(): Promise<void>;
 }
+
+type Handler = (ctx: unknown) => Promise<unknown>;
 
 export async function fakeSite(options: ReadersOptions = {}): Promise<FakeSite> {
 	const dir = mkdtempSync(join(tmpdir(), "readers-site-db-"));
@@ -46,6 +56,21 @@ export async function fakeSite(options: ReadersOptions = {}): Promise<FakeSite> 
 	const emails: FakeSite["emails"] = [];
 	let emailAvailable = true;
 	let emailFails = false;
+	const readerSettings: Record<string, unknown> = {};
+	// The real settings plugin, reading `readerSettings`.
+	const settingsPlugin = createPlugin(resolveConfig(options));
+	const settingsRoutes = settingsPlugin.routes as unknown as Record<string, { handler: Handler }>;
+	const pluginCtx = (input: Record<string, unknown>) => ({
+		input,
+		settings: {
+			list: async () => Object.entries(readerSettings).map(([key, value]) => ({ key, value })),
+		},
+		log: { info() {}, warn() {}, error() {}, debug() {} },
+	});
+	plugins[PLUGIN_ID] = {
+		settings: (input) => settingsRoutes.settings?.handler(pluginCtx(input)),
+		"turnstile/verify": (input) => settingsRoutes["turnstile/verify"]?.handler(pluginCtx(input)),
+	};
 
 	const runtime: ReadersRuntime = {
 		db,
@@ -95,6 +120,7 @@ export async function fakeSite(options: ReadersOptions = {}): Promise<FakeSite> 
 		plugins,
 		calls,
 		emails,
+		readerSettings,
 		setEmailAvailable: (available) => {
 			emailAvailable = available;
 		},
@@ -109,6 +135,14 @@ export async function fakeSite(options: ReadersOptions = {}): Promise<FakeSite> 
 				emailVerified,
 			});
 			return { id: user.id, email: user.email, role: user.role };
+		},
+		async signInLink(email, userId = null, now = Date.now()) {
+			const stores = readerStores(db);
+			return issueToken(
+				stores.tokens,
+				{ email, userId, next: null, salt: await siteSalt(stores.state) },
+				now,
+			);
 		},
 		async dispose() {
 			await db.destroy();

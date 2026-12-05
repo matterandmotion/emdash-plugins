@@ -2,15 +2,19 @@
 
 export type ErrorCode =
 	| "NOT_CONFIGURED"
+	| "SIGN_IN_OFF"
+	| "SIGN_IN_UNAVAILABLE"
 	| "INVALID_EMAIL"
 	| "TURNSTILE_FAILED"
 	| "RATE_LIMITED"
+	| "SITE_RATE_LIMITED"
 	| "EMAIL_NOT_CONFIGURED"
 	| "SESSION_UNAVAILABLE"
 	| "INVALID_TOKEN"
 	| "TOKEN_EXPIRED"
 	| "SIGNUP_CLOSED"
 	| "ACCOUNT_DISABLED"
+	| "STAFF_SIGN_IN"
 	| "FOREIGN_ORIGIN"
 	| "EXPORT_RATE_LIMITED"
 	| "EXPORT_FAILED"
@@ -30,9 +34,13 @@ export type ErrorCode =
 
 export const MESSAGES: Record<ErrorCode, string> = {
 	NOT_CONFIGURED: "EmDash is not initialized.",
+	SIGN_IN_OFF: "Reader sign-in is turned off on this site.",
+	SIGN_IN_UNAVAILABLE: "Sign-in isn't available right now. Please try again in a few minutes.",
 	INVALID_EMAIL: "Enter a valid email address.",
 	TURNSTILE_FAILED: "The security check didn't pass. Please try again.",
 	RATE_LIMITED: "Too many sign-in requests. Please wait a little and try again.",
+	SITE_RATE_LIMITED:
+		"This site has sent a lot of sign-in emails in the last hour. Please try again later.",
 	EMAIL_NOT_CONFIGURED:
 		"Sign-in by email isn't available: this site has no email provider set up yet.",
 	SESSION_UNAVAILABLE: "Sign-in needs an Astro session driver.",
@@ -40,6 +48,8 @@ export const MESSAGES: Record<ErrorCode, string> = {
 	TOKEN_EXPIRED: "This sign-in link has expired.",
 	SIGNUP_CLOSED: "This address can't create an account here.",
 	ACCOUNT_DISABLED: "This account is disabled.",
+	STAFF_SIGN_IN:
+		"Staff accounts (Contributor and above) sign in through the admin, not with a reader link.",
 	FOREIGN_ORIGIN: "This form has to be sent from this site.",
 	EXPORT_RATE_LIMITED: "Too many exports. Please wait a little and try again.",
 	EXPORT_FAILED: "Your data couldn't be exported right now. Please try again later.",
