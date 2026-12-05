@@ -16,7 +16,14 @@
  * ```
  */
 import type { PublicTier } from "../astro/index";
-import { priceChoices, routeBase, signInUrl } from "../astro/ui";
+import {
+	CHECKOUT_ERRORS,
+	type GuestOption,
+	guestOffer,
+	priceChoices,
+	routeBase,
+	signInUrl,
+} from "../astro/ui";
 import "./payments.css";
 
 interface Labels {
@@ -44,8 +51,11 @@ interface Props {
 	/** The reader already subscribes through Stripe: the button opens the billing portal. */
 	manage?: boolean;
 	/** Guest checkout, from `getCheckoutOptions(Astro)?.guest` (or a boolean). */
-	guest?: boolean | { enabled: boolean; turnstile?: boolean } | null;
-	/** Cloudflare Turnstile site key, when guest checkout needs Turnstile. */
+	guest?: GuestOption;
+	/**
+	 * Cloudflare Turnstile site key, when guest checkout needs Turnstile.
+	 * Without it, such a site sends visitors to sign in instead.
+	 */
 	turnstileSiteKey?: string;
 	/** The sign-in page. Default "/sign-in". */
 	signInPath?: string;
@@ -88,23 +98,13 @@ const labels: Labels = {
 	...given,
 };
 const errors: Record<string, string> = {
-	"not-configured": "Payments aren't set up on this site yet.",
-	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
-	"stripe-error": "The payment provider didn't answer. Please try again.",
+	...CHECKOUT_ERRORS,
 	"unknown-tier": "This tier isn't available right now.",
 	"no-price": "This tier isn't available right now.",
 	"no-customer": "Your membership isn't billed through this site, so there's nothing to manage here.",
-	"turnstile-failed": "Please complete the check and try again.",
-	busy: "Many people are paying right now. Please try again in a few minutes.",
-	"guest-checkout-off": "Please sign in first.",
-	network: "Network error. Please check your connection and try again.",
 	...givenErrors,
 };
-const guestEnabled = typeof guest === "boolean" ? guest : Boolean(guest?.enabled);
-const turnstile =
-	guestEnabled && signedIn !== true && typeof guest === "object" && guest?.turnstile && turnstileSiteKey
-		? turnstileSiteKey
-		: null;
+const { enabled: guestEnabled, turnstile } = guestOffer(guest, turnstileSiteKey, signedIn);
 const choices = manage ? [] : priceChoices(tier.prices, locale);
 const group = `mm-payments-price-${tier.slug}-${Math.random().toString(36).slice(2, 8)}`;
 const signInHref = signInUrl(signInPath, returnPath);

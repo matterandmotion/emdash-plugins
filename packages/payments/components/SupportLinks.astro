@@ -1,0 +1,54 @@
+---
+/**
+ * Links to the creator's pages elsewhere: Patreon and Ko-fi, as the
+ * `patreonPageUrl` and `kofiPageUrl` settings give them
+ * (`getCheckoutOptions(Astro)?.links`). Renders nothing when neither is set.
+ *
+ * Safe on cached pages: site settings only, no script.
+ *
+ * ```astro
+ * ---
+ * const options = await getCheckoutOptions(Astro);
+ * ---
+ * <SupportLinks links={options?.links} />
+ * ```
+ */
+import { type PageLinks, pageLinks } from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	/** The Patreon link. */
+	patreon: string;
+	/** The Ko-fi link. */
+	kofi: string;
+}
+
+interface Props {
+	/** `getCheckoutOptions(Astro)?.links`, or your own `{ patreon, kofi }` (https only). */
+	links: Partial<PageLinks> | null | undefined;
+	labels?: Partial<Labels>;
+	class?: string;
+}
+
+const { links, labels: given = {}, class: className } = Astro.props;
+const labels: Labels = { patreon: "Join on Patreon", kofi: "Support on Ko-fi", ...given };
+const found = pageLinks(links);
+---
+
+{
+	found.length > 0 && (
+		<ul class:list={["mm-payments mm-payments-links", className]} data-mm-payments="support-links">
+			{found.map((link) => (
+				<li>
+					<a
+						class="mm-payments-button mm-payments-secondary"
+						href={link.href}
+						data-mm-payments-link={link.provider}
+					>
+						{labels[link.provider]}
+					</a>
+				</li>
+			))}
+		</ul>
+	)
+}

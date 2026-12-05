@@ -1,5 +1,6 @@
 import type { PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getCommentRule } from "../astro/index.js";
 import { linkedEmailKey } from "../src/links.js";
 import { createHost, routes, saveTier, type User } from "./host.js";
 
@@ -237,6 +238,137 @@ describe("a minimum tier for comments", () => {
 			user: supporter,
 		});
 		expect(again.status).toBe(201);
+	});
+});
+
+describe("the comment rule for pages (comments/rule, getCommentRule)", () => {
+	/**
+	 * An `Astro` whose in-process route calls reach the test host, as
+	 * `locals.emdash.handlePluginApiRoute` does on a site (as an admin here:
+	 * the test host checks the route's permission, which in-process calls skip).
+	 */
+	const page = (fail = false) => ({
+		locals: {
+			emdash: {
+				handlePluginApiRoute: async (
+					_pluginId: string,
+					_method: string,
+					path: string,
+					request: Request,
+				) => {
+					if (fail) throw new Error("plugin unavailable");
+					const answer = await api.asAdmin(path.slice(1), await request.json());
+					return answer.status === 200
+						? { success: true, data: answer.body }
+						: { success: false, data: undefined };
+				},
+			},
+		},
+	});
+
+	async function chapter() {
+		await host.fixtures.collection({
+			slug: "chapters",
+			label: "Chapters",
+			commentsEnabled: true,
+			commentsModeration: "none",
+			fields: [{ slug: "title", label: "Title", type: "string" }],
+		});
+		return (
+			await host.fixtures.content("chapters", {
+				slug: "one",
+				status: "published",
+				data: { title: "One" },
+			})
+		).id;
+	}
+
+	async function submit(contentId: string, user: User) {
+		const response = await host.actions.comments.submit({
+			collection: "chapters",
+			contentId,
+			authorName: user.name ?? "Reader",
+			authorEmail: user.email,
+			body: "Hello",
+			user,
+		});
+		return response.status;
+	}
+
+	it("names the tier a listed collection needs, and leaves other collections open", async () => {
+		await setup({ supporterCommentCollections: "chapters", supporterCommentTier: "patron" });
+		expect((await api.asAdmin("comments/rule", { collection: "chapters" })).body).toMatchObject({
+			supportersOnly: true,
+			tier: { slug: "patron", name: "Patron", rank: 2, refs: ["stripe:price_patron"] },
+			minRank: 2,
+		});
+		const rule = await getCommentRule(page(), "chapters");
+		expect(rule).toEqual({
+			supportersOnly: true,
+			tier: {
+				slug: "patron",
+				name: "Patron",
+				rank: 2,
+				description: null,
+				stripePrices: ["price_patron"],
+				patreonTiers: [],
+				kofiTiers: [],
+				prices: [
+					{ id: "price_patron", amount: null, currency: null, interval: null, intervalCount: null },
+				],
+			},
+			minRank: 2,
+		});
+		expect(await getCommentRule(page(), "posts")).toEqual({
+			supportersOnly: false,
+			tier: null,
+			minRank: 0,
+		});
+		// Anything but a collection slug is a collection no rule lists.
+		expect((await api.asAdmin("comments/rule", { collection: 7 })).body).toEqual({
+			supportersOnly: false,
+			tier: null,
+			minRank: 0,
+		});
+	});
+
+	it("asks for any tier when the setting names none", async () => {
+		await setup({ supporterCommentCollections: "chapters, notes" });
+		expect(await getCommentRule(page(), "notes")).toEqual({
+			supportersOnly: true,
+			tier: null,
+			minRank: 1,
+		});
+	});
+
+	it("lets nobody but staff through when the tier doesn't exist, as the hook does", async () => {
+		await setup({ supporterCommentCollections: "chapters", supporterCommentTier: "gold" });
+		expect((await api.asAdmin("comments/rule", { collection: "chapters" })).body).toEqual({
+			supportersOnly: true,
+			tier: null,
+			minRank: null,
+		});
+		expect(await getCommentRule(page(), "chapters")).toEqual({
+			supportersOnly: true,
+			tier: null,
+			minRank: Number.POSITIVE_INFINITY,
+		});
+		const id = await chapter();
+		expect(await submit(id, supporter)).toBe(403);
+		expect(await submit(id, editor)).toBe(201);
+	});
+
+	it("is hub-only, and open when the plugin can't be reached", async () => {
+		await setup({ supporterCommentCollections: "chapters" });
+		expect((await api.asUser(supporter, "comments/rule", { collection: "chapters" })).status).toBe(
+			403,
+		);
+		expect((await api.asUser(null, "comments/rule", { collection: "chapters" })).status).toBe(401);
+		expect(await getCommentRule(page(true), "chapters")).toEqual({
+			supportersOnly: false,
+			tier: null,
+			minRank: 0,
+		});
 	});
 });
 

@@ -1,19 +1,20 @@
 /**
  * Site-side helpers: ask the plugin, in-process, whether the signed-in reader
- * holds a tier or a product, list the tiers, products and tip options for a
- * support page, read the supporter wall, read the signed-in reader's
- * memberships and linked emails for an account page, and check a private
- * feed's token. They call the plugin's routes in-process; the hub-only ones
- * readers can't reach over HTTP.
+ * holds a tier or a product, list the tiers, products, tip options and the
+ * creator's pages elsewhere for a support page, read the supporter wall and
+ * the supporter-only comment rule, read the signed-in reader's memberships
+ * and linked emails for an account page, and check a private feed's token.
+ * They call the plugin's routes in-process; the hub-only ones readers can't
+ * reach over HTTP.
  *
  * A page whose content depends on the reader must never be cached: call
  * `noStore(Astro)` and give it no route cache rule.
  *
  * Shipped as TypeScript source; the site's Vite compiles it.
  */
-import type { MembershipInfo, PriceInfo } from "./ui";
+import type { MembershipInfo, PageLinks, PriceInfo } from "./ui";
 
-export type { MembershipInfo, PriceInfo } from "./ui";
+export type { MembershipInfo, PageLinks, PriceInfo } from "./ui";
 
 /** The parts of the `Astro` global the helpers use. */
 export interface AstroLike {
@@ -75,6 +76,12 @@ export interface CheckoutOptions {
 	tip: { min: number; max: number; presets: number[] };
 	/** Whether readers who aren't signed in can pay, and whether they need a Turnstile token. */
 	guest: { enabled: boolean; turnstile: boolean };
+	/**
+	 * The creator's public Patreon and Ko-fi pages (`https://` addresses from
+	 * the `patreonPageUrl` and `kofiPageUrl` settings), null when unset.
+	 * `SupportLinks` links to them.
+	 */
+	links: PageLinks;
 	products: Array<{
 		slug: string;
 		name: string;
@@ -231,54 +238,118 @@ function refsOf(refs: string[], provider: string): string[] {
 	return refs.filter((ref) => ref.startsWith(prefix)).map((ref) => ref.slice(prefix.length));
 }
 
+/** A tier as the plugin stores it (`tiers/list`, `comments/rule`). */
+interface StoredTier {
+	slug: string;
+	name: string;
+	rank: number;
+	description: string | null;
+	refs: string[];
+	prices?: Record<string, Omit<PriceInfo, "id">>;
+}
+
+function publicTier(tier: StoredTier): PublicTier {
+	const stripePrices = refsOf(tier.refs, "stripe");
+	return {
+		slug: tier.slug,
+		name: tier.name,
+		rank: tier.rank,
+		description: tier.description,
+		stripePrices,
+		patreonTiers: refsOf(tier.refs, "patreon"),
+		kofiTiers: refsOf(tier.refs, "kofi").filter((name) => !name.startsWith("shop:")),
+		prices: stripePrices.map((id) => {
+			const known = tier.prices?.[id];
+			return {
+				id,
+				amount: known?.amount ?? null,
+				currency: known?.currency ?? null,
+				interval: known?.interval ?? null,
+				intervalCount: known?.intervalCount ?? null,
+			};
+		}),
+	};
+}
+
 /** The site's tiers, highest first, for a support page. Empty when unavailable. */
 export async function getTiers(
 	astro: AstroLike,
 	options: PaymentsOptions = {},
 ): Promise<PublicTier[]> {
-	const result = await hub<{
-		tiers: Array<{
-			slug: string;
-			name: string;
-			rank: number;
-			description: string | null;
-			refs: string[];
-			prices?: Record<string, Omit<PriceInfo, "id">>;
-		}>;
-	}>(astro, "tiers/list", {}, options);
-	return (result?.tiers ?? []).map((tier) => {
-		const stripePrices = refsOf(tier.refs, "stripe");
-		return {
-			slug: tier.slug,
-			name: tier.name,
-			rank: tier.rank,
-			description: tier.description,
-			stripePrices,
-			patreonTiers: refsOf(tier.refs, "patreon"),
-			kofiTiers: refsOf(tier.refs, "kofi").filter((name) => !name.startsWith("shop:")),
-			prices: stripePrices.map((id) => {
-				const known = tier.prices?.[id];
-				return {
-					id,
-					amount: known?.amount ?? null,
-					currency: known?.currency ?? null,
-					interval: known?.interval ?? null,
-					intervalCount: known?.intervalCount ?? null,
-				};
-			}),
-		};
-	});
+	const result = await hub<{ tiers: StoredTier[] }>(astro, "tiers/list", {}, options);
+	return (result?.tiers ?? []).map(publicTier);
 }
 
 /**
- * The currency, tip bounds and presets, products and guest checkout, for a
- * support page. Null when the plugin is unavailable.
+ * The currency, tip bounds and presets, products, guest checkout and the
+ * creator's Patreon and Ko-fi pages, for a support page. Null when the
+ * plugin is unavailable.
  */
 export async function getCheckoutOptions(
 	astro: AstroLike,
 	options: PaymentsOptions = {},
 ): Promise<CheckoutOptions | null> {
-	return hub<CheckoutOptions>(astro, "checkout/options", {}, options);
+	const result = await hub<CheckoutOptions>(astro, "checkout/options", {}, options);
+	// A plugin from before the page settings answers without `links`.
+	return result ? { ...result, links: result.links ?? { patreon: null, kofi: null } } : null;
+}
+
+// ---------------------------------------------------------------------------
+// Supporter-only comments
+
+export interface CommentRule {
+	/** Whether only supporters (and staff: Contributors and above) may comment on the collection. */
+	supportersOnly: boolean;
+	/** The tier they need, or a higher one; null for any tier (and when `minRank` is Infinity). */
+	tier: PublicTier | null;
+	/**
+	 * The rank a commenter's best tier needs, counting a reader without a tier
+	 * as 0: 0 when anyone may comment, 1 for any tier (ranks start at 1), the
+	 * tier's rank, and `Infinity` when the setting names a tier that doesn't
+	 * exist, which lets nobody but staff through, as the plugin does.
+	 */
+	minRank: number;
+}
+
+const COMMENTS_OPEN: CommentRule = { supportersOnly: false, tier: null, minRank: 0 };
+
+/**
+ * Whether comments on `collection` are for supporters only, and which tier
+ * they need: the `supporterCommentCollections` and `supporterCommentTier`
+ * settings as the plugin's `comment:beforeCreate` hook enforces them (the
+ * hook's own cached rule, so a changed setting shows within 30 seconds). One
+ * in-process call, with nothing about the reader, so cached pages can use it
+ * to tell readers before they type; the hook still decides each comment.
+ * When the plugin can't be reached: `supportersOnly: false` (show the plain
+ * form; the hook, if it runs, still refuses).
+ *
+ * ```astro
+ * ---
+ * const rule = await getCommentRule(Astro, "chapters");
+ * ---
+ * {rule.supportersOnly && <p>Comments here are for supporters{rule.tier && ` (${rule.tier.name} or higher)`}.</p>}
+ * ```
+ */
+export async function getCommentRule(
+	astro: AstroLike,
+	collection: string,
+	options: PaymentsOptions = {},
+): Promise<CommentRule> {
+	const result = await hub<{
+		supportersOnly?: unknown;
+		tier?: StoredTier | null;
+		minRank?: unknown;
+	}>(astro, "comments/rule", { collection }, options);
+	if (result?.supportersOnly !== true) return { ...COMMENTS_OPEN };
+	const minRank =
+		typeof result.minRank === "number" && Number.isFinite(result.minRank)
+			? result.minRank
+			: Number.POSITIVE_INFINITY;
+	return {
+		supportersOnly: true,
+		tier: result.tier && minRank !== Number.POSITIVE_INFINITY ? publicTier(result.tier) : null,
+		minRank,
+	};
 }
 
 /**

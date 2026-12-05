@@ -151,6 +151,12 @@
 				"label": "Patreon campaign ID",
 				"description": "Your campaign's numeric ID. The patreon/campaigns admin route lists it once the access token is saved."
 			},
+			"patreonPageUrl": {
+				"type": "url",
+				"label": "Your Patreon page",
+				"description": "Optional. The address of your public Patreon page (https:// only). Support pages link to it (\"Join on Patreon\").",
+				"placeholder": "https://www.patreon.com/yourname"
+			},
 			"linkConfirmPath": {
 				"type": "string",
 				"label": "Linked email confirmation page",
@@ -196,6 +202,12 @@
 				"type": "secret",
 				"label": "Ko-fi verification token",
 				"description": "From Ko-fi's webhooks page (ko-fi.com/manage/webhooks, under Advanced). Ko-fi sends it with every payment."
+			},
+			"kofiPageUrl": {
+				"type": "url",
+				"label": "Your Ko-fi page",
+				"description": "Optional. The address of your public Ko-fi page (https:// only). Support pages link to it (\"Support on Ko-fi\").",
+				"placeholder": "https://ko-fi.com/yourname"
 			},
 			"supporterWall": {
 				"type": "boolean",

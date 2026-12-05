@@ -16,7 +16,7 @@
  * ```
  */
 import type { CheckoutOptions } from "../astro/index";
-import { formatAmount, routeBase, signInUrl } from "../astro/ui";
+import { CHECKOUT_ERRORS, formatAmount, guestOffer, routeBase, signInUrl } from "../astro/ui";
 import "./payments.css";
 
 interface Labels {
@@ -46,7 +46,10 @@ interface Props {
 	options: Pick<CheckoutOptions, "stripe" | "currency" | "tip" | "guest"> | null;
 	/** Whether a reader is signed in. Leave it out on cached pages: the click asks the server. */
 	signedIn?: boolean;
-	/** Cloudflare Turnstile site key, when guest checkout needs Turnstile. */
+	/**
+	 * Cloudflare Turnstile site key, when guest checkout needs Turnstile.
+	 * Without it, such a site sends visitors to sign in instead.
+	 */
 	turnstileSiteKey?: string;
 	/** Offer the message field. Default true. */
 	message?: boolean;
@@ -93,23 +96,13 @@ const labels: Labels = {
 	...given,
 };
 const errors: Record<string, string> = {
+	...CHECKOUT_ERRORS,
 	"invalid-amount": labels.invalidAmount,
 	"invalid-message": "The message is too long: 500 characters at most.",
-	"not-configured": "Payments aren't set up on this site yet.",
-	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
-	"stripe-error": "The payment provider didn't answer. Please try again.",
-	"turnstile-failed": "Please complete the check and try again.",
-	busy: "Many people are paying right now. Please try again in a few minutes.",
-	"guest-checkout-off": "Please sign in first.",
-	network: "Network error. Please check your connection and try again.",
 	...givenErrors,
 };
 const available = Boolean(options?.stripe);
-const guestEnabled = Boolean(options?.guest.enabled);
-const turnstile =
-	guestEnabled && signedIn !== true && options?.guest.turnstile && turnstileSiteKey
-		? turnstileSiteKey
-		: null;
+const { enabled: guestEnabled, turnstile } = guestOffer(options?.guest, turnstileSiteKey, signedIn);
 const presets = options?.tip.presets ?? [];
 const uid = Math.random().toString(36).slice(2, 8);
 const signInHref = signInUrl(signInPath, returnPath);

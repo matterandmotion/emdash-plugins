@@ -2,7 +2,7 @@
 
 Supporter tiers and access for any [EmDash CMS](https://github.com/emdash-cms/emdash) site. Readers subscribe through Stripe, pledge on Patreon or join on Ko-fi, tip, or buy things once; the plugin keeps a ledger of who supports at which tier and who bought what, and the site asks it one question before showing anything gated: does this reader hold this tier, or own this product?
 
-> **Status: pre-release (0.x).** Stripe subscriptions, tips and purchases (also for guests), refunds and disputes, Patreon memberships, Ko-fi, linked emails, the supporters list, access granted by hand, the admin pages and dashboard widget, supporter-only comments, private supporter feeds and the site components (support button, tip jar, locked panel, account sections) work. Settings and routes may change between minor versions.
+> **Status: pre-release (0.x).** Stripe subscriptions, tips and purchases (also for guests), refunds and disputes, Patreon memberships, Ko-fi, linked emails, the supporters list, access granted by hand, the admin pages and dashboard widget, supporter-only comments, private supporter feeds and the site components (support button, buy button, tip jar, links to your Patreon and Ko-fi pages, locked panel, account sections) work. Settings and routes may change between minor versions.
 
 ```
 pnpm add @matterandmotion/emdash-payments
@@ -283,12 +283,16 @@ import { getAccess, getCheckoutOptions, getSupporterWall, noStore } from "@matte
 
 noStore(Astro);
 const owned = await getAccess(Astro, { product: "artbook" }); // reason "no-product" or "unknown-product" when not
-const options = await getCheckoutOptions(Astro); // currency, tip bounds and presets, products, guest checkout
+const options = await getCheckoutOptions(Astro); // currency, tip bounds and presets, products, guest checkout, links
 const wall = await getSupporterWall(Astro, { limit: 12 }); // [{ name, message }], empty unless turned on
 ---
 ```
 
 The wall's names and messages come from supporters: render them as text (Astro's `{…}` escapes them), never as HTML.
+
+`options.links` is `{ patreon, kofi }`: the addresses of your public Patreon and Ko-fi pages from the `patreonPageUrl` and `kofiPageUrl` settings (`https://` only; null when unset), for "Join on Patreon" links. `SupportLinks` renders them.
+
+**Building your own components.** `@matterandmotion/emdash-payments/astro/ui` is the logic the components use, with no DOM, for your own scripts and markup: `routeBase(pluginId)`, `signInUrl`, `callRoute` (a plugin route with the reader's session), `startCheckout` and `openPortal` (the components' checkout steps: the reader's route, then the portal, guest checkout or the sign-in page), `guestOffer` (whether guest checkout can work on this page), `errorText` and `CHECKOUT_ERRORS` (the components' default messages for the checkout error codes), `formatAmount`, `parseAmount`, `priceChoices`, `membershipState`, `formatDate`, `pageLinks` and `httpsUrl`. It's TypeScript source, like `/astro`, and safe in the browser.
 
 ## Supporter-only comments
 
@@ -299,6 +303,20 @@ List collections in the *Supporter-only comments* setting (`supporterCommentColl
 Anonymous comments and readers without the tier are refused. Comments on other collections are untouched. The rule is a `comment:beforeCreate` hook, which EmDash runs for every comment, staff included (its event names the collection and the commenter's user ID; the hook reads the user's role and account email with `users:read`).
 
 **What the commenter sees.** EmDash answers a refused comment with `403` and `{ "error": { "code": "COMMENT_REJECTED", "message": "Comment was rejected" } }`; EmDash's `<CommentForm>` shows that message under the form (or its `labels.error`, which replaces every error message). Tell readers before they type, for example with a line above the form on those collections ("Comments here are for supporters"), or show the form only to supporters on a page you don't cache (`getAccess(Astro)`).
+
+**The rule on a page.** `getCommentRule(Astro, collection)` tells a page what the hook enforces there, in one in-process call (`comments/rule`) with nothing about the reader, so cached pages can use it:
+
+```astro
+---
+import { getCommentRule } from "@matterandmotion/emdash-payments/astro";
+
+const rule = await getCommentRule(Astro, "chapters");
+// { supportersOnly: boolean, tier: PublicTier | null, minRank: number }
+---
+{rule.supportersOnly && <p>Comments here are for supporters{rule.tier && ` (${rule.tier.name} or higher)`}.</p>}
+```
+
+`minRank` is the rank a commenter's best tier needs, counting a reader without a tier as 0: `0` when the collection isn't listed (anyone), `1` for any tier, the tier's rank when *Tier needed to comment* names one, and `Infinity` when it names a tier that doesn't exist (the hook then lets nobody but staff through, and `tier` is null). A page's script can compare it with the reader's best rank from `access/me`; staff (Contributors and above) always pass. It reads the same cached rule as the hook, so it follows a changed setting within 30 seconds, plus however long the page is cached. When the plugin can't be reached it answers `supportersOnly: false`; the hook still decides each comment.
 
 **Readers need a name to comment.** For a signed-in user, EmDash's `<CommentForm>` (1.7.0) sends the account's name as the author name and shows no name field, and the comment API requires one: accounts without a name (such as `emdash-readers` sign-ups) get `400 VALIDATION_ERROR` ("Invalid request data") before this rule runs.
 
@@ -364,27 +382,33 @@ Framework-free `.astro` components with small scripts, for the site's support an
 | Component | Use it on | What it shows |
 |---|---|---|
 | `SupportButton` | any page, cached or not | One tier's button: Stripe Checkout (`checkout/create`), with a monthly/yearly choice when the tier has both prices; the billing portal for readers who already subscribe through Stripe; guest checkout or the sign-in page for signed-out visitors. |
+| `BuyButton` | any page, cached or not | One product's button: Stripe Checkout (`checkout/product`); guest checkout or the sign-in page for signed-out visitors. |
 | `TipJar` | any page, cached or not | The suggested tips, another amount and an optional message (`checkout/tip`, or `checkout/guest` for guests). |
+| `SupportLinks` | any page, cached or not | Links to your Patreon and Ko-fi pages (`getCheckoutOptions(Astro)?.links`); nothing when neither is set. No script. |
 | `Locked` | any page (only its sign-in link follows `signedIn`) | The "for supporters" panel: the tier, a support link and a sign-in link. It takes nothing of the locked entry. |
 | `Memberships` | **uncached pages only** (`noStore(Astro)`) | The reader's memberships (`access/me`): tier, where it's paid, renews or ends; **Manage billing** (Stripe's portal); links to manage Patreon and Ko-fi memberships; purchases. |
 | `LinkedEmails` | **uncached pages only** | The reader's linked addresses and open requests, the add form (`emails/link`), remove buttons (`emails/unlink`) and the supporter-emails choice (`emails/preferences`). |
 | `PrivateFeed` | the account page (its markup holds no token) | A button that reveals the reader's feed URL (`feeds/token`), with copy, **Get a new address** (rotate) and **Turn off** (revoke). |
 | `EmailConfirm` | the `linkConfirmPath` page (`/account/emails/confirm`), uncached | The button that confirms a linked email (`emails/confirm`); signed-out readers get a sign-in link that returns to the page (with the token). Signed in, the token stays in the address bar, never in the markup. |
 
-`SupportButton`, `TipJar` and `Locked` hold nothing about the reader, so they're safe on cached pages: the click asks the server who is signed in (a `401` from the reader's route means signed out), and `signedIn` only skips that request and the sign-in hint. The account components render the signed-in reader's data on the server: put them only on pages that send `Cache-Control: private, no-store` and have no route cache rule. Signed out, they render a short "sign in" line and nothing else.
+`SupportButton`, `BuyButton`, `TipJar`, `SupportLinks` and `Locked` hold nothing about the reader, so they're safe on cached pages: the click asks the server who is signed in (a `401` from the reader's route means signed out), and `signedIn` only skips that request and the sign-in hint. The account components render the signed-in reader's data on the server: put them only on pages that send `Cache-Control: private, no-store` and have no route cache rule. Signed out, they render a short "sign in" line and nothing else.
 
 ```astro
 ---
 // src/pages/support.astro
 import { getAccess, getCheckoutOptions, getTiers, noStore } from "@matterandmotion/emdash-payments/astro";
+import BuyButton from "@matterandmotion/emdash-payments/components/BuyButton.astro";
 import SupportButton from "@matterandmotion/emdash-payments/components/SupportButton.astro";
+import SupportLinks from "@matterandmotion/emdash-payments/components/SupportLinks.astro";
 import TipJar from "@matterandmotion/emdash-payments/components/TipJar.astro";
 
 noStore(Astro);
 const [tiers, access, options] = await Promise.all([getTiers(Astro), getAccess(Astro), getCheckoutOptions(Astro)]);
 ---
 {tiers.map((tier) => <SupportButton tier={tier} signedIn={access.signedIn} guest={options?.guest} />)}
+{options?.products.map((product) => <BuyButton product={product} signedIn={access.signedIn} guest={options.guest} />)}
 <TipJar options={options} signedIn={access.signedIn} />
+<SupportLinks links={options?.links} />
 ```
 
 ```astro
@@ -423,11 +447,22 @@ Every component also takes `pluginId` (`r_…` for registry installs; default `m
 | `signedIn` | unknown | `access.signedIn`. Leave it out on cached pages. |
 | `manage` | `false` | The button opens the billing portal (the reader holds the tier through Stripe: `getMyAccess(Astro)`'s `canManage`). A reader who subscribes through Stripe lands in the portal anyway. |
 | `guest` | off | `getCheckoutOptions(Astro)?.guest` (`{ enabled, turnstile }`) or a boolean. |
-| `turnstileSiteKey` | — | Your Turnstile site key, when guest checkout needs Turnstile. Loads Cloudflare's Turnstile script, the only external asset any component loads. |
+| `turnstileSiteKey` | — | Your Turnstile site key, when guest checkout needs Turnstile. Loads Cloudflare's Turnstile script, the only external asset any component loads. Without it, a site that needs Turnstile sends signed-out visitors to sign in instead (the check could never pass). |
 | `signInPath`, `returnPath` | `/sign-in`, this page | Signed-out visitors go to `<signInPath>?next=<returnPath>`. |
 | `locale` | the server's | For the prices. |
 
 Labels: `support` ("Support as <tier>"), `manage`, `billing`, `monthly`, `yearly`, `working`, `signIn`, `error`.
+
+**`BuyButton`**
+| Prop | Default | |
+|---|---|---|
+| `product` | required | A product from `getCheckoutOptions(Astro)?.products`, or any `{ slug, name }`. |
+| `price` | its first | One of the product's Stripe prices (`stripePrices`). |
+| `signedIn` | unknown | `access.signedIn`. Leave it out on cached pages. |
+| `owned` | `false` | The reader owns the product (`getMyAccess(Astro)`'s `products`, or `getAccess(Astro, { product })`): the `owned` line instead of the button. Only on pages you don't cache; elsewhere a reader who owns it gets the `already-owned` message. |
+| `guest`, `turnstileSiteKey`, `signInPath`, `returnPath` | | As for `SupportButton`. |
+
+Labels: `buy` ("Buy <product>"), `owned`, `working`, `signIn`, `error`.
 
 **`TipJar`**
 | Prop | Default | |
@@ -437,6 +472,8 @@ Labels: `support` ("Support as <tier>"), `manage`, `billing`, `monthly`, `yearly
 | `message` | `true` | Offer the message field (500 characters at most). |
 
 Labels: `amount`, `other`, `otherField` ("Amount in USD"), `message`, `messageHint`, `submit`, `working`, `signIn`, `unavailable`, `invalidAmount` (names the bounds), `error`. Amounts typed in the other field are in the currency's main unit (`7.50`); the tip jar converts them.
+
+**`SupportLinks`**: `links` (required: `getCheckoutOptions(Astro)?.links`, or your own `{ patreon, kofi }`; only `https://` addresses are linked; null or none set renders nothing). Labels: `patreon` ("Join on Patreon"), `kofi` ("Support on Ko-fi"). It takes `class`, but no `pluginId` or `errors`.
 
 **`Locked`**
 | Prop | Default | |
@@ -474,7 +511,7 @@ Labels: `intro`, `account` (`{email}`), `confirmed`, `pending` (`{date}`), `remo
 
 **`EmailConfirm`**: `signedIn` (default: `Astro.locals.user`), `accountPath` (`/account`), `signInPath`, `headingLevel` (`1`; `0` for none). Labels: `title`, `intro`, `confirm`, `working`, `done` (`{email}`), `account`, `signedOut`, `signIn`, `missing`, `error`.
 
-**Error codes** (the `errors` prop's keys): the routes' codes (`not-configured`, `rate-limited`, `stripe-error`, `unknown-tier`, `no-price`, `no-customer`, `invalid-amount`, `invalid-message`, `turnstile-failed`, `busy`, `guest-checkout-off`, `invalid-email`, `own-email`, `email-not-configured`, `too-many`, `send-failed`, `invalid-token`, `expired`, `linked-elsewhere`, `sign-in`), EmDash's (such as `STORAGE_INDEXES_NOT_READY`), and `network`. Anything without a message gets the `error` label.
+**Error codes** (the `errors` prop's keys): the routes' codes (`not-configured`, `rate-limited`, `stripe-error`, `unknown-tier`, `unknown-product`, `no-price`, `already-owned`, `no-customer`, `invalid-amount`, `invalid-message`, `turnstile-failed`, `busy`, `guest-checkout-off`, `invalid-email`, `own-email`, `email-not-configured`, `too-many`, `send-failed`, `invalid-token`, `expired`, `linked-elsewhere`, `sign-in`), EmDash's (such as `STORAGE_INDEXES_NOT_READY`), and `network`. Anything without a message gets the `error` label. With guest checkout behind Turnstile, `SupportButton`, `BuyButton` and `TipJar` render the widget for visitors who may be signed out (given `turnstileSiteKey`), send its token as `turnstileToken`, and answer `turnstile-failed` (no token yet, or one siteverify refused) with "The security check didn't pass. Please complete it and try again.", resetting the widget for the next try.
 
 ### Styling
 
@@ -508,6 +545,7 @@ Without JavaScript the buttons do nothing (Stripe Checkout needs a request from 
 | `patreonAccessToken` | — | The creator's access token from Patreon's clients page. Secret. |
 | `patreonWebhookSecret` | — | The Patreon webhook's secret. Secret. |
 | `patreonCampaignId` | — | The campaign's numeric ID (`patreon/campaigns` lists it). |
+| `patreonPageUrl` | — | Your public Patreon page (`https://` only), returned by `checkout/options` for "Join on Patreon" links. Public. |
 | `linkConfirmPath` | `/account/emails/confirm` | The site page confirmation links open, with `?token=…`. |
 | `currency` | `usd` | The currency tips are paid in. |
 | `tipMin`, `tipMax` | `100`, `50000` | Tip bounds, in the currency's smallest unit. |
@@ -515,6 +553,7 @@ Without JavaScript the buttons do nothing (Stripe Checkout needs a request from 
 | `guestCheckoutsPerHour` | `30` | Guest checkouts the whole site may start an hour; `0` turns guest checkout off. |
 | `turnstileSecretKey` | — | Optional Cloudflare Turnstile secret; guest checkouts then need a token. Secret. |
 | `kofiVerificationToken` | — | The Ko-fi webhook's verification token. Secret. |
+| `kofiPageUrl` | — | Your public Ko-fi page (`https://` only), returned by `checkout/options`. Public. |
 | `supporterWall` | off | List public Ko-fi donations on `supporters/wall`. |
 | `supporterEmails` | on | Allow `supporters/list`. |
 | `supporterCommentCollections` | — | Collection slugs, separated by commas, where only supporters and staff may comment. Applies within 30 seconds. |
@@ -544,7 +583,8 @@ Without JavaScript the buttons do nothing (Stripe Checkout needs a request from 
 | `POST feeds/verify` | Hub-only | `{ token, tier?, product? }`: `{ ok: true, userId, tiers, products, readableTiers }` while the token's owner has access, else `{ ok: false }`. |
 | `POST access/check` | Hub-only | `{ userId, email?, tier?, product? }`: `{ allowed, reason, tiers }`. `email` must be one the reader has proven. |
 | `POST supporters/list` | Hub-only | `{ tier?, cursor? }`: current holders' user IDs and addresses, without readers who opted out. |
-| `POST checkout/options` | Hub-only | The currency, tip bounds and presets, products and guest checkout. |
+| `POST checkout/options` | Hub-only | The currency, tip bounds and presets, products, guest checkout, and `links` (`{ patreon, kofi }`, your public pages). |
+| `POST comments/rule` | Hub-only | `{ collection }`: `{ supportersOnly, tier, minRank }`, the supporter-only comment rule there as the hook enforces it (`minRank` null when the setting names a tier that doesn't exist). Nothing about any reader. |
 | `POST account/export` | Hub-only | `{ userId, email? }`: the reader's customers, memberships, orders, linked emails, preferences, and whether a private feed exists (`privateFeed: { exists, createdAt }`, never the token). `truncated: true` when there was more than one call can read (hundreds of grants or orders). |
 | `POST account/purge` | Hub-only | `{ userId, email? }`: cancels the reader's live Stripe subscriptions, then deletes their memberships, replaces their orders with anonymised totals (amount, currency, kind, status and day), and deletes their customers, linked emails, preferences and feed token, keeping the tombstones described under "Data and limits". A reader with more than one call can do answers `{ ok: false, error: "incomplete", deleted }` (what it did so far); call it again until it answers `ok` (`emdash-readers` does). If a cancellation fails it answers `stripe-error` and deletes only the memberships it cancelled. Cancels nothing on Patreon or Ko-fi. |
 | `POST tiers/list` | Hub-only, admins | The tiers, highest first. |
@@ -577,7 +617,7 @@ Hub-only routes need `plugins:manage`, which readers never have; site code calls
 - **Stripe API:** requests pin API version `2025-03-31.basil`; webhook payloads may use any version.
 - **Patreon API:** v2 (`www.patreon.com/api/oauth2/v2`): one member read per webhook, and pages of 100 members for the nightly check, which keeps its cursor in KV and reads up to five pages a run, a run a minute, until the campaign is done. It stays within a sandboxed plugin's 30 calls a run.
 - **Rate limits:** a reader can start 20 checkouts (of any kind) or portal sessions an hour, and make 5 link requests an hour; guests 5 checkouts an hour per network, and `guestCheckoutsPerHour` site-wide. Expired windows are deleted by the hourly sweep, 100 a round for as long as its call budget lasts.
-- **Sandbox budget:** every route, webhook and hook, and every admin page and action, stays within a sandboxed plugin's 30 bridge calls, counted in the tests, including retries after a concurrent write (the busiest are the hourly sweep with everything to do, 25; one `account/purge` call, 23 for a reader with 150 orders, 60 customers and 120 grants, 18 with one live subscription and 20 orders; saving a tier with 20 new Stripe prices, 17; a Stripe purchase webhook, 15; `checkout/guest`, 13; `webhooks/patreon`, 12; `feeds/verify` takes 8, and the comment hook 0 on other collections once cached, up to 7 on listed ones).
+- **Sandbox budget:** every route, webhook and hook, and every admin page and action, stays within a sandboxed plugin's 30 bridge calls, counted in the tests, including retries after a concurrent write (the busiest are the hourly sweep with everything to do, 25; one `account/purge` call, 23 for a reader with 150 orders, 60 customers and 120 grants, 18 with one live subscription and 20 orders; saving a tier with 20 new Stripe prices, 17; a Stripe purchase webhook, 15; `checkout/guest`, 13; `webhooks/patreon`, 12; `feeds/verify` takes 8, the comment hook 0 on other collections once cached, up to 7 on listed ones, and `comments/rule` up to 2).
 - **Cron:** an hourly sweep marks lapsed memberships ended (12 a run) and deletes old events, expired link requests, expired tombstones and expired rate-limit windows, within 26 bridge calls; the widget's figures are counted hourly (at :40, 1,000 memberships a run, continued a minute later until done) and kept in KV; the Patreon check runs nightly at 03:15 UTC.
 - Capabilities: `network:request` (`api.stripe.com`, `www.patreon.com`, and `challenges.cloudflare.com` for Turnstile), `email:send` (confirmation links, through the site's email settings) and `users:read` (the commenter's or feed owner's role and account email, for supporter-only comments and private feeds). Ko-fi needs no API calls.
 

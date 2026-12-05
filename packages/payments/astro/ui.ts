@@ -34,6 +34,67 @@ export function feedUrl(origin: string, feedPath: string, token: string): string
 	return url.href;
 }
 
+/** An `https://` address with a host, or null: what the components link to off the site. */
+export function httpsUrl(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!/^https:\/\/[^\s/?#]+\S*$/i.test(trimmed)) return null;
+	try {
+		const url = new URL(trimmed);
+		return url.protocol === "https:" && url.hostname && !url.username && !url.password
+			? trimmed
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Guest checkout and the creator's pages elsewhere
+
+/** Guest checkout as `getCheckoutOptions(Astro)?.guest` gives it, or a boolean. */
+export type GuestOption = boolean | { enabled: boolean; turnstile?: boolean } | null | undefined;
+
+/**
+ * How a component offers guest checkout. On when the site allows it, and,
+ * when the site needs a Turnstile token, only with a site key: without the
+ * widget the check can never pass, so visitors are sent to sign in instead.
+ * `turnstile` is the site key for the widget, unless the reader is known to
+ * be signed in.
+ */
+export function guestOffer(
+	guest: GuestOption,
+	turnstileSiteKey: string | null | undefined,
+	signedIn?: boolean,
+): { enabled: boolean; turnstile: string | null } {
+	const allowed = typeof guest === "boolean" ? guest : Boolean(guest?.enabled);
+	const needsTurnstile = typeof guest === "object" && guest !== null && guest.turnstile === true;
+	const siteKey = typeof turnstileSiteKey === "string" ? turnstileSiteKey.trim() : "";
+	const enabled = allowed && (!needsTurnstile || siteKey !== "");
+	return {
+		enabled,
+		turnstile: enabled && needsTurnstile && signedIn !== true ? siteKey : null,
+	};
+}
+
+/** The creator's public pages elsewhere (`getCheckoutOptions(Astro)?.links`). */
+export interface PageLinks {
+	patreon: string | null;
+	kofi: string | null;
+}
+
+/** The pages that are set (and `https://`), Patreon first. */
+export function pageLinks(
+	links: Partial<PageLinks> | null | undefined,
+): Array<{ provider: keyof PageLinks; href: string }> {
+	const found: Array<{ provider: keyof PageLinks; href: string }> = [];
+	for (const provider of ["patreon", "kofi"] as const) {
+		const href = httpsUrl(links?.[provider]);
+		if (href) found.push({ provider, href });
+	}
+	return found;
+}
+
 // ---------------------------------------------------------------------------
 // Money
 
@@ -218,6 +279,23 @@ export async function callRoute(
 	}
 	return json?.data ?? { ok: false, error: "unexpected" };
 }
+
+/**
+ * Default messages for the error codes every checkout can answer
+ * (`checkout/create`, `checkout/product`, `checkout/tip`, `checkout/guest`),
+ * shared by `SupportButton`, `BuyButton` and `TipJar`; each adds its own and
+ * the site's `errors` replace any of them. `turnstile-failed` means the
+ * guest checkout's Turnstile token was missing, used or refused.
+ */
+export const CHECKOUT_ERRORS: Readonly<Record<string, string>> = Object.freeze({
+	"not-configured": "Payments aren't set up on this site yet.",
+	"rate-limited": "Too many attempts. Please wait a few minutes and try again.",
+	"stripe-error": "The payment provider didn't answer. Please try again.",
+	"turnstile-failed": "The security check didn't pass. Please complete it and try again.",
+	busy: "Many people are paying right now. Please try again in a few minutes.",
+	"guest-checkout-off": "Please sign in first.",
+	network: "Network error. Please check your connection and try again.",
+});
 
 /** Readable text for a route's error code, from the component's messages. */
 export function errorText(

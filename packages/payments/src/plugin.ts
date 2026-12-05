@@ -15,7 +15,7 @@ import {
 } from "./admin.js";
 import { adminRoute } from "./admin-ui.js";
 import { guestCheckout, openPortal, startCheckout, startProduct, startTip } from "./checkout.js";
-import { supporterCommentHook } from "./comments.js";
+import { commentRuleRoute, supporterCommentHook } from "./comments.js";
 import { allProducts, allTiers, Calls, isRecord, stores } from "./context.js";
 import { confirmLink, listEmails, pruneLinkRequests, requestLink, unlinkEmail } from "./emails.js";
 import { feedToken, revokeFeedToken, verifyFeedToken } from "./feeds.js";
@@ -384,11 +384,25 @@ const plugin: SandboxedPlugin = {
 			handler: (routeCtx, ctx) => deleteProduct(inputOf(routeCtx), ctx),
 		},
 
-		/** Hub-only: the currency, tip bounds and presets, products and guest checkout, for support pages. */
+		/**
+		 * Hub-only: the currency, tip bounds and presets, products, guest
+		 * checkout and the creator's Patreon and Ko-fi pages, for support pages.
+		 */
 		"checkout/options": {
 			permission: "plugins:manage",
 			methods: ["POST"],
 			handler: (_routeCtx, ctx) => checkoutOptions(ctx),
+		},
+
+		/**
+		 * Hub-only (pages call it in-process, cached ones too): `{ collection }` →
+		 * `{ supportersOnly, tier, minRank }`, the supporter-only comment rule there
+		 * as the `comment:beforeCreate` hook enforces it. Nothing about any reader.
+		 */
+		"comments/rule": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (routeCtx, ctx) => commentRuleRoute(inputOf(routeCtx), ctx),
 		},
 
 		/** Admin: a reader's grants `{ userId?, email? }`, with their keys and revocations. */

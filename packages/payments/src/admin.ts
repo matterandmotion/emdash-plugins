@@ -165,7 +165,10 @@ export async function deleteProduct(input: Record<string, unknown>, ctx: PluginC
 	return { ok: true, deleted };
 }
 
-/** Hub-only: what a support page needs to offer tips, purchases and guest checkout. */
+/**
+ * Hub-only: what a support page needs to offer tips, purchases and guest
+ * checkout, and the creator's pages elsewhere.
+ */
 export async function checkoutOptions(ctx: PluginContext) {
 	const [settings, products] = await Promise.all([loadSettings(ctx.settings), allProducts(ctx)]);
 	return {
@@ -176,6 +179,8 @@ export async function checkoutOptions(ctx: PluginContext) {
 			enabled: settings.guestCheckoutsPerHour > 0,
 			turnstile: settings.turnstileSecretKey !== null,
 		},
+		// The creator's public pages elsewhere, for "Join on Patreon" links.
+		links: { patreon: settings.patreonPageUrl, kofi: settings.kofiPageUrl },
 		products: products.map((product) => ({
 			slug: product.slug,
 			name: product.name,

@@ -337,6 +337,31 @@ async function checkPayments() {
 			noStore(support),
 		`${support.status} GET /support shows the tier's SupportButton (monthly or yearly) and the TipJar`,
 	);
+	// A product, the creator's pages elsewhere, and the comment rule
+	// (getCommentRule in-process: episodes are for supporters, any tier).
+	await paymentsFixture(({ setting, storage }) => {
+		storage("products", "artbook", {
+			slug: "artbook",
+			name: "Artbook",
+			description: null,
+			refs: ["stripe:price_demoBook"],
+			updatedAt: stamp,
+		});
+		setting("patreonPageUrl", "https://www.patreon.com/demo-creator");
+		setting("kofiPageUrl", "javascript:alert(1)");
+	});
+	const extras = await (await fetch(`${base}/support`)).text();
+	report(
+		/data-mm-payments="buy-button"[^>]*data-product="artbook"[\s\S]*?>\s*Buy Artbook\s*</.test(
+			extras,
+		) &&
+			/data-mm-payments="support-links"[\s\S]*href="https:\/\/www\.patreon\.com\/demo-creator"[^>]*data-mm-payments-link="patreon"/.test(
+				extras,
+			) &&
+			!/data-mm-payments-link="kofi"|javascript:alert/.test(extras) &&
+			/data-testid="support-comments"[^>]*>\s*Supporters can comment on episodes\./.test(extras),
+		"GET /support shows a product's BuyButton, the Patreon link (not a javascript: Ko-fi one) and the comment rule",
+	);
 
 	for (const path of ["/account/membership", "/account/emails/confirm?token=abc"]) {
 		const response = await fetch(`${base}${path}`, { redirect: "manual" });

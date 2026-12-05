@@ -198,6 +198,7 @@ describe("checkout options", () => {
 			currency: "eur",
 			tip: { min: 100, max: 50_000, presets: [200, 500] },
 			guest: { enabled: true, turnstile: false },
+			links: { patreon: null, kofi: null },
 			products: [
 				{
 					slug: "artbook",
@@ -207,5 +208,22 @@ describe("checkout options", () => {
 				},
 			],
 		});
+	});
+
+	it("gives the creator's Patreon and Ko-fi pages, https only", async () => {
+		await host.fixtures.plugin.setting("patreonPageUrl", " https://www.patreon.com/someone ");
+		await host.fixtures.plugin.setting("kofiPageUrl", "http://ko-fi.com/someone");
+		expect((await api.asAdmin("checkout/options")).body).toMatchObject({
+			links: { patreon: "https://www.patreon.com/someone", kofi: null },
+		});
+		await host.fixtures.plugin.setting("kofiPageUrl", "https://ko-fi.com/someone");
+		expect((await api.asAdmin("checkout/options")).body).toMatchObject({
+			links: { patreon: "https://www.patreon.com/someone", kofi: "https://ko-fi.com/someone" },
+		});
+		const reader = (await host.fixtures.user({
+			email: "reader@example.com",
+			role: "subscriber",
+		})) as User;
+		expect((await api.asUser(reader, "checkout/options")).status).toBe(403);
 	});
 });

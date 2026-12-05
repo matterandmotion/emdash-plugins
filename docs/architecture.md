@@ -641,6 +641,12 @@ Adding Polar or Paddle means adding one adapter file.
 - **`emails/link`** answers `too-many` before anything that depends on the address. **`supporters/list`** resolves the account email of memberships linked to a user but no address (manual grants by user ID) with `ctx.users.get`, at most 12 a call, continuing on the same page with a `s<skip>.<cursor>` cursor. Setup problems are listed per provider once one of its settings is filled in; a site with none gets one problem naming all three.
 - **Bridge calls** (`tests/review-fixes.test.ts`): the sweep 25 at most, one `account/purge` call 23 for 150 orders, 60 customers and 120 grants, `webhooks/patreon` 12; `account/purge` 18 and a Stripe purchase webhook 15 in `tests/routes-budget.test.ts`.
 
+**As built (helpers for site templates, phase 2, fix chunk F6).** What the first site kit's template had worked around:
+- **`BuyButton`** (one product: `checkout/product`, else `checkout/guest` or the sign-in page, like `SupportButton`) and **`SupportLinks`** (the creator's Patreon and Ko-fi pages). The components offer guest checkout only when it can work (`guestOffer`: off when the site needs Turnstile and the page has no site key).
+- **Settings `patreonPageUrl` and `kofiPageUrl`** (`https://` only, parsed in code, type `url` in the admin form), public through `checkout/options`' `links`.
+- **`getCommentRule(Astro, collection)`** in `/astro`, over the new hub-only `comments/rule` (0 to 2 bridge calls): `{ supportersOnly, tier, minRank }` from the hook's own cached rule; `minRank` is 0 (open), 1 (any tier), the tier's rank, or `Infinity` when the setting names no existing tier, matching `decideAccess` (tested against it).
+- **`./astro/ui` is exported**, the components' DOM-free logic (`callRoute`, `startCheckout`, `signInUrl`, …), for sites' own components.
+
 ### 9.3 Webhook processing
 
 1. **Verify the signature** over the raw bytes.

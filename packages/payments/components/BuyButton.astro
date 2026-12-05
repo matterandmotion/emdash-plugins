@@ -1,0 +1,169 @@
+---
+/**
+ * A button that buys one product through Stripe Checkout
+ * (`checkout/product`). Signed-out visitors pay as guests when the site
+ * allows it (`checkout/guest`, with Turnstile when set up), or go to the
+ * sign-in page and come back.
+ *
+ * Safe on cached pages: the markup holds nothing about the reader, and the
+ * click asks the server who is signed in. `signedIn` and `owned` only skip a
+ * request and change what shows.
+ *
+ * ```astro
+ * ---
+ * const options = await getCheckoutOptions(Astro);
+ * ---
+ * {options?.products.map((product) => <BuyButton product={product} guest={options.guest} />)}
+ * ```
+ */
+import type { CheckoutOptions } from "../astro/index";
+import {
+	CHECKOUT_ERRORS,
+	type GuestOption,
+	guestOffer,
+	routeBase,
+	signInUrl,
+} from "../astro/ui";
+import "./payments.css";
+
+interface Labels {
+	/** The button. Default "Buy <product name>". */
+	buy: string;
+	/** Shown instead of the button when `owned` is set. */
+	owned: string;
+	/** The button while checkout opens. */
+	working: string;
+	/** The sign-in link signed-out visitors see when guests can pay. */
+	signIn: string;
+	/** Any error without its own message in `errors`. */
+	error: string;
+}
+
+interface Props {
+	/** A product from `getCheckoutOptions(Astro)?.products` (or any `{ slug, name }`). */
+	product: Pick<CheckoutOptions["products"][number], "slug" | "name">;
+	/** One of the product's Stripe prices (`stripePrices`). Default: its first. */
+	price?: string;
+	/** Whether a reader is signed in. Leave it out on cached pages: the click asks the server. */
+	signedIn?: boolean;
+	/** The reader owns the product already: the `owned` line instead of the button. */
+	owned?: boolean;
+	/** Guest checkout, from `getCheckoutOptions(Astro)?.guest` (or a boolean). */
+	guest?: GuestOption;
+	/**
+	 * Cloudflare Turnstile site key, when guest checkout needs Turnstile.
+	 * Without it, such a site sends visitors to sign in instead.
+	 */
+	turnstileSiteKey?: string;
+	/** The sign-in page. Default "/sign-in". */
+	signInPath?: string;
+	/** Where sign-in returns to. Default: this page. */
+	returnPath?: string;
+	/** The plugin's ID for registry installs (`r_…`). Default "mm-payments". */
+	pluginId?: string;
+	labels?: Partial<Labels>;
+	/** Messages by error code (see the README), replacing the defaults. */
+	errors?: Record<string, string>;
+	class?: string;
+}
+
+const {
+	product,
+	price,
+	signedIn,
+	owned = false,
+	guest,
+	turnstileSiteKey,
+	signInPath = "/sign-in",
+	returnPath = `${Astro.url.pathname}${Astro.url.search}`,
+	pluginId,
+	labels: given = {},
+	errors: givenErrors = {},
+	class: className,
+} = Astro.props;
+
+const labels: Labels = {
+	buy: `Buy ${product.name}`,
+	owned: "You own this.",
+	working: "Opening checkout…",
+	signIn: "Have an account? Sign in first",
+	error: "Something went wrong. Please try again.",
+	...given,
+};
+const errors: Record<string, string> = {
+	...CHECKOUT_ERRORS,
+	"unknown-product": "This isn't available right now.",
+	"no-price": "This isn't available right now.",
+	"already-owned": "You already own this.",
+	...givenErrors,
+};
+const offer = guestOffer(guest, turnstileSiteKey, signedIn);
+const turnstile = owned ? null : offer.turnstile;
+const signInHref = signInUrl(signInPath, returnPath);
+---
+
+<div
+	class:list={["mm-payments mm-payments-buy", className]}
+	data-mm-payments="buy-button"
+	data-endpoint={routeBase(pluginId)}
+	data-product={product.slug}
+	data-price={price || undefined}
+	data-signed-in={signedIn === undefined ? "" : signedIn ? "1" : "0"}
+	data-guest={offer.enabled ? "1" : "0"}
+	data-sign-in={signInHref}
+	data-labels={JSON.stringify(labels)}
+	data-errors={JSON.stringify(errors)}
+>
+	{
+		owned ? (
+			<p class="mm-payments-muted" data-mm-payments-owned>
+				{labels.owned}
+			</p>
+		) : (
+			<>
+				{turnstile && <div class="cf-turnstile" data-sitekey={turnstile} />}
+				<button type="button" class="mm-payments-button" data-mm-payments-action>
+					{labels.buy}
+				</button>
+				{offer.enabled && signedIn !== true && (
+					<p class="mm-payments-muted">
+						<a href={signInHref}>{labels.signIn}</a>
+					</p>
+				)}
+			</>
+		)
+	}
+	<p class="mm-payments-status" role="status" aria-live="polite" data-mm-payments-status></p>
+</div>
+{turnstile && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />}
+
+<script>
+	import { errorText, startCheckout } from "../astro/ui";
+	import { busy, go, jsonData, onEach, resetTurnstile, say, turnstileToken } from "./client";
+
+	onEach('[data-mm-payments="buy-button"]', (root) => {
+		const button = root.querySelector<HTMLButtonElement>("[data-mm-payments-action]");
+		const labels = jsonData<Record<string, string>>(root, "labels");
+		const errors = jsonData<Record<string, string>>(root, "errors");
+		const { endpoint = "", product = "", price, signIn = "/sign-in" } = root.dataset;
+		const signedIn = root.dataset.signedIn === "" ? null : root.dataset.signedIn === "1";
+		const plan = { base: endpoint, signedIn, guest: root.dataset.guest === "1", signInHref: signIn };
+		const chosen = price ? { price } : {};
+
+		button?.addEventListener("click", async () => {
+			busy(button, true, labels.working);
+			say(root, "");
+			const result = await startCheckout(
+				plan,
+				{ route: "checkout/product", body: { product, ...chosen } },
+				{ kind: "product", product, ...chosen },
+				() => turnstileToken(root),
+			);
+			if ("url" in result && go(result.url)) return;
+			busy(button, false);
+			resetTurnstile(root);
+			const code = "error" in result ? result.error : "unexpected";
+			say(root, errorText(code, errors, labels.error ?? ""), "error");
+		});
+	});
+</script>

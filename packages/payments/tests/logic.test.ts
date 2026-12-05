@@ -5,8 +5,11 @@ import {
 	errorText,
 	feedUrl,
 	formatAmount,
+	guestOffer,
+	httpsUrl,
 	membershipState,
 	openPortal,
+	pageLinks,
 	parseAmount,
 	priceChoices,
 	routeBase,
@@ -16,6 +19,7 @@ import {
 	tipAllowed as tipAllowedHere,
 } from "../astro/ui.js";
 import { decideAccess, heldTiers, isActive } from "../src/access.js";
+import { MIN_TIER_RANK, publicCommentRule } from "../src/comments.js";
 import { FEED_TOKEN, newFeedToken, parseFeedToken } from "../src/feeds.js";
 import type { Grant } from "../src/ledger.js";
 import { normalizeEmail } from "../src/ledger.js";
@@ -37,6 +41,7 @@ import {
 	commentRule,
 	DEFAULT_SETTINGS,
 	forgetCommentRule,
+	pageUrlSetting,
 	parseSettings,
 	settingsProblems,
 	stripeMode,
@@ -168,6 +173,228 @@ describe("supporter-only comment settings", () => {
 		expect(await commentRule(settings, start)).toMatchObject({ collections: ["posts"] });
 		expect(reads).toBe(3);
 		forgetCommentRule();
+	});
+});
+
+describe("the comment rule as pages see it", () => {
+	const rule = (collections: string[], ruleTier: string | null) => ({
+		collections,
+		tier: ruleTier,
+	});
+	const supporter = TIERS[0] as Tier;
+	const patron = TIERS[1] as Tier;
+
+	it("says whether a collection is for supporters, and which tier", () => {
+		expect(publicCommentRule(rule(["chapters"], null), "posts", null)).toEqual({
+			supportersOnly: false,
+			tier: null,
+			minRank: 0,
+		});
+		expect(publicCommentRule(rule(["chapters"], null), "chapters", null)).toEqual({
+			supportersOnly: true,
+			tier: null,
+			minRank: MIN_TIER_RANK,
+		});
+		expect(publicCommentRule(rule(["chapters"], "patron"), "chapters", patron)).toEqual({
+			supportersOnly: true,
+			tier: patron,
+			minRank: 2,
+		});
+		// A tier the setting names but the site doesn't have: nobody qualifies.
+		expect(publicCommentRule(rule(["chapters"], "gold"), "chapters", null)).toEqual({
+			supportersOnly: true,
+			tier: null,
+			minRank: null,
+		});
+		// A tier that isn't the one the setting names counts as missing.
+		expect(publicCommentRule(rule(["chapters"], "gold"), "chapters", supporter).minRank).toBeNull();
+		// Slugs are compared as they are, like the hook does.
+		expect(publicCommentRule(rule(["chapters"], null), "Chapters", null).supportersOnly).toBe(
+			false,
+		);
+	});
+
+	it("lets a reader through exactly when the hook's access decision does", () => {
+		const readers: Array<[string, Grant[]]> = [
+			["no grants", []],
+			["a lapsed supporter", [grant({ validUntil: new Date(NOW.getTime() - DAY).toISOString() })]],
+			["a revoked supporter", [grant({ revokedReason: "refunded" })]],
+			["a supporter", [grant()]],
+			["a patron", [grant({ refs: ["stripe:price_plus"] })]],
+			["both", [grant(), grant({ sourceId: "sub_2", refs: ["stripe:price_plus"] })]],
+		];
+		for (const required of [null, "supporter", "patron", "gold"]) {
+			const named = TIERS.find((item) => item.slug === required) ?? null;
+			const page = publicCommentRule(rule(["chapters"], required), "chapters", named);
+			for (const [label, grants] of readers) {
+				const hook = decideAccess(grants, TIERS, required, NOW).allowed;
+				const best = heldTiers(grants, TIERS, NOW)[0]?.rank ?? 0;
+				const shown = page.minRank !== null && best >= page.minRank;
+				expect({ required, label, shown }).toEqual({ required, label, shown: hook });
+			}
+		}
+	});
+});
+
+describe("support page settings and links", () => {
+	it("keeps https page addresses only", () => {
+		expect(pageUrlSetting(" https://www.patreon.com/someone ")).toBe(
+			"https://www.patreon.com/someone",
+		);
+		expect(pageUrlSetting("https://ko-fi.com/someone?ref=site")).toBe(
+			"https://ko-fi.com/someone?ref=site",
+		);
+		for (const bad of [
+			"http://www.patreon.com/someone",
+			"javascript:alert(1)",
+			"//ko-fi.com/someone",
+			"/support",
+			"https://",
+			"https:///path",
+			"https://user:pass@ko-fi.com/x",
+			"https://ko-fi.com/some one",
+			`https://ko-fi.com/${"a".repeat(500)}`,
+			"",
+			42,
+			null,
+		]) {
+			expect(pageUrlSetting(bad), String(bad)).toBeNull();
+		}
+		expect(parseSettings([])).toMatchObject({ patreonPageUrl: null, kofiPageUrl: null });
+		expect(
+			parseSettings([
+				{ key: "patreonPageUrl", value: "https://www.patreon.com/someone" },
+				{ key: "settings:kofiPageUrl", value: "https://ko-fi.com/someone" },
+			]),
+		).toMatchObject({
+			patreonPageUrl: "https://www.patreon.com/someone",
+			kofiPageUrl: "https://ko-fi.com/someone",
+		});
+		const problems = settingsProblems([
+			{ key: "kofiVerificationToken", value: "abcd-1234-efgh" },
+			{ key: "patreonPageUrl", value: "http://www.patreon.com/someone" },
+			{ key: "kofiPageUrl", value: "ko-fi.com/someone" },
+		]);
+		expect(problems).toEqual([
+			"Your Patreon page should be an https:// address, such as https://www.patreon.com/yourname; it isn't shown until it is.",
+			"Your Ko-fi page should be an https:// address, such as https://ko-fi.com/yourname; it isn't shown until it is.",
+		]);
+		expect(
+			settingsProblems([
+				{ key: "kofiVerificationToken", value: "abcd-1234-efgh" },
+				{ key: "patreonPageUrl", value: "" },
+			]),
+		).toEqual([]);
+	});
+
+	it("lists the pages that are set, Patreon first, https only", () => {
+		expect(
+			pageLinks({ kofi: "https://ko-fi.com/a", patreon: "https://www.patreon.com/a" }),
+		).toEqual([
+			{ provider: "patreon", href: "https://www.patreon.com/a" },
+			{ provider: "kofi", href: "https://ko-fi.com/a" },
+		]);
+		expect(pageLinks({ patreon: null, kofi: "javascript:alert(1)" })).toEqual([]);
+		expect(pageLinks(null)).toEqual([]);
+		expect(pageLinks(undefined)).toEqual([]);
+		expect(httpsUrl("https://ko-fi.com/a")).toBe("https://ko-fi.com/a");
+		expect(httpsUrl("http://ko-fi.com/a")).toBeNull();
+	});
+
+	it("offers guest checkout only when it can work", () => {
+		expect(guestOffer(undefined, undefined)).toEqual({ enabled: false, turnstile: null });
+		expect(guestOffer(null, "key")).toEqual({ enabled: false, turnstile: null });
+		expect(guestOffer(true, undefined)).toEqual({ enabled: true, turnstile: null });
+		expect(guestOffer({ enabled: false, turnstile: false }, "key")).toEqual({
+			enabled: false,
+			turnstile: null,
+		});
+		expect(guestOffer({ enabled: true, turnstile: false }, undefined)).toEqual({
+			enabled: true,
+			turnstile: null,
+		});
+		// Turnstile without a site key can never pass: visitors sign in instead.
+		expect(guestOffer({ enabled: true, turnstile: true }, undefined)).toEqual({
+			enabled: false,
+			turnstile: null,
+		});
+		expect(guestOffer({ enabled: true, turnstile: true }, " ")).toEqual({
+			enabled: false,
+			turnstile: null,
+		});
+		expect(guestOffer({ enabled: true, turnstile: true }, "0x4AAA")).toEqual({
+			enabled: true,
+			turnstile: "0x4AAA",
+		});
+		// No widget for a reader known to be signed in; unknown (cached pages) gets one.
+		expect(guestOffer({ enabled: true, turnstile: true }, "0x4AAA", true)).toEqual({
+			enabled: true,
+			turnstile: null,
+		});
+		expect(guestOffer({ enabled: true, turnstile: true }, "0x4AAA", false).turnstile).toBe(
+			"0x4AAA",
+		);
+	});
+
+	it("buys a product: checkout/product signed in, checkout/guest for guests, never the portal", async () => {
+		const calls: Array<{ url: string; body: unknown }> = [];
+		const fake =
+			(answers: Record<string, [number, unknown]>) =>
+			async (url: string | URL | Request, init?: RequestInit) => {
+				calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+				const [status, body] = answers[String(url)] ?? [404, { error: { code: "NOT_FOUND" } }];
+				return new Response(JSON.stringify(body), { status });
+			};
+		const base = "/_emdash/api/plugins/mm-payments";
+		const plan = { base, signedIn: null, guest: true, signInHref: "/sign-in?next=%2Fsupport" };
+		const reader = { route: "checkout/product", body: { product: "artbook", price: "price_b" } };
+		const guest = { kind: "product", product: "artbook", price: "price_b" };
+		const url = "https://checkout.stripe.com/c/9";
+
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				guest,
+				() => "tt",
+				fake({ [`${base}/checkout/product`]: [200, { data: { ok: true, url } }] }) as typeof fetch,
+			),
+		).toEqual({ url });
+		expect(calls).toEqual([
+			{ url: `${base}/checkout/product`, body: { product: "artbook", price: "price_b" } },
+		]);
+
+		calls.length = 0;
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				guest,
+				() => "tt",
+				fake({
+					[`${base}/checkout/product`]: [200, { data: { ok: false, error: "already-owned" } }],
+				}) as typeof fetch,
+			),
+		).toEqual({ error: "already-owned" });
+		expect(calls.map((call) => call.url)).toEqual([`${base}/checkout/product`]);
+
+		calls.length = 0;
+		expect(
+			await startCheckout(
+				plan,
+				reader,
+				guest,
+				() => "tt",
+				fake({
+					[`${base}/checkout/product`]: [401, {}],
+					[`${base}/checkout/guest`]: [200, { data: { ok: true, url } }],
+				}) as typeof fetch,
+			),
+		).toEqual({ url });
+		expect(calls[1]).toEqual({
+			url: `${base}/checkout/guest`,
+			body: { kind: "product", product: "artbook", price: "price_b", turnstileToken: "tt" },
+		});
 	});
 });
 

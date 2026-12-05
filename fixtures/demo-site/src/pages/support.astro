@@ -3,27 +3,38 @@
 // route in-process, even for anonymous visitors; the reader's own tiers are
 // personal, so the page is never cached. Each tier gets a SupportButton
 // (Stripe Checkout, monthly or yearly when the tier has both prices; the
-// billing portal for readers who already pay through Stripe), and the
-// TipJar takes one-off tips.
+// billing portal for readers who already pay through Stripe), each product a
+// BuyButton, and the TipJar takes one-off tips. SupportLinks links to the
+// creator's Patreon and Ko-fi pages when the settings give them, and the
+// comment rule (getCommentRule) says who may comment on episodes.
 import {
 	getAccess,
 	getCheckoutOptions,
+	getCommentRule,
 	getMyAccess,
 	getTiers,
 	noStore,
 } from "@matterandmotion/emdash-payments/astro";
+import { pageLinks } from "@matterandmotion/emdash-payments/astro/ui";
+import BuyButton from "@matterandmotion/emdash-payments/components/BuyButton.astro";
 import SupportButton from "@matterandmotion/emdash-payments/components/SupportButton.astro";
+import SupportLinks from "@matterandmotion/emdash-payments/components/SupportLinks.astro";
 import TipJar from "@matterandmotion/emdash-payments/components/TipJar.astro";
 import Base from "../layouts/Base.astro";
 
 noStore(Astro);
-const [tiers, access, options] = await Promise.all([
+const [tiers, access, options, comments] = await Promise.all([
 	getTiers(Astro),
 	getAccess(Astro),
 	getCheckoutOptions(Astro),
+	getCommentRule(Astro, "episodes"),
 ]);
-// Readers who pay through Stripe manage their tier in the billing portal.
-const me = access.signedIn && access.tiers.length > 0 ? await getMyAccess(Astro) : null;
+// Readers who pay through Stripe manage their tier in the billing portal;
+// products they own show as theirs.
+const me = access.signedIn ? await getMyAccess(Astro) : null;
+const owns = (slug: string) => Boolean(me?.products.some((product) => product.slug === slug));
+// Products sold only in a Ko-fi shop have no Stripe price to check out with.
+const products = (options?.products ?? []).filter((product) => product.stripePrices.length > 0);
 ---
 
 <Base title="Support" description="Supporter tiers">
@@ -51,7 +62,43 @@ const me = access.signedIn && access.tiers.length > 0 ? await getMyAccess(Astro)
 			)
 		}
 		{!access.signedIn && <p data-testid="support-sign-in">Sign in to become a supporter.</p>}
-		<section class="support-tips" aria-labelledby="tips-title">
+		{
+			comments.supportersOnly && Number.isFinite(comments.minRank) && (
+				<p data-testid="support-comments">
+					{`Supporters${comments.tier ? ` (${comments.tier.name} or higher)` : ""} can comment on episodes.`}
+				</p>
+			)
+		}
+		{
+			pageLinks(options?.links).length > 0 && (
+				<section class="support-section" aria-labelledby="elsewhere-title" data-testid="support-elsewhere">
+					<h2 id="elsewhere-title">Elsewhere</h2>
+					<SupportLinks links={options?.links} />
+				</section>
+			)
+		}
+		{
+			products.length > 0 && (
+				<section class="support-section" aria-labelledby="products-title" data-testid="support-products">
+					<h2 id="products-title">Buy once</h2>
+					<ul class="support-tiers">
+						{products.map((product) => (
+							<li>
+								<strong>{product.name}</strong>
+								{product.description && ` ${product.description}`}
+								<BuyButton
+									product={product}
+									signedIn={access.signedIn}
+									owned={owns(product.slug)}
+									guest={options?.guest}
+								/>
+							</li>
+						))}
+					</ul>
+				</section>
+			)
+		}
+		<section class="support-section support-tips" aria-labelledby="tips-title">
 			<h2 id="tips-title">Leave a tip</h2>
 			<TipJar options={options} signedIn={access.signedIn} />
 		</section>
@@ -65,10 +112,12 @@ const me = access.signedIn && access.tiers.length > 0 ? await getMyAccess(Astro)
 		padding: 0;
 		list-style: none;
 	}
-	.support-tips {
+	.support-section {
 		margin-block-start: var(--spacing-10, 2.5rem);
 		display: grid;
 		gap: var(--spacing-3, 0.75rem);
+	}
+	.support-tips {
 		max-width: 32rem;
 	}
 </style>

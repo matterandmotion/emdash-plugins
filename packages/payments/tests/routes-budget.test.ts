@@ -469,6 +469,25 @@ describe("bridge calls of the comment hook and the feed routes", () => {
 		}
 	});
 
+	it("comments/rule: no calls once cached, at most two when cold with a tier", async () => {
+		const w = world({ settings: { supporterCommentTier: "supporter" } });
+		const cold = await run(w, "comments/rule", { collection: "chapters" });
+		expect(cold.result).toMatchObject({
+			supportersOnly: true,
+			tier: { slug: "supporter", rank: 1 },
+			minRank: 1,
+		});
+		expect(cold.calls).toBe(2);
+		const warm = await run(w, "comments/rule", { collection: "posts" });
+		expect(warm).toMatchObject({ result: { supportersOnly: false }, calls: 0 });
+		counts["comments/rule, tier (cold)"] = cold.calls;
+		counts["comments/rule, unlisted (cached)"] = warm.calls;
+		counts["comments/rule, tier (cached)"] = (
+			await run(w, "comments/rule", { collection: "chapters" })
+		).calls;
+		expect(counts["comments/rule, tier (cached)"]).toBe(1);
+	});
+
 	it("feeds/token, feeds/revoke and feeds/verify", async () => {
 		counts["feeds/token (first)"] = await worst(async (options) => {
 			const out = await run(world(options), "feeds/token", {}, { user: USER });
@@ -531,7 +550,7 @@ describe("bridge calls of the comment hook and the feed routes", () => {
 				.map(([name, calls]) => `${calls.toString().padStart(3)}  ${name}`)
 				.join("\n"),
 		);
-		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(14);
+		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(17);
 		for (const [name, calls] of Object.entries(counts)) expect(calls, name).toBeLessThan(LIMIT);
 	});
 });

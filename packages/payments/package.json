@@ -12,6 +12,7 @@
 		},
 		"./sandbox": "./dist/plugin.mjs",
 		"./astro": "./astro/index.ts",
+		"./astro/ui": "./astro/ui.ts",
 		"./components/*": "./components/*"
 	},
 	"files": [

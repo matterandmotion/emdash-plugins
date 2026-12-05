@@ -1,6 +1,7 @@
 import { createPluginRuntimeTestHost, type PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
 import { hmacSha256, toHex, utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CHECKOUT_ERRORS, errorText, routeBase, startCheckout } from "../astro/ui.js";
 import {
 	chargeUrl,
 	checkoutSessionUrl,
@@ -611,6 +612,54 @@ describe("guest checkout", () => {
 		const verifications = host.http.requests().length;
 		expect(await guest({ kind: "tip", amount: 300 })).toEqual({ ok: false, error: "busy" });
 		expect(host.http.requests()).toHaveLength(verifications);
+	});
+
+	it("lets a guest buy a product with the widget's Turnstile token, as BuyButton does", async () => {
+		await host.fixtures.plugin.setting("turnstileSecretKey", "1x0000000000000000000000000000000AA");
+		// The browser's fetch, answered by the host: no session, so a visitor.
+		const browser = (async (url: string | URL | Request, init?: RequestInit) =>
+			host.actions.routes.request(String(url).slice(`${routeBase()}/`.length), {
+				method: "POST",
+				body: JSON.parse(String(init?.body ?? "{}")),
+				headers: { "X-EmDash-Request": "1" },
+			})) as typeof fetch;
+		// BuyButton's steps on a cached page (signed in unknown, guests allowed).
+		const buy = (token: string | null) =>
+			startCheckout(
+				{ base: routeBase(), signedIn: null, guest: true, signInHref: "/sign-in?next=%2Fsupport" },
+				{ route: "checkout/product", body: { product: "artbook" } },
+				{ kind: "product", product: "artbook" },
+				() => token,
+				browser,
+			);
+
+		// The widget isn't done yet: refused before siteverify or Stripe, with a clear message.
+		expect(await buy(null)).toEqual({ error: "turnstile-failed" });
+		expect(host.http.requests()).toEqual([]);
+		expect(errorText("turnstile-failed", CHECKOUT_ERRORS, "Something went wrong.")).toBe(
+			"The security check didn't pass. Please complete it and try again.",
+		);
+		// A token siteverify refuses (used twice, or expired).
+		await host.http.respond(
+			SITEVERIFY_URL,
+			json({ success: false, "error-codes": ["timeout-or-duplicate"] }),
+		);
+		expect(await buy("used-token")).toEqual({ error: "turnstile-failed" });
+		// A fresh token: checked, then Stripe Checkout for the product's price.
+		await host.http.respond(SITEVERIFY_URL, json({ success: true, "error-codes": [] }));
+		await stripeAnswers();
+		expect(await buy("fresh-token")).toEqual({ url: CHECKOUT_URL });
+		const verified = host.http.requests().filter((request) => request.url === SITEVERIFY_URL);
+		expect(verified.map((request) => form(request.body).response)).toEqual([
+			"used-token",
+			"fresh-token",
+		]);
+		expect(form(requests("/checkout/sessions")[0]?.body)).toMatchObject({
+			mode: "payment",
+			"line_items[0][price]": "price_book",
+			"metadata[product]": "artbook",
+		});
+		expect(form(requests("/checkout/sessions")[0]?.body)).not.toHaveProperty("client_reference_id");
 	});
 
 	it("matches a guest's subscription to the account with that email", async () => {

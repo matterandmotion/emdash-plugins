@@ -45,6 +45,10 @@ export interface PaymentsSettings {
 	supporterCommentCollections: string[];
 	/** The tier (or a higher one) commenters there need; null means any tier. */
 	supporterCommentTier: string | null;
+	/** The creator's public Patreon page (`https://…`), for support pages; null when unset or malformed. */
+	patreonPageUrl: string | null;
+	/** The creator's public Ko-fi page (`https://…`), for support pages; null when unset or malformed. */
+	kofiPageUrl: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
@@ -69,6 +73,8 @@ export const DEFAULT_SETTINGS: Readonly<PaymentsSettings> = Object.freeze({
 	supporterEmails: true,
 	supporterCommentCollections: [],
 	supporterCommentTier: null,
+	patreonPageUrl: null,
+	kofiPageUrl: null,
 });
 
 const STRIPE_KEY = /^(sk|rk)_(test|live)_[A-Za-z0-9]+$/;
@@ -88,6 +94,8 @@ const KOFI_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 const COLLECTION_SLUG = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_COMMENT_COLLECTIONS = 20;
 const TIER_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** Longest page address kept (browsers and Stripe take far longer; nobody needs it). */
+const MAX_PAGE_URL = 500;
 
 function matching(value: unknown, pattern: RegExp): string | null {
 	const text = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
@@ -175,6 +183,25 @@ function tierSetting(value: unknown): string | null {
 	return TIER_SLUG.test(slug) ? slug : null;
 }
 
+/**
+ * A public page's address: `https://` only, with a host and no user name or
+ * password, at most 500 characters; null otherwise (also when empty).
+ * Support pages link to it, so nothing else (`http:`, `javascript:`, a path)
+ * gets through.
+ */
+export function pageUrlSetting(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (trimmed.length > MAX_PAGE_URL || !/^https:\/\/[^\s/?#]+\S*$/i.test(trimmed)) return null;
+	try {
+		const url = new URL(trimmed);
+		if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
+		return trimmed;
+	} catch {
+		return null;
+	}
+}
+
 function graceSetting(value: unknown): number {
 	const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
 	if (typeof number !== "number" || !Number.isFinite(number) || number < 0) {
@@ -232,6 +259,8 @@ export function parseSettings(
 		supporterEmails: booleanSetting(raw.get("supporterEmails"), DEFAULT_SETTINGS.supporterEmails),
 		supporterCommentCollections: collectionsSetting(raw.get("supporterCommentCollections")),
 		supporterCommentTier: tierSetting(raw.get("supporterCommentTier")),
+		patreonPageUrl: pageUrlSetting(raw.get("patreonPageUrl")),
+		kofiPageUrl: pageUrlSetting(raw.get("kofiPageUrl")),
 	};
 }
 
@@ -406,6 +435,16 @@ export function settingsProblems(
 	if (isSet("supporterCommentTier") && !settings.supporterCommentTier) {
 		problems.push(
 			"The supporter comment tier should be a tier's slug; any tier counts until it is.",
+		);
+	}
+	if (isSet("patreonPageUrl") && !settings.patreonPageUrl) {
+		problems.push(
+			"Your Patreon page should be an https:// address, such as https://www.patreon.com/yourname; it isn't shown until it is.",
+		);
+	}
+	if (isSet("kofiPageUrl") && !settings.kofiPageUrl) {
+		problems.push(
+			"Your Ko-fi page should be an https:// address, such as https://ko-fi.com/yourname; it isn't shown until it is.",
 		);
 	}
 	return problems;
