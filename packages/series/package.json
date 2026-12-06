@@ -54,7 +54,7 @@
 	},
 	"peerDependencies": {
 		"astro": ">=6.0.0",
-		"emdash": "^1.6.0"
+		"emdash": "^1.7.0"
 	},
 	"peerDependenciesMeta": {
 		"astro": {
