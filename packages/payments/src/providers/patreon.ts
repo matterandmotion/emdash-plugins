@@ -442,55 +442,324 @@ export function readCampaigns(body: unknown): PatreonCampaign[] {
 
 export type PatreonResult<T> =
 	| { ok: true; data: T }
-	| { ok: false; status: number; message: string; retryable: boolean };
+	| {
+			ok: false;
+			status: number;
+			message: string;
+			retryable: boolean;
+			/**
+			 * A 401 or 403 that a renewed token couldn't fix (or no renewal was
+			 * possible): the token is refused, and only the creator can fix it.
+			 * False for answers worth retrying soon (another run was renewing,
+			 * Patreon was busy).
+			 */
+			refused?: boolean;
+	  };
 
 export interface Fetcher {
 	fetch(url: string, init?: RequestInit): Promise<Response>;
 }
 
-export function patreonClient(http: Fetcher, token: string) {
-	async function get(url: string): Promise<PatreonResult<unknown>> {
-		let response: Response;
+/** What a request does after Patreon refused its access token (401). */
+export type RefusalDecision =
+	/** Retry once with this token (renewed now, or by another run). */
+	| { retry: string }
+	/** Don't retry; `conclusive` when the token is refused for good (not worth retrying soon). */
+	| { conclusive: boolean };
+
+/**
+ * Where a client gets its access token, and what it does after a 401. A
+ * plain string is a token used as is (no renewal).
+ */
+export interface TokenSource {
+	/** The access token to send; null when there's none to use. */
+	current(): Promise<string | null>;
+	/** Called after a 401 with the token Patreon refused. */
+	refused(token: string): Promise<RefusalDecision>;
+}
+
+function fixedToken(token: string): TokenSource {
+	return {
+		current: async () => token,
+		refused: async () => ({ conclusive: true }),
+	};
+}
+
+async function readJson(response: Response): Promise<unknown> {
+	try {
+		return await response.json();
+	} catch {
+		return null;
+	}
+}
+
+function failure(status: number, body: unknown): Extract<PatreonResult<never>, { ok: false }> {
+	const errors = record(body)?.errors;
+	const first = Array.isArray(errors) ? record(errors[0]) : null;
+	const detail = stringOf(first?.detail, 300) ?? stringOf(first?.title, 300);
+	return {
+		ok: false,
+		status,
+		message: detail ?? `Patreon answered ${status}.`,
+		retryable: status === 429 || status >= 500,
+		...(status === 401 || status === 403 ? { refused: true } : {}),
+	};
+}
+
+export function patreonClient(http: Fetcher, tokens: TokenSource | string) {
+	const source = typeof tokens === "string" ? fixedToken(tokens) : tokens;
+
+	async function send(
+		url: string,
+		token: string,
+		init: { method: "GET" | "PATCH"; body?: string },
+	): Promise<{ response: Response } | { error: string }> {
 		try {
-			response = await http.fetch(url, {
-				method: "GET",
-				headers: { Authorization: `Bearer ${token}`, "User-Agent": PATREON_USER_AGENT },
+			const response = await http.fetch(url, {
+				method: init.method,
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"User-Agent": PATREON_USER_AGENT,
+					...(init.body ? { "Content-Type": "application/json" } : {}),
+				},
+				...(init.body ? { body: init.body } : {}),
 			});
+			return { response };
 		} catch (error) {
 			return {
-				ok: false,
-				status: 0,
-				message: `Couldn't reach Patreon: ${error instanceof Error ? error.message : String(error)}`,
-				retryable: true,
+				error: `Couldn't reach Patreon: ${error instanceof Error ? error.message : String(error)}`,
 			};
 		}
-		let body: unknown = null;
-		try {
-			body = await response.json();
-		} catch {
-			// Not JSON; reported below.
+	}
+
+	/**
+	 * One API call. After a 401 the token source decides: retry once with a
+	 * renewed token, or give up (and whether for good).
+	 */
+	async function call(
+		url: string,
+		init: { method: "GET" | "PATCH"; body?: string } = { method: "GET" },
+	): Promise<PatreonResult<unknown>> {
+		const token = await source.current();
+		if (!token) {
+			return { ok: false, status: 0, message: "No Patreon access token.", retryable: false };
 		}
-		if (response.ok && record(body)) return { ok: true, data: body };
-		const errors = record(body)?.errors;
-		const first = Array.isArray(errors) ? record(errors[0]) : null;
-		const detail = stringOf(first?.detail, 300) ?? stringOf(first?.title, 300);
-		return {
-			ok: false,
-			status: response.status,
-			message: detail ?? `Patreon answered ${response.status}.`,
-			retryable: response.status === 429 || response.status >= 500,
-		};
+		let sent = await send(url, token, init);
+		if ("response" in sent && sent.response.status === 401) {
+			const decision = await source.refused(token);
+			if ("retry" in decision) {
+				sent = await send(url, decision.retry, init);
+			} else {
+				const result = failure(401, await readJson(sent.response));
+				return decision.conclusive ? result : { ...result, retryable: true, refused: false };
+			}
+		}
+		if ("error" in sent) return { ok: false, status: 0, message: sent.error, retryable: true };
+		const body = await readJson(sent.response);
+		if (sent.response.ok && record(body)) return { ok: true, data: body };
+		return failure(sent.response.status, body);
 	}
 
 	return {
 		/** The member as Patreon has it now. */
-		getMember: (memberId: string) => get(memberUrl(memberId)),
+		getMember: (memberId: string) => call(memberUrl(memberId)),
 		/** One page of the campaign's members. */
 		listMembers: (campaignId: string, cursor: string | null) =>
-			get(campaignMembersUrl(campaignId, cursor)),
+			call(campaignMembersUrl(campaignId, cursor)),
 		/** The creator's campaigns with their tiers. */
-		listCampaigns: () => get(campaignsUrl()),
+		listCampaigns: () => call(campaignsUrl()),
+		/** This client's webhooks (`w:campaigns.webhook`). */
+		listWebhooks: () => call(webhooksUrl()),
+		/**
+		 * Unpauses a webhook; Patreon then sends what it queued while paused.
+		 * Its URI and triggers are sent back unchanged.
+		 */
+		resumeWebhook: (webhook: PatreonWebhook) =>
+			call(webhookUrl(webhook.id), {
+				method: "PATCH",
+				body: JSON.stringify({
+					data: {
+						type: "webhook",
+						id: webhook.id,
+						attributes: { paused: false, uri: webhook.uri, triggers: webhook.triggers },
+					},
+				}),
+			}),
 	};
 }
 
 export type PatreonClient = ReturnType<typeof patreonClient>;
+
+// ---------------------------------------------------------------------------
+// Webhooks API
+
+/** Fields asked for: never the webhook's secret. */
+const WEBHOOK_FIELDS = "paused,uri,triggers,num_consecutive_times_failed,last_attempted_at";
+
+export function webhooksUrl(): string {
+	return `${PATREON_API}/webhooks?fields%5Bwebhook%5D=${WEBHOOK_FIELDS}`;
+}
+
+export function webhookUrl(id: string): string {
+	return `${PATREON_API}/webhooks/${id}`;
+}
+
+export interface PatreonWebhook {
+	id: string;
+	uri: string;
+	paused: boolean;
+	triggers: string[];
+	/** Deliveries that failed in a row (events waiting when paused). */
+	failures: number;
+}
+
+/** `GET /webhooks`: the webhooks this client made. */
+export function readWebhooks(body: unknown): PatreonWebhook[] {
+	const data = record(body)?.data;
+	if (!Array.isArray(data)) return [];
+	const webhooks: PatreonWebhook[] = [];
+	for (const value of data) {
+		const item = record(value);
+		if (item?.type !== "webhook" || !isPatreonId(item.id)) continue;
+		const attributes = record(item.attributes) ?? {};
+		const uri = stringOf(attributes.uri, 1000);
+		if (!uri) continue;
+		const triggers = Array.isArray(attributes.triggers)
+			? attributes.triggers.filter(isEventName)
+			: [];
+		const failures = attributes.num_consecutive_times_failed;
+		webhooks.push({
+			id: item.id,
+			uri,
+			// The docs' PATCH example sends the string "false"; accept both forms.
+			paused: attributes.paused === true || attributes.paused === "true",
+			triggers,
+			failures: typeof failures === "number" && Number.isFinite(failures) ? failures : 0,
+		});
+	}
+	return webhooks;
+}
+
+// ---------------------------------------------------------------------------
+// Token renewal
+
+/** Patreon's token endpoint (form-encoded `POST`; secrets in the body, never the URL). */
+export const PATREON_TOKEN_URL = "https://www.patreon.com/api/oauth2/token";
+
+export interface RenewalRequest {
+	clientId: string;
+	clientSecret: string;
+	refreshToken: string;
+}
+
+export type RenewalResult =
+	| {
+			ok: true;
+			accessToken: string;
+			/** Null when Patreon sent none: keep the old one. */
+			refreshToken: string | null;
+			/** Seconds the new access token lasts; null when Patreon didn't say. */
+			expiresIn: number | null;
+	  }
+	| {
+			ok: false;
+			/**
+			 * `refused`: a 400 or 401, such as `invalid_grant` (the refresh
+			 * token is spent or replaced) or `invalid_client`: only new values
+			 * fix it. `retry`: a 429, a 5xx, a network error or an unreadable
+			 * answer: try again at the next run.
+			 */
+			kind: "refused" | "retry";
+			status: number;
+			/** Patreon's error code (`invalid_grant`, …) when it sent a plain one. */
+			code: string | null;
+			/** From a 429's `retry_after_seconds`. */
+			retryAfterSeconds: number | null;
+	  };
+
+const TOKEN = /^[A-Za-z0-9_\-.~+/=]{10,512}$/;
+const ERROR_CODE = /^[a-z_]{1,40}$/;
+/** Longest lifetime believed (a hundred years); longer or odd values count as unknown. */
+const MAX_EXPIRES_IN = 100 * 366 * 86_400;
+
+function retryAfter(body: unknown): number | null {
+	const document = record(body);
+	const errors = document?.errors;
+	const first = Array.isArray(errors) ? record(errors[0]) : null;
+	const value = first?.retry_after_seconds ?? document?.retry_after_seconds;
+	const seconds = typeof value === "string" ? Number(value) : value;
+	return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+		? Math.min(Math.ceil(seconds), 86_400)
+		: null;
+}
+
+/**
+ * Renews the creator's tokens (`grant_type=refresh_token`). Patreon answers
+ * with a new access token and a new refresh token; the old refresh token
+ * stops working. The answer's body is read here and never logged or
+ * returned: only the tokens, the lifetime and a plain error code leave.
+ */
+export async function renewTokens(http: Fetcher, request: RenewalRequest): Promise<RenewalResult> {
+	const body = new URLSearchParams({
+		grant_type: "refresh_token",
+		refresh_token: request.refreshToken,
+		client_id: request.clientId,
+		client_secret: request.clientSecret,
+	}).toString();
+	let response: Response;
+	try {
+		response = await http.fetch(PATREON_TOKEN_URL, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/x-www-form-urlencoded",
+				Accept: "application/json",
+				"User-Agent": PATREON_USER_AGENT,
+			},
+			body,
+		});
+	} catch {
+		return { ok: false, kind: "retry", status: 0, code: null, retryAfterSeconds: null };
+	}
+	const json = await readJson(response);
+	const document = record(json);
+	if (response.ok) {
+		const accessToken = document?.access_token;
+		if (typeof accessToken !== "string" || !TOKEN.test(accessToken)) {
+			return {
+				ok: false,
+				kind: "retry",
+				status: response.status,
+				code: null,
+				retryAfterSeconds: null,
+			};
+		}
+		const refreshToken = document?.refresh_token;
+		const expires =
+			typeof document?.expires_in === "string" ? Number(document.expires_in) : document?.expires_in;
+		return {
+			ok: true,
+			accessToken,
+			refreshToken:
+				typeof refreshToken === "string" && TOKEN.test(refreshToken) ? refreshToken : null,
+			expiresIn:
+				typeof expires === "number" &&
+				Number.isInteger(expires) &&
+				expires > 0 &&
+				expires <= MAX_EXPIRES_IN
+					? expires
+					: null,
+		};
+	}
+	const code =
+		typeof document?.error === "string" && ERROR_CODE.test(document.error) ? document.error : null;
+	if (response.status === 400 || response.status === 401) {
+		return { ok: false, kind: "refused", status: response.status, code, retryAfterSeconds: null };
+	}
+	return {
+		ok: false,
+		kind: "retry",
+		status: response.status,
+		code,
+		retryAfterSeconds: response.status === 429 ? retryAfter(json) : null,
+	};
+}

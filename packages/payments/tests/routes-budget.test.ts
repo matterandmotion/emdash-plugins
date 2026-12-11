@@ -1,7 +1,15 @@
-import { hmacSha256, toHex, utf8 } from "@matterandmotion/emdash-plugin-toolkit";
+import { hmacMd5, hmacSha256, toHex, utf8 } from "@matterandmotion/emdash-plugin-toolkit";
 import { beforeEach, describe, expect, it } from "vitest";
 import { feedTokenHash } from "../src/feeds.js";
 import { linkedEmailKey } from "../src/links.js";
+import { pastedFingerprint, sealPair } from "../src/patreon-auth.js";
+import {
+	blankConnection,
+	CONNECTION_KEY,
+	forgetHold,
+	type PatreonConnection,
+} from "../src/patreon-record.js";
+import { memberUrl, PATREON_TOKEN_URL } from "../src/providers/patreon.js";
 import {
 	chargeUrl,
 	checkoutSessionUrl,
@@ -12,6 +20,7 @@ import {
 import { forgetCommentRule } from "../src/settings.js";
 import { SITEVERIFY_URL } from "../src/turnstile.js";
 import {
+	type Answer,
 	countingContext,
 	DAY,
 	type Doc,
@@ -25,6 +34,17 @@ import {
 	worst,
 } from "./counting.js";
 import { kofiBody, kofiPayment } from "./kofi-samples.js";
+import {
+	CAMPAIGN_ID,
+	MEMBER_A,
+	memberDocument,
+	patreonError,
+	RENEWAL,
+	RENEWAL_SETTINGS,
+	renewedPair,
+	tokenAnswer,
+	webhookPayload,
+} from "./patreon-samples.js";
 import { charge, dispute, invoicePayments, paymentSession } from "./stripe-samples.js";
 
 /**
@@ -551,6 +571,174 @@ describe("bridge calls of the comment hook and the feed routes", () => {
 				.join("\n"),
 		);
 		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(17);
+		for (const [name, calls] of Object.entries(counts)) expect(calls, name).toBeLessThan(LIMIT);
+	});
+});
+
+describe("bridge calls of Patreon deliveries and routes with token renewal", () => {
+	const counts: Record<string, number> = {};
+	const PATREON_SECRET = "pw_budgetSecret1";
+	const common = { patreonWebhookSecret: PATREON_SECRET, patreonCampaignId: CAMPAIGN_ID };
+	const renewal = { ...RENEWAL_SETTINGS, ...common };
+	const asPasted = { patreonAccessToken: RENEWAL.accessToken, ...common };
+	const MEMBER = memberUrl(MEMBER_A);
+	const unauthorized: Answer = {
+		status: 401,
+		body: patreonError(401, "The access token is invalid."),
+	};
+
+	/** The record an earlier renewal left: pair 1, renewed a day ago, 20 days left. */
+	async function renewedRecord(changes: Partial<PatreonConnection> = {}) {
+		const stamp = new Date(Date.now() - DAY).toISOString();
+		return {
+			...blankConnection(stamp),
+			sealed: await sealPair(RENEWAL, renewedPair(1)),
+			pasted: await pastedFingerprint(RENEWAL),
+			expiresAt: new Date(Date.now() + 20 * DAY).toISOString(),
+			revision: 3,
+			refreshedAt: stamp,
+			attemptedAt: stamp,
+			...changes,
+		} as unknown as Doc;
+	}
+
+	async function delivery() {
+		const body = JSON.stringify(webhookPayload());
+		return {
+			input: utf8(body),
+			headers: {
+				"x-patreon-signature": toHex(hmacMd5(utf8(PATREON_SECRET), utf8(body))),
+				"x-patreon-event": "members:update",
+			},
+		};
+	}
+
+	async function deliver(
+		name: string,
+		settings: Record<string, unknown>,
+		answers: Array<[string, Answer | Answer[]]>,
+		record: Doc | null,
+		status: number,
+		methods: string[],
+	) {
+		const { input, headers } = await delivery();
+		counts[name] = await worst(async (options) => {
+			const world = seeded({ ...options, settings, responses: new Map(answers) });
+			if (record) world.seed("connections", CONNECTION_KEY, record);
+			const out = await run(world, "webhooks/patreon", input, { headers });
+			if (!options.contended) {
+				expect(out.result, name).toMatchObject({ status });
+				expect(
+					world.seen.requests.map((request) => request.method),
+					name,
+				).toEqual(methods);
+			}
+			return out;
+		});
+	}
+
+	beforeEach(() => forgetHold());
+
+	it("webhooks/patreon: the token as pasted, an import, a 401 and a refused renewal", async () => {
+		const member: [string, Answer] = [MEMBER, { body: memberDocument() }];
+		const token: [string, Answer] = [PATREON_TOKEN_URL, { body: tokenAnswer(2) }];
+		await deliver("webhooks/patreon (token as pasted)", asPasted, [member], null, 200, ["GET"]);
+		await deliver("webhooks/patreon (import and renewal)", renewal, [member, token], null, 200, [
+			"POST",
+			"GET",
+		]);
+		await deliver(
+			"webhooks/patreon (401, renewal, retry)",
+			renewal,
+			[[MEMBER, [unauthorized, { body: memberDocument() }]], token],
+			await renewedRecord(),
+			200,
+			["GET", "POST", "GET"],
+		);
+		await deliver(
+			"webhooks/patreon (import, renewal, then 401)",
+			renewal,
+			[[MEMBER, [unauthorized]], token],
+			null,
+			500,
+			["POST", "GET"],
+		);
+		await deliver(
+			"webhooks/patreon (401, renewal refused)",
+			renewal,
+			[
+				[MEMBER, [unauthorized]],
+				[PATREON_TOKEN_URL, { status: 400, body: { error: "invalid_grant" } }],
+			],
+			await renewedRecord(),
+			500,
+			["GET", "POST"],
+		);
+		await deliver(
+			"webhooks/patreon (lost lease recovered, then 401)",
+			renewal,
+			[[MEMBER, [unauthorized, { body: memberDocument() }]], token],
+			await renewedRecord({
+				state: "refreshing",
+				leaseId: "gone",
+				leaseUntil: new Date(Date.now() - 1000).toISOString(),
+			}),
+			500,
+			["POST", "GET"],
+		);
+	});
+
+	it("the overview, Renew now and an access check during a hold", async () => {
+		const token: Array<[string, Answer]> = [[PATREON_TOKEN_URL, { body: tokenAnswer(2) }]];
+		counts["overview (import and renewal)"] = await worst(async (options) =>
+			run(seeded({ ...options, settings: renewal, responses: new Map(token) }), "overview", {}),
+		);
+		counts["patreon/renew"] = await worst(async (options) => {
+			const world = seeded({ ...options, settings: renewal, responses: new Map(token) });
+			world.seed("connections", CONNECTION_KEY, await renewedRecord());
+			return run(world, "patreon/renew", {});
+		});
+		counts["patreon/renew (import first)"] = await worst(async (options) =>
+			run(
+				seeded({ ...options, settings: renewal, responses: new Map(token) }),
+				"patreon/renew",
+				{},
+			),
+		);
+		counts["access/check (a held Patreon grant, cold)"] = await worst(async (options) => {
+			forgetHold();
+			const world = seeded({ ...options, settings: asPasted });
+			world.seed("grants", "patreon:held", {
+				...grantDoc({ provider: "patreon", sourceId: "held", refs: ["kofi:gold"] }),
+				validUntil: new Date(Date.now() - DAY).toISOString(),
+				createdAt: new Date(Date.now() - 60 * DAY).toISOString(),
+			});
+			world.seed(
+				"connections",
+				CONNECTION_KEY,
+				await renewedRecord({
+					brokenAt: new Date(Date.now() - 3 * DAY).toISOString(),
+					breakCause: "refused",
+					holdUntil: new Date(Date.now() + 11 * DAY).toISOString(),
+				}),
+			);
+			const out = await run(world, "access/check", {
+				userId: USER.id,
+				email: USER.email,
+				tier: "supporter",
+			});
+			if (!options.contended) expect(out.result).toMatchObject({ allowed: true });
+			return out;
+		});
+	});
+
+	it("reports every count", () => {
+		console.log(
+			Object.entries(counts)
+				.map(([name, calls]) => `${calls.toString().padStart(3)}  ${name}`)
+				.join("\n"),
+		);
+		expect(Object.keys(counts).length).toBe(10);
 		for (const [name, calls] of Object.entries(counts)) expect(calls, name).toBeLessThan(LIMIT);
 	});
 });

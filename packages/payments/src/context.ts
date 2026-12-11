@@ -10,6 +10,7 @@ import {
 } from "@matterandmotion/emdash-plugin-toolkit";
 import type { PluginContext } from "emdash/plugin";
 import { pluginResponse } from "emdash/plugin";
+import { applyHold, mayBeHeld } from "./access.js";
 import type { FeedToken } from "./feeds.js";
 import {
 	type Customer,
@@ -19,6 +20,7 @@ import {
 	type Order,
 } from "./ledger.js";
 import { type LinkedEmail, MAX_LINKED_EMAILS } from "./links.js";
+import { currentHold } from "./patreon-record.js";
 import type { Product } from "./products.js";
 import type { Preference } from "./supporters.js";
 import { sortTiers, type Tier } from "./tiers.js";
@@ -200,6 +202,12 @@ export interface LedgerOptions {
  * call budget lasts (`complete` says whether everything was read). With the
  * default budget an access check counts a reader's newest 600 or so current
  * grants; older ones beyond that aren't counted.
+ *
+ * With `grants: "access"`, Patreon grants held while the Patreon connection
+ * is broken come back with the hold's end as their `validUntil`
+ * (`applyHold`). The hold is read (one call, cached in memory for a minute)
+ * only when the reader has a Patreon grant past its end that is still
+ * marked active.
  */
 export async function readerLedger(
 	ctx: PluginContext,
@@ -270,9 +278,14 @@ export async function readerLedger(
 			}
 		}
 	}
+	const now = new Date();
+	const held =
+		mode === "access" && granted.some((grant) => mayBeHeld(grant, now))
+			? applyHold(granted, await currentHold(ctx, now.getTime(), calls), now)
+			: granted;
 	return {
 		customers: [...found].map(([id, data]) => ({ id, data })),
-		grants: granted,
+		grants: held,
 		linkedEmails: confirmed,
 		emails,
 		complete: customersComplete && grantsComplete,

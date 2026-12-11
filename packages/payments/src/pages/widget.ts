@@ -3,6 +3,7 @@
  * revenue the plugin knows, from the last count (`src/stats.ts`).
  */
 import { allTiers } from "../context.js";
+import { brokenNow, holdOf, readConnection, rememberHold } from "../patreon-record.js";
 import { readStats, runStats, type StatsFigures, saveStats, statsStep } from "../stats.js";
 import type { Tier } from "../tiers.js";
 import {
@@ -10,6 +11,7 @@ import {
 	actions,
 	type Block,
 	type BlockResponse,
+	banner,
 	button,
 	context,
 	type Interaction,
@@ -70,6 +72,19 @@ export async function supportersWidget(
 		await saveStats(env.ctx, state);
 	}
 	const blocks: Block[] = [];
+	// A broken Patreon connection: say so, and how long patrons keep access.
+	const connection = await readConnection(env.ctx);
+	rememberHold(connection, env.now.getTime());
+	if (brokenNow(connection)) {
+		const hold = holdOf(connection, env.now.getTime());
+		blocks.push(
+			banner(
+				"error",
+				"Patreon needs reconnecting.",
+				`New pledges and cancellations aren't recorded until it's fixed. ${hold ? `Patreon supporters keep the access they had until ${when(hold.until)} at the latest.` : "Patreon supporters' access ends as usual."} See the Payments overview.`,
+			),
+		);
+	}
 	if (state.snapshot) {
 		blocks.push(...figureBlocks(state.snapshot, tiers));
 		blocks.push(

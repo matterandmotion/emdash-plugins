@@ -1,7 +1,9 @@
 import type { PluginContext } from "emdash/plugin";
 import { describe, expect, it } from "vitest";
 import { linkedEmailKey } from "../src/links.js";
-import { campaignsUrl } from "../src/providers/patreon.js";
+import { pastedFingerprint, sealPair } from "../src/patreon-auth.js";
+import { blankConnection, CONNECTION_KEY } from "../src/patreon-record.js";
+import { campaignsUrl, PATREON_TOKEN_URL } from "../src/providers/patreon.js";
 import { priceUrl } from "../src/providers/stripe.js";
 import { runStats } from "../src/stats.js";
 import { encodeCursor } from "../src/ui.js";
@@ -16,6 +18,7 @@ import {
 	USER,
 	worst,
 } from "./counting.js";
+import { RENEWAL, RENEWAL_SETTINGS, renewedPair, tokenAnswer } from "./patreon-samples.js";
 
 /**
  * Bridge calls of every admin page render and action, and of the counting
@@ -450,13 +453,64 @@ describe("bridge calls of the admin pages stay under 30", () => {
 		);
 	});
 
+	it("Patreon token renewal: the overview, Renew now, and the widget while broken", async () => {
+		const settings = { ...PATREON, ...RENEWAL_SETTINGS };
+		const answers = () =>
+			responses([
+				[campaignsUrl(), campaigns()],
+				[PATREON_TOKEN_URL, tokenAnswer(2)],
+			]);
+		const renewal = async (
+			name: string,
+			interaction: Record<string, unknown>,
+			record: Doc | null,
+			toast?: string,
+		) => {
+			counts[name] = await worst(async (options) => {
+				const world = await busy({ ...options, settings, responses: answers() });
+				if (record) world.seed("connections", CONNECTION_KEY, record);
+				const out = await admin(world, interaction);
+				const shown = (out.result as { toast?: { type: string } }).toast;
+				if (!options.contended) expect(shown?.type, name).toBe(toast);
+				return out;
+			});
+		};
+		const stamp = new Date(Date.now() - DAY).toISOString();
+		const renewed = {
+			...blankConnection(stamp),
+			sealed: await sealPair(RENEWAL, renewedPair(1)),
+			pasted: await pastedFingerprint(RENEWAL),
+			expiresAt: new Date(Date.now() + 20 * DAY).toISOString(),
+			revision: 3,
+			refreshedAt: stamp,
+			attemptedAt: stamp,
+		} as unknown as Doc;
+		const broken = {
+			...renewed,
+			state: "needs_reconnect",
+			brokenAt: stamp,
+			breakCause: "reconnect",
+			holdUntil: new Date(Date.now() + 13 * DAY).toISOString(),
+		} as Doc;
+		await renewal("load /overview (import and renewal)", load("/overview"), null);
+		await renewal("overview:renew", act("/overview", "overview:renew"), renewed, "success");
+		await renewal(
+			"overview:renew (import first)",
+			act("/overview", "overview:renew"),
+			null,
+			"success",
+		);
+		await renewal("load /overview (needs reconnecting)", load("/overview"), broken);
+		await renewal("widget (needs reconnecting)", load("widget:supporters"), broken);
+	});
+
 	it("reports every count", () => {
 		console.log(
 			Object.entries(counts)
 				.map(([name, calls]) => `${calls.toString().padStart(3)}  ${name}`)
 				.join("\n"),
 		);
-		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(40);
+		expect(Object.keys(counts).length).toBeGreaterThanOrEqual(45);
 		for (const [name, calls] of Object.entries(counts)) {
 			expect(calls, name).toBeLessThan(LIMIT);
 		}

@@ -40,16 +40,35 @@ function matches(doc: Doc, where: Where): boolean {
 	});
 }
 
+/** A fake HTTP answer; `throws` fails the request like a network error. */
+export type Answer = { status?: number | undefined; body: unknown; throws?: boolean };
+
 export interface Options {
 	contended?: boolean;
 	settings?: Record<string, unknown>;
-	responses?: Map<string, { status?: number | undefined; body: unknown }>;
+	/** Answers by URL; a list is answered in order, its last answer repeating. */
+	responses?: Map<string, Answer | Answer[]>;
+	/** `updateIf` throws while this says so (a failed write); it sees the collection and the arguments. */
+	failUpdate?: (collection: string, args: { where: Where; set?: Doc }) => boolean;
 	/** Site users `ctx.users.get` finds (capability users:read). */
 	users?: Array<{ id: string; email: string; name?: string | null; role: number }>;
 }
 
 export function countingContext(options: Options = {}) {
 	const counter = { calls: 0 };
+	/** What the context saw: requests, log lines, emails and scheduled tasks. */
+	const seen = {
+		requests: [] as Array<{
+			url: string;
+			method: string;
+			body: string | null;
+			authorization: string | null;
+		}>,
+		logs: [] as string[],
+		emails: [] as Array<Record<string, unknown>>,
+		scheduled: [] as Array<{ name: string; schedule: string }>,
+	};
+
 	const counted =
 		<A extends unknown[], R>(fn: (...args: A) => R) =>
 		async (...args: A): Promise<Awaited<R>> => {
@@ -95,6 +114,7 @@ export function countingContext(options: Options = {}) {
 					id: string,
 					args: { where: Where; set?: Doc; delta?: Record<string, { inc: number }> },
 				) => {
+					if (options.failUpdate?.(name, args)) throw new Error("D1_ERROR: the write failed");
 					const doc = store.get(id);
 					if (!doc || !matches(doc, args.where)) return { applied: false };
 					if (loses(id)) return { applied: false };
@@ -155,8 +175,10 @@ export function countingContext(options: Options = {}) {
 		supporterWall: true,
 		...options.settings,
 	}).map(([key, value]) => ({ key, value }));
-	const responses = options.responses ?? new Map();
-	const log = counted(() => undefined);
+	const responses = options.responses ?? new Map<string, Answer | Answer[]>();
+	const log = counted((message: unknown) => {
+		seen.logs.push(String(message));
+	});
 	const ctx = {
 		plugin: { id: "mm-payments", version: "0.0.0" },
 		storage: new Proxy(
@@ -185,15 +207,36 @@ export function countingContext(options: Options = {}) {
 			}),
 		},
 		settings: { list: counted(() => settings) },
-		cron: { schedule: counted(() => undefined) },
+		cron: {
+			schedule: counted((name: string, options: { schedule: string }) => {
+				seen.scheduled.push({ name, schedule: options.schedule });
+			}),
+		},
 		http: {
-			fetch: counted((url: string) => {
-				const answer = responses.get(url);
+			fetch: counted((url: string, init: RequestInit = {}) => {
+				const headers = new Headers(init.headers);
+				seen.requests.push({
+					url,
+					method: init.method ?? "GET",
+					body: typeof init.body === "string" ? init.body : init.body ? String(init.body) : null,
+					authorization: headers.get("authorization"),
+				});
+				const queued = responses.get(url);
+				const answer = Array.isArray(queued)
+					? queued.length > 1
+						? queued.shift()
+						: queued[0]
+					: queued;
 				if (answer === undefined) throw new Error(`No response for ${url}`);
+				if (answer.throws) throw new Error("network connection lost");
 				return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
 			}),
 		},
-		email: { send: counted(() => undefined) },
+		email: {
+			send: counted((message: Record<string, unknown>) => {
+				seen.emails.push(message);
+			}),
+		},
 		users: {
 			get: counted((id: string) => {
 				const user = options.users?.find((item) => item.id === id);
@@ -207,6 +250,7 @@ export function countingContext(options: Options = {}) {
 	return {
 		ctx: ctx as unknown as PluginContext,
 		counter,
+		seen,
 		doc: (name: string, id: string) => collections.get(name)?.get(id),
 		seed(name: string, id: string, data: Doc) {
 			let docs = collections.get(name);

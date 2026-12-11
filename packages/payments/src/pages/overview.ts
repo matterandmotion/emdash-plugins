@@ -2,10 +2,12 @@
  * Overview and setup: what's missing, the webhook URLs and events to give
  * Stripe, Patreon and Ko-fi, the restricted key's permissions, counts, and
  * deliveries that failed. Patreon's campaign and tier IDs can be looked up
- * here, and the Patreon check started.
+ * here, the Patreon check started, and the Patreon token renewed.
  */
 import { overview } from "../admin.js";
-import { listCampaigns, startReconcile } from "../patreon-sync.js";
+import type { RenewalOutcome } from "../patreon-auth.js";
+import { listCampaigns, renewPatreonToken, startReconcile } from "../patreon-sync.js";
+import { listOf } from "../settings.js";
 import {
 	actionOf,
 	actions,
@@ -97,8 +99,72 @@ function stripePanel(data: Overview): Block[] {
 	];
 }
 
+const STATE_LABELS = {
+	ok: "Working",
+	refreshing: "Renewing now",
+	needs_reconnect: "Needs reconnecting",
+} as const;
+
+/** The token's renewal, the hold, and what the webhook check found. */
+function connectionFields(connection: Overview["patreon"]["connection"]): Array<[string, string]> {
+	if (!connection.renews) {
+		return connection.missing.length > 0
+			? [
+					[
+						"Token renewal",
+						`Off: add ${listOf(connection.missing)} to have the plugin renew the access token`,
+					],
+				]
+			: [];
+	}
+	const rows: Array<[string, string]> = [
+		[
+			"Token renewal",
+			connection.state === null
+				? "Not checked yet"
+				: connection.state === "refreshing" && !connection.renewing
+					? "A renewal was interrupted; it's tried again at the next use"
+					: STATE_LABELS[connection.state],
+		],
+		[
+			"Access token expires",
+			connection.expiresAt ? when(connection.expiresAt) : "Unknown until the first renewal",
+		],
+		["Last renewal", connection.refreshedAt ? when(connection.refreshedAt) : "Not yet"],
+		[
+			"Last renewal error",
+			connection.lastError ? `${when(connection.lastErrorAt)}: ${connection.lastError}` : "",
+		],
+	];
+	return rows;
+}
+
+function holdFields(connection: Overview["patreon"]["connection"]): Array<[string, string]> {
+	const rows: Array<[string, string]> = [];
+	const broken = connection.broken;
+	if (broken) {
+		rows.push([
+			"Connection broke",
+			`${when(broken.since)}${broken.fixedAt ? `; working again since ${when(broken.fixedAt)}` : ""}`,
+		]);
+		rows.push([
+			"Access hold",
+			broken.holding && broken.holdUntil
+				? `Active: Patreon supporters keep the access they had until ${when(broken.holdUntil)}${broken.fixedAt ? ", or until the check under way finishes" : ""}`
+				: "Over (14 days passed)",
+		]);
+	}
+	if (connection.webhookCheck) {
+		rows.push([
+			"Webhook after reconnecting",
+			`${when(connection.webhookCheck.at)}: ${connection.webhookCheck.result}`,
+		]);
+	}
+	return rows;
+}
+
 function patreonPanel(data: Overview, campaigns: Block[]): Block[] {
-	const { reconcile } = data.patreon;
+	const { reconcile, connection } = data.patreon;
 	const lastPass = reconcile.lastPass
 		? `${when(reconcile.lastPass.finishedAt)}: ${plural(reconcile.lastPass.members, "member", "members")}, ${reconcile.lastPass.written} written, ${reconcile.lastPass.closed} closed`
 		: "Not yet";
@@ -117,17 +183,20 @@ function patreonPanel(data: Overview, campaigns: Block[]): Block[] {
 					? `${when(reconcile.lastRun.at)}${reconcile.lastRun.error ? `: ${reconcile.lastRun.error}` : ""}`
 					: "",
 			],
+			...connectionFields(connection),
+			...holdFields(connection),
 		]),
 		section("Webhook URL (Patreon's webhooks page):"),
 		code(webhookUrl(data.patreon.webhookUrl)),
 		section("Triggers to tick:"),
 		code(data.patreon.webhookEvents.join("\n")),
 		context(
-			"Paste the Creator's Access Token, the webhook's secret and the campaign ID into the plugin's settings. Map Patreon tiers to site tiers on the Tiers page.",
+			"Paste the client ID, the client secret, the Creator's Access Token and the Creator's Refresh Token (of a client made only for this site), the webhook's secret and the campaign ID into the plugin's settings. Map Patreon tiers to site tiers on the Tiers page.",
 		),
 		actions([
 			button("overview:campaigns", "Find campaign and tier IDs"),
 			button("overview:sync", "Check patrons now", { style: "primary" }),
+			...(connection.renews ? [button("overview:renew", "Renew now")] : []),
 			link("Open the settings", { kind: "plugin-settings" }, "secondary"),
 		]),
 		...campaigns,
@@ -187,6 +256,37 @@ async function campaignBlocks(env: PageEnv): Promise<{ blocks: Block[]; ok: bool
 	};
 }
 
+const RENEW_TOASTS: Record<
+	RenewalOutcome,
+	{ message: string; type: "success" | "error" | "info" }
+> = {
+	renewed: { message: "Renewed the Patreon access token.", type: "success" },
+	unsaved: {
+		message:
+			"Patreon renewed the token, but it couldn't be saved. Paste the client's current tokens.",
+		type: "error",
+	},
+	refused: { message: "Patreon refused to renew the token; see the Patreon tab.", type: "error" },
+	failed: {
+		message: "Couldn't renew: Patreon was busy or unreachable. Try again later.",
+		type: "error",
+	},
+	busy: { message: "The token is being renewed right now; reload in a minute.", type: "info" },
+	"rate-limited": {
+		message: "Patreon asked to wait before the next request; try again later.",
+		type: "error",
+	},
+	"needs-reconnect": {
+		message: "Patreon refused this token earlier. Paste the client's current tokens first.",
+		type: "error",
+	},
+	"no-budget": { message: "Couldn't renew in this request; try again.", type: "error" },
+	unavailable: {
+		message: "Add the client ID, the client secret and both creator tokens first.",
+		type: "error",
+	},
+};
+
 export async function overviewPage(interaction: Interaction, env: PageEnv): Promise<BlockResponse> {
 	const action = actionOf(interaction);
 	let campaigns: Block[] = [];
@@ -203,6 +303,12 @@ export async function overviewPage(interaction: Interaction, env: PageEnv): Prom
 					message: "Save the Patreon access token and campaign ID first.",
 					type: "error",
 				};
+	} else if (action === "overview:renew") {
+		const result = await renewPatreonToken(env.ctx);
+		toastMessage =
+			"outcome" in result && result.outcome
+				? RENEW_TOASTS[result.outcome]
+				: RENEW_TOASTS.unavailable;
 	}
 
 	const data = await overview(env.ctx);
@@ -210,7 +316,8 @@ export async function overviewPage(interaction: Interaction, env: PageEnv): Prom
 		data.problems.length > 0
 			? data.problems.map((problem) => banner("alert", problem))
 			: [banner("default", "Nothing to fix.", "Payments are set up.")];
-	const patreonTab = action === "overview:campaigns" || action === "overview:sync";
+	const patreonTab =
+		action === "overview:campaigns" || action === "overview:sync" || action === "overview:renew";
 	const blocks: Block[] = [
 		header("Payments"),
 		nav(PAGES.overview),

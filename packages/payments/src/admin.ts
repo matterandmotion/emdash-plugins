@@ -6,7 +6,8 @@ import type { PluginContext } from "emdash/plugin";
 import { allProducts, allTiers, readerFrom, readerLedger, stores } from "./context.js";
 import type { EventRecord } from "./ledger.js";
 import { parseGrantKey, revokeGrant } from "./orders.js";
-import { readReconcileState } from "./patreon-sync.js";
+import type { ConnectionView } from "./patreon-auth.js";
+import { patreonConnection, readReconcileState } from "./patreon-sync.js";
 import { parseProductInput, parseProductSlug, productPrices } from "./products.js";
 import { PATREON_WEBHOOK_EVENTS } from "./providers/patreon.js";
 import { readPrice } from "./providers/stripe.js";
@@ -292,12 +293,45 @@ export async function listEvents(input: Record<string, unknown>, ctx: PluginCont
 	return { events: page.items.map(eventView), cursor: page.hasMore ? (page.cursor ?? null) : null };
 }
 
+/** "2026-12-05 14:03 UTC"; the ISO time when it doesn't parse. */
+function stampOf(iso: string): string {
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime())
+		? iso
+		: `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** What the overview warns about the Patreon connection. */
+export function connectionProblems(view: ConnectionView): string[] {
+	const problems: string[] = [];
+	const broken = view.broken;
+	if (view.state === "needs_reconnect") {
+		problems.push(
+			`Patreon needs reconnecting: ${view.lastError ?? "Patreon refused to renew the access token."}`,
+		);
+	} else if (broken && !broken.fixedAt) {
+		problems.push(
+			`Patreon refuses the access token${broken.cause === "refused" ? ", so the nightly check can't read your members" : ""} (since ${stampOf(broken.since)}). Paste the client's current Creator's Access Token${view.renews ? " and Creator's Refresh Token" : ""} into the settings, then press Check patrons now.`,
+		);
+	} else if (view.lastError) {
+		problems.push(`Renewing the Patreon access token failed: ${view.lastError}`);
+	}
+	if (broken?.holding && broken.holdUntil) {
+		problems.push(
+			broken.fixedAt
+				? `Patreon works again. Patreon supporters keep the access they had until the check under way finishes (at the latest ${stampOf(broken.holdUntil)}).`
+				: `While it's broken, Patreon supporters keep the access they had on ${stampOf(broken.since)}, until ${stampOf(broken.holdUntil)} at the latest.`,
+		);
+	}
+	return problems;
+}
+
 export async function overview(ctx: PluginContext) {
 	const entries = await ctx.settings.list();
 	const settings = await loadSettings({ list: async () => entries });
 	const { events, customers, grants, orders } = stores(ctx);
 	const now = new Date();
-	const [tiers, recent, pending, customerCount, activeCount, orderCount, reconcile] =
+	const [tiers, recent, pending, customerCount, activeCount, orderCount, reconcile, connection] =
 		await Promise.all([
 			allTiers(ctx),
 			events.query({ orderBy: { receivedAt: "desc" }, limit: 10 }),
@@ -306,6 +340,7 @@ export async function overview(ctx: PluginContext) {
 			grants.count({ status: "active", validUntil: { gt: now.toISOString() } }),
 			orders.count(),
 			readReconcileState(ctx),
+			patreonConnection(ctx, settings),
 		]);
 	const failing = pending.items.filter((item) => item.data.lastError);
 	const problems = [...settingsProblems(entries), ...tierProblems(tiers)];
@@ -317,6 +352,7 @@ export async function overview(ctx: PluginContext) {
 	if (patreonReady(settings) && reconcile.lastRun?.error) {
 		problems.push(`The nightly Patreon check stopped: ${reconcile.lastRun.error}`);
 	}
+	problems.push(...connectionProblems(connection));
 	const route = (path: string) => ctx.url(`/_emdash/api/plugins/${ctx.plugin.id}/${path}`);
 	return {
 		mode: stripeMode(settings.stripeSecretKey),
@@ -328,6 +364,8 @@ export async function overview(ctx: PluginContext) {
 			webhookUrl: route("webhooks/patreon"),
 			webhookEvents: PATREON_WEBHOOK_EVENTS,
 			reconcile,
+			/** The token's renewal state and a broken connection's hold (never a token or a secret). */
+			connection,
 		},
 		kofi: {
 			configured: settings.kofiVerificationToken !== null,

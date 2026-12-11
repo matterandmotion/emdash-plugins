@@ -1,4 +1,8 @@
-import { guardAfterHook, pruneExpired } from "@matterandmotion/emdash-plugin-toolkit";
+import {
+	guardAfterHook,
+	pruneExpired,
+	type StoreWhereValue,
+} from "@matterandmotion/emdash-plugin-toolkit";
 import type { CronEvent, PluginContext, SandboxedPlugin } from "emdash/plugin";
 import { checkAccess, exportAccount, myAccess, purgeAccount } from "./account.js";
 import {
@@ -21,12 +25,15 @@ import { confirmLink, listEmails, pruneLinkRequests, requestLink, unlinkEmail } 
 import { feedToken, revokeFeedToken, verifyFeedToken } from "./feeds.js";
 import { kofiWebhook } from "./kofi-sync.js";
 import { grantManually } from "./manual.js";
+import { CONNECTION_TASK, readConnection, rememberHold } from "./patreon-record.js";
 import {
+	connectionFollowUp,
 	listCampaigns,
 	patreonWebhook,
 	RECONCILE_NEXT_TASK,
 	RECONCILE_SCHEDULE,
 	RECONCILE_TASK,
+	renewPatreonToken,
 	runReconcile,
 	startReconcile,
 } from "./patreon-sync.js";
@@ -43,6 +50,8 @@ const SWEEP_TASK = "sweep";
 const EVENT_RETENTION_MS = 90 * 86_400_000;
 /** Grants the sweep closes per run (one bridge call each). */
 const SWEEP_GRANTS = 12;
+/** Providers whose grants a Patreon hold never touches. */
+const NOT_PATREON = ["stripe", "kofi", "manual"];
 /**
  * Bridge calls one sweep plans for. Sandboxed plugins get 30 per invocation
  * (P4); the rest is a margin for a log line.
@@ -74,24 +83,46 @@ async function pruneWhileBudget(
 // ---------------------------------------------------------------------------
 // Housekeeping
 
+/**
+ * Marks grants past their end as ended (access checks already ignore them).
+ * While the Patreon connection is broken, Patreon grants that were valid
+ * when it broke are held: only those that ended before the break are closed.
+ */
+async function closeEnded(ctx: PluginContext, now: Date, calls: Calls): Promise<void> {
+	const { grants } = stores(ctx);
+	const stamp = now.toISOString();
+	calls.use();
+	const hold = rememberHold(await readConnection(ctx), now.getTime());
+	const rounds: Array<Record<string, StoreWhereValue>> = hold
+		? [
+				{ provider: { in: NOT_PATREON }, status: "active", validUntil: { lt: stamp } },
+				{
+					provider: "patreon",
+					status: "active",
+					validUntil: {
+						lt: new Date(Math.min(Date.parse(hold.brokenAt), now.getTime())).toISOString(),
+					},
+				},
+			]
+		: [{ status: "active", validUntil: { lt: stamp } }];
+	let budget = SWEEP_GRANTS;
+	for (const where of rounds) {
+		if (budget <= 0) break;
+		calls.use();
+		const ended = await grants.query({ where, limit: budget });
+		for (const item of ended.items) {
+			calls.use();
+			await grants.updateIf(item.id, { where, set: { status: "ended", updatedAt: stamp } });
+		}
+		budget -= ended.items.length;
+	}
+}
+
 async function sweep(ctx: PluginContext) {
-	const { events, grants, limits, tombstones } = stores(ctx);
+	const { events, limits, tombstones } = stores(ctx);
 	const calls = new Calls(SWEEP_CALLS);
 	const now = new Date();
-	const stamp = now.toISOString();
-	// Grants past their end: mark them ended (access checks already ignore them).
-	calls.use();
-	const ended = await grants.query({
-		where: { status: "active", validUntil: { lt: stamp } },
-		limit: SWEEP_GRANTS,
-	});
-	for (const item of ended.items) {
-		calls.use();
-		await grants.updateIf(item.id, {
-			where: { status: "active", validUntil: { lt: stamp } },
-			set: { status: "ended", updatedAt: stamp },
-		});
-	}
+	await closeEnded(ctx, now, calls);
 	const cutoff = new Date(now.getTime() - EVENT_RETENTION_MS).toISOString();
 	calls.use();
 	const old = await events.query({ where: { receivedAt: { lt: cutoff } }, limit: 100 });
@@ -144,6 +175,7 @@ const plugin: SandboxedPlugin = {
 				if (event.name === SWEEP_TASK) await sweep(ctx);
 				else if (event.name === RECONCILE_TASK) await runReconcile(ctx, "nightly");
 				else if (event.name === RECONCILE_NEXT_TASK) await runReconcile(ctx, "continue");
+				else if (event.name === CONNECTION_TASK) await connectionFollowUp(ctx);
 				else if (event.name === STATS_TASK) await runStats(ctx, "hourly");
 				else if (event.name === STATS_NEXT_TASK) await runStats(ctx, "continue");
 			}),
@@ -455,6 +487,13 @@ const plugin: SandboxedPlugin = {
 			permission: "plugins:manage",
 			methods: ["POST"],
 			handler: (_routeCtx, ctx) => startReconcile(ctx),
+		},
+
+		/** Admin: renews the creator's Patreon token now ("Renew now" on the overview). */
+		"patreon/renew": {
+			permission: "plugins:manage",
+			methods: ["POST"],
+			handler: (_routeCtx, ctx) => renewPatreonToken(ctx),
 		},
 
 		/** Admin: setup problems, the webhook URLs to give the providers, counts and recent events. */

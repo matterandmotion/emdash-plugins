@@ -86,7 +86,11 @@
 		// What account deletion keeps, with no personal data: hashes of deleted
 		// readers' Stripe customer keys (purged:…, a year) and of revoked grants'
 		// keys with the reason (revoked:…, three years). Pruned by the sweep.
-		"tombstones": { "indexes": ["expiresAt"] }
+		"tombstones": { "indexes": ["expiresAt"] },
+		// One document, "patreon": the creator's current Patreon token pair
+		// (encrypted with a key derived from the client secret), its renewal
+		// state, and a broken connection's hold. Read by key only.
+		"connections": { "indexes": [] }
 	},
 
 	"admin": {
@@ -136,10 +140,25 @@
 				"description": "How long a supporter keeps access after a renewal payment fails, while Stripe or Patreon retries it. 0 ends access at once.",
 				"default": 3
 			},
+			"patreonClientId": {
+				"type": "string",
+				"label": "Patreon client ID",
+				"description": "The Client ID of a Patreon API client made only for this site (patreon.com/portal/registration/register-clients). With the client secret and both creator tokens, the plugin renews the access token by itself."
+			},
+			"patreonClientSecret": {
+				"type": "secret",
+				"label": "Patreon client secret",
+				"description": "The Client Secret of the same Patreon client."
+			},
 			"patreonAccessToken": {
 				"type": "secret",
 				"label": "Patreon creator access token",
-				"description": "The Creator's Access Token of your Patreon API client (patreon.com/portal/registration/register-clients). It reads your campaign's members."
+				"description": "The Creator's Access Token of the same client. It reads your campaign's members. Pasting a new one (with its refresh token) replaces the pair the plugin keeps."
+			},
+			"patreonRefreshToken": {
+				"type": "secret",
+				"label": "Patreon creator refresh token",
+				"description": "The Creator's Refresh Token of the same client. The plugin uses it to renew the access token; never press \"Refresh token\" on Patreon's client page while the plugin uses it."
 			},
 			"patreonWebhookSecret": {
 				"type": "secret",
@@ -202,6 +221,11 @@
 				"type": "secret",
 				"label": "Ko-fi verification token",
 				"description": "From Ko-fi's webhooks page (ko-fi.com/manage/webhooks, under Advanced). Ko-fi sends it with every payment."
+			},
+			"alertEmail": {
+				"type": "email",
+				"label": "Alert email",
+				"description": "Optional. Where an alert goes when the Patreon connection breaks, at most once a day until it's fixed. Needs the site's email set up. Empty: no emails (the overview and the Supporters widget still warn)."
 			},
 			"kofiPageUrl": {
 				"type": "url",

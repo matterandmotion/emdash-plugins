@@ -19,6 +19,57 @@ export function isActive(
 	return grant.validUntil === null || Date.parse(grant.validUntil) > now.getTime();
 }
 
+/** A hold on Patreon grants while the Patreon connection is broken (`patreon-record.ts`). */
+export interface GrantHold {
+	/** When the connection broke: grants valid then are held. */
+	brokenAt: string;
+	/** Held grants stay valid until then. */
+	until: string;
+}
+
+/**
+ * When a grant's access ends under a hold: a Patreon membership still
+ * marked active, not revoked, created before the break and still valid when
+ * it broke, gives access until the hold ends even if its own end has
+ * passed. Null when the hold doesn't apply.
+ */
+export function heldUntil(
+	grant: Pick<Grant, "provider" | "status" | "validUntil" | "revokedReason" | "createdAt">,
+	hold: GrantHold | null,
+	now: Date,
+): string | null {
+	if (!hold || grant.provider !== "patreon" || grant.status !== "active") return null;
+	if (grant.revokedReason || grant.validUntil === null) return null;
+	const until = Date.parse(hold.until);
+	const end = Date.parse(grant.validUntil);
+	const brokenAt = Date.parse(hold.brokenAt);
+	if (!(until > now.getTime()) || !(end <= now.getTime()) || !(end > brokenAt)) return null;
+	return Date.parse(grant.createdAt) <= brokenAt ? hold.until : null;
+}
+
+/** True when a grant might be held: a Patreon grant past its end but still marked active. */
+export function mayBeHeld(grant: Grant, now: Date): boolean {
+	return (
+		grant.provider === "patreon" &&
+		grant.status === "active" &&
+		!grant.revokedReason &&
+		grant.validUntil !== null &&
+		Date.parse(grant.validUntil) <= now.getTime()
+	);
+}
+
+/**
+ * The grants as access decisions see them under a hold: held Patreon grants
+ * get the hold's end as their `validUntil` (the stored grant is unchanged).
+ */
+export function applyHold(grants: Grant[], hold: GrantHold | null, now: Date): Grant[] {
+	if (!hold) return grants;
+	return grants.map((grant) => {
+		const until = heldUntil(grant, hold, now);
+		return until ? { ...grant, validUntil: until } : grant;
+	});
+}
+
 /** The reference a manual grant of a tier holds: `tier:<slug>`. */
 export function tierRef(slug: string): string {
 	return `tier:${slug}`;

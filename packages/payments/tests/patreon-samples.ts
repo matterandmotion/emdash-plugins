@@ -200,3 +200,90 @@ export function patreonError(status: number, detail: string) {
 		],
 	};
 }
+
+// ---------------------------------------------------------------------------
+// Token renewal and webhooks (made-up values)
+//
+// - "Authorization" → "Step 7 - Keeping up to date": the refresh request
+//   (`grant_type=refresh_token`, `refresh_token`, `client_id`,
+//   `client_secret`, form-encoded) and its answer (`access_token`,
+//   `refresh_token`, `expires_in`, `scope`, `token_type`);
+// - "Rate Limits": a 429 carries `retry_after_seconds` in its error;
+// - "Webhooks" → "GET /api/oauth2/v2/webhooks" and "PATCH
+//   /api/oauth2/v2/webhooks/{id}": the webhook resource's attributes.
+
+/** Made-up renewal values (a client and its creator tokens); none is real. */
+export const RENEWAL = {
+	clientId: "clientId_madeUp0123456789",
+	clientSecret: "clientSecret_madeUp0123456789",
+	accessToken: "accessToken_pasted000000001",
+	refreshToken: "refreshToken_pasted00000001",
+};
+
+/** The four renewal values as settings entries. */
+export const RENEWAL_SETTINGS = {
+	patreonClientId: RENEWAL.clientId,
+	patreonClientSecret: RENEWAL.clientSecret,
+	patreonAccessToken: RENEWAL.accessToken,
+	patreonRefreshToken: RENEWAL.refreshToken,
+};
+
+/** The `n`th pair Patreon hands out (made up). */
+export function renewedPair(n: number) {
+	return {
+		accessToken: `accessToken_renewed${String(n).padStart(8, "0")}`,
+		refreshToken: `refreshToken_renewed${String(n).padStart(8, "0")}`,
+	};
+}
+
+/** Patreon's answer to a renewal: the `n`th pair, valid for `days` days. */
+export function tokenAnswer(n: number, days = 31) {
+	const pair = renewedPair(n);
+	return {
+		access_token: pair.accessToken,
+		refresh_token: pair.refreshToken,
+		expires_in: days * 86_400,
+		scope: "identity campaigns campaigns.members w:campaigns.webhook",
+		token_type: "Bearer",
+	};
+}
+
+/** An OAuth error answer, such as `invalid_grant`. */
+export function tokenError(code: string) {
+	return { error: code };
+}
+
+/** A 429 answer that asks to wait `seconds`. */
+export function rateLimited(seconds: number) {
+	return {
+		errors: [
+			{
+				code: 1,
+				code_name: "RequestThrottled",
+				detail: "You have made too many attempts. Please try again later.",
+				retry_after_seconds: seconds,
+				status: "429",
+				title: "Request was throttled.",
+			},
+		],
+	};
+}
+
+/** `GET /webhooks`: the client's webhooks. */
+export function webhooksList(
+	hooks: Array<{ id: string; uri: string; paused: boolean | string; failures?: number }>,
+) {
+	return {
+		data: hooks.map((hook) => ({
+			type: "webhook",
+			id: hook.id,
+			attributes: {
+				uri: hook.uri,
+				paused: hook.paused,
+				triggers: ["members:pledge:create", "members:update"],
+				num_consecutive_times_failed: hook.failures ?? 0,
+				last_attempted_at: new Date().toISOString(),
+			},
+		})),
+	};
+}

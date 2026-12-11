@@ -383,6 +383,9 @@ describe("reconcile decisions", () => {
 	});
 });
 
+const RENEWAL_MISSING =
+	"Add the client ID, the client secret and the Creator's Refresh Token from Patreon's client page, so the plugin renews the Patreon access token by itself. Until then it uses the access token as pasted, and Patreon stops answering when it expires.";
+
 describe("Patreon settings and tiers", () => {
 	it("parses and checks the Patreon settings", () => {
 		const settings = parseSettings([
@@ -415,14 +418,39 @@ describe("Patreon settings and tiers", () => {
 		).toEqual([
 			"Add the Patreon webhook secret, or Patreon memberships won't unlock anything.",
 			"The Patreon campaign ID should be a number.",
+			RENEWAL_MISSING,
 		]);
+		// Set up as before token renewal: it works, and the overview says what's missing.
 		expect(
 			settingsProblems([
 				{ key: "patreonAccessToken", value: "creatorToken_abc123XYZ" },
 				{ key: "patreonWebhookSecret", value: "pw_secretValue123" },
 				{ key: "patreonCampaignId", value: "123456" },
 			]),
-		).toEqual([]);
+		).toEqual([RENEWAL_MISSING]);
+		const complete = [
+			{ key: "patreonClientId", value: "clientId_example12345" },
+			{ key: "patreonClientSecret", value: "clientSecret_example12345" },
+			{ key: "patreonAccessToken", value: "creatorToken_abc123XYZ" },
+			{ key: "patreonRefreshToken", value: "refreshToken_abc123XYZ" },
+			{ key: "patreonWebhookSecret", value: "pw_secretValue123" },
+			{ key: "patreonCampaignId", value: "123456" },
+		];
+		expect(settingsProblems(complete)).toEqual([]);
+		expect(
+			settingsProblems([
+				...complete.filter((entry) => entry.key !== "patreonRefreshToken"),
+				{ key: "patreonClientId", value: "bad id" },
+				{ key: "alertEmail", value: "not an address" },
+			]),
+		).toEqual([
+			"The Patreon client ID doesn't look like one.",
+			"Add the client ID and the Creator's Refresh Token from Patreon's client page, so the plugin renews the Patreon access token by itself. Until then it uses the access token as pasted, and Patreon stops answering when it expires.",
+			"The alert email isn't an email address, so no alerts are sent until it is.",
+		]);
+		expect(parseSettings([{ key: "alertEmail", value: " Creator@Example.com " }]).alertEmail).toBe(
+			"creator@example.com",
+		);
 	});
 
 	it("maps each Patreon tier to one site tier", () => {
