@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-payments",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Supporter tiers and access for any EmDash site: Stripe subscriptions, tips and purchases, Patreon and Ko-fi memberships, a ledger that records who supports at which tier and who bought what, and one access check for gated pages.",
 	"license": "MIT",
 	"type": "module",
