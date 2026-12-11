@@ -12,6 +12,8 @@ pnpm check      # lint, neutrality check, typecheck and tests
 pnpm build
 ```
 
+`pnpm typecheck` also runs `astro check` on every `.astro` file: the demo site, and the components and pages packages ship as source (`tools/astro-check`). That check uses its own TypeScript 6, because Astro's checker can't use TypeScript 7 yet; everything else uses the workspace's TypeScript 7.
+
 ## Ground rules
 
 - **Packages here must work on any EmDash site.** Don't name, document, test or configure anything around one kind of site. `pnpm check:neutral` enforces the obvious cases.

@@ -1,0 +1,14 @@
+{
+	"name": "@matterandmotion/astro-check",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"description": "Type-checks every .astro file in this repo with @astrojs/check (not published).",
+	"scripts": {
+		"typecheck": "node ./check.mjs"
+	},
+	"devDependencies": {
+		"@astrojs/check": "0.9.12",
+		"typescript": "6.0.3"
+	}
+}

@@ -797,6 +797,8 @@ emdash-plugins/
 │  └─ feeds/              @matterandmotion/emdash-feeds
 ├─ fixtures/
 │  └─ demo-site/          neutral EmDash site (blog + serial) that installs the packages with no site kit
+├─ tools/
+│  └─ astro-check/        astro check for every .astro file, with its own TypeScript 6 (not published)
 ├─ e2e/                   Playwright tests against the fixture site
 ├─ docs/                  architecture.md, package guides
 ├─ .changeset/            independent versioning
@@ -806,13 +808,14 @@ emdash-plugins/
 **Tooling**
 - pnpm 11 workspaces, TypeScript 7 (strict, `exactOptionalPropertyTypes`), Node ≥ 22.16.
 - Biome formats and lints code and JSON. Markdown is left as written.
+- `.astro` files (the demo site, and the components and pages packages ship as source) are type-checked by `@astrojs/check` in `tools/astro-check`, which `pnpm typecheck` runs. It installs TypeScript 6 for that check alone: Astro's language server is built on TypeScript's JavaScript API, which TypeScript 7's native compiler doesn't ship yet.
 - Builds use `@emdash-cms/plugin-cli` for standard plugins and plain `tsc` for libraries. Native packages get a bundler only if one turns out to be needed.
 - Tests use vitest with `@emdash-cms/plugin-test` (runtime tests run the plugin sandboxed in workerd), plus Node scripts against the demo site in `e2e/` (no browser driver).
 
 **CI**
 Built (`.github/workflows/ci.yml`, on every push to `main` and every pull request):
 1. Lint (Biome) and the **neutrality check** (no package depends on, or mentions, a site kit or a vertical).
-2. Build, typecheck and tests, one package at a time (`pnpm test`); runtime tests run each plugin **sandboxed** under workerd.
+2. Build, typecheck (`astro check` included) and tests, one package at a time (`pnpm test`); runtime tests run each plugin **sandboxed** under workerd.
 3. **Smoke test** of the demo site's Node build (`pnpm smoke`): setup seed and public pages on a fresh SQLite database, with every plugin **in-process**.
 4. **Leak suite** (`pnpm leaks`, `e2e/leak-suite.mjs`) on the same build: six identities, anonymous to supporter, confirm that no scheduled or members-only entry, image or field is reachable through REST, search, taxonomies, menus, feeds, sitemaps, pages and their JSON-LD, the media API, MCP or the `/early` pages without access (V12).
 5. **Preview builds** through pkg.pr.new for pull requests (when the repository variable `PKG_PR_NEW` is `true`).

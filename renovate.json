@@ -23,6 +23,12 @@
 			"description": "The engines field states the oldest supported Node, so never raise it automatically",
 			"matchDepTypes": ["engines"],
 			"enabled": false
+		},
+		{
+			"description": "tools/astro-check stays on TypeScript 6: @astrojs/check can't use TypeScript 7 yet (its language server needs TypeScript's JavaScript API, which the native compiler doesn't ship)",
+			"matchFileNames": ["tools/astro-check/package.json"],
+			"matchPackageNames": ["typescript"],
+			"allowedVersions": "<7"
 		}
 	],
 	"schedule": ["before 6am on monday"],

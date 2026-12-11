@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - fixtures/*
+  - tools/*
 
 # workerd and esbuild ship native binaries that need their install scripts
 # (used by @emdash-cms/plugin-cli and @emdash-cms/plugin-test).
@@ -13,3 +14,11 @@ allowBuilds:
 # dependencies by bare name at runtime. A flat, npm-style layout makes those
 # resolvable from the site folder, exactly as on a user's npm-installed site.
 nodeLinker: hoisted
+
+# The napi-rs WebAssembly builds some packages list as optional fallbacks, for
+# platforms with no native build. They share @napi-rs/wasm-runtime and its
+# dependencies with @astrojs/check (tools/astro-check), and pnpm 11.9 skips a
+# package everywhere once an optional path to it is skipped (pnpm 11.18 and 11.22
+# list fixes), which would install the checker without them.
+ignoredOptionalDependencies:
+  - "*-wasm32-wasi"
