@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-notify",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Email subscribers when new entries are published, per series or collection, with double opt-in, one-click unsubscribe and Resend delivery.",
 	"license": "MIT",
 	"type": "module",
