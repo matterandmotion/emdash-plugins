@@ -3,6 +3,11 @@
 // export it can also purge Workers Cache for entries a scheduled publish makes
 // live. To add your own scheduled work, extend EmDashWorker and call
 // super.scheduled(controller) from your override.
+
+// The Workers runtime types (ScheduledController, and `this.ctx` from
+// cloudflare:workers), which the site's tsconfig doesn't load.
+/// <reference types="@cloudflare/workers-types" />
+
 import { EmDashWorker } from "@emdash-cms/cloudflare/worker";
 import { sendSupporterEmails } from "@matterandmotion/emdash-notify/astro";
 

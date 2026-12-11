@@ -12,7 +12,7 @@
 import { tierCheck } from "@matterandmotion/emdash-payments/astro";
 import Locked from "@matterandmotion/emdash-payments/components/Locked.astro";
 import { getEarlyEntry, noStore } from "@matterandmotion/emdash-releases/astro";
-import { decodeSlug } from "emdash";
+import { decodeSlug, type PortableTextBlock } from "emdash";
 import { PortableText } from "emdash/ui";
 import Base from "../../layouts/Base.astro";
 
@@ -32,6 +32,9 @@ const title =
 	result.state === "open" && typeof result.data.title === "string"
 		? result.data.title
 		: "Early access";
+// The plugin route returns the entry's data untyped; content is its Portable Text field.
+const content =
+	result.state === "open" ? (result.data.content as PortableTextBlock[] | undefined) : undefined;
 ---
 
 <Base title={title} description="Early access" robots="noindex">
@@ -65,7 +68,7 @@ const title =
 							: `Early access · public on ${when(result.releaseAt)}`}
 					</p>
 					<h1>{result.data.title}</h1>
-					<PortableText value={result.data.content} />
+					<PortableText value={content} />
 				</article>
 			)
 		}

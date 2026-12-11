@@ -5,6 +5,42 @@
 
 import type { BylineSummary, ContentBylineCredit, PortableTextBlock, TaxonomyTerm } from "emdash";
 
+export interface Chapter {
+	id: string;
+	slug: string | null;
+	status: string;
+	title: string;
+	series: string;
+	number?: number;
+	summary?: string;
+	createdAt: Date;
+	updatedAt: Date;
+	publishedAt: Date | null;
+	byline?: BylineSummary | null;
+	bylines?: ContentBylineCredit[];
+	terms?: Record<string, TaxonomyTerm[]>;
+}
+
+export interface Episode {
+	id: string;
+	slug: string | null;
+	status: string;
+	title: string;
+	content?: PortableTextBlock[];
+	series: string;
+	chapter?: string;
+	number?: number;
+	early_access_at?: string;
+	access_tier?: string;
+	members_only?: boolean;
+	createdAt: Date;
+	updatedAt: Date;
+	publishedAt: Date | null;
+	byline?: BylineSummary | null;
+	bylines?: ContentBylineCredit[];
+	terms?: Record<string, TaxonomyTerm[]>;
+}
+
 export interface Page {
 	id: string;
 	slug: string | null;
@@ -68,9 +104,34 @@ export interface Post {
 	terms?: Record<string, TaxonomyTerm[]>;
 }
 
+export interface Sery {
+	id: string;
+	slug: string | null;
+	status: string;
+	title: string;
+	synopsis?: PortableTextBlock[];
+	series_status?: "ongoing" | "complete" | "hiatus";
+	sort_order?: number;
+	early_access_days?: number;
+	early_access_tier?: string;
+	release_schedule?: string;
+	on_hiatus?: boolean;
+	hiatus_until?: string;
+	hiatus_note?: string;
+	createdAt: Date;
+	updatedAt: Date;
+	publishedAt: Date | null;
+	byline?: BylineSummary | null;
+	bylines?: ContentBylineCredit[];
+	terms?: Record<string, TaxonomyTerm[]>;
+}
+
 declare module "emdash" {
 	interface EmDashCollections {
+		chapters: Chapter;
+		episodes: Episode;
 		pages: Page;
 		posts: Post;
+		series: Sery;
 	}
 }
