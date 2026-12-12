@@ -1,5 +1,11 @@
 # @matterandmotion/emdash-readers
 
+## 0.1.1
+
+### Patch Changes
+
+- a92bdde: Report the right plugin version. 0.1.0 told EmDash it was 0.0.0, so the admin's plugin list showed 0.0.0; nothing else used the number.
+
 ## 0.1.0
 
 ### Minor Changes

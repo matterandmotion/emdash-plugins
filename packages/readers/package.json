@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-readers",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Reader accounts for any EmDash site: email sign-in links that create Subscriber users, sign-in and account pages, and a guard that keeps readers out of the admin, the media API and MCP.",
 	"license": "MIT",
 	"type": "module",
