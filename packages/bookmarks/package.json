@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-bookmarks",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Bookmarks, reading progress (\"continue reading\") and follows for EmDash CMS readers, with a guest mode in the browser that merges into the account on sign-in.",
 	"license": "MIT",
 	"type": "module",

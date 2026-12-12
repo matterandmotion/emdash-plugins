@@ -1,6 +1,6 @@
 {
 	"name": "@matterandmotion/emdash-releases",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Release schedules and early access for any EmDash collection: supporters read scheduled entries early, and members-only entries never go public.",
 	"license": "MIT",
 	"type": "module",
