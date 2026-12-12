@@ -14,9 +14,9 @@
 		"smoke": "node ./scripts/smoke.mjs"
 	},
 	"dependencies": {
-		"@astrojs/cloudflare": "14.4.9",
-		"@astrojs/node": "11.1.14",
-		"@astrojs/react": "7.1.9",
+		"@astrojs/cloudflare": "14.4.11",
+		"@astrojs/node": "11.2.0",
+		"@astrojs/react": "7.1.10",
 		"@emdash-cms/cloudflare": "1.7.0",
 		"@matterandmotion/emdash-bookmarks": "workspace:*",
 		"@matterandmotion/emdash-engagement": "workspace:*",
@@ -26,15 +26,15 @@
 		"@matterandmotion/emdash-readers": "workspace:*",
 		"@matterandmotion/emdash-releases": "workspace:*",
 		"@matterandmotion/emdash-series": "workspace:*",
-		"astro": "7.4.13",
+		"astro": "7.5.0",
 		"emdash": "1.7.0",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261127.1",
+		"@cloudflare/workers-types": "^5.20261209.1",
 		"lightningcss": "1.33.0",
-		"wrangler": "4.169.1"
+		"wrangler": "4.173.1"
 	},
 	"description": "Neutral EmDash site for testing the packages in this repo (not published)."
 }
