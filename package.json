@@ -15,6 +15,7 @@
 		"check:neutral": "node scripts/check-neutrality.mjs",
 		"check": "pnpm lint && pnpm check:neutral && pnpm build && pnpm typecheck && pnpm test",
 		"changeset": "changeset",
+		"version-packages": "changeset version && node scripts/sync-versions.mjs",
 		"smoke": "pnpm build && EMDASH_DATA_DIR=.smoke pnpm --filter @matterandmotion/emdash-demo-site build && pnpm --filter @matterandmotion/emdash-demo-site smoke",
 		"leaks": "node e2e/leak-suite.mjs --start",
 		"release": "pnpm build && changeset publish"

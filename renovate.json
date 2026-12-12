@@ -20,6 +20,11 @@
 			"rangeStrategy": "widen"
 		},
 		{
+			"description": "pnpm refuses to install a package version less than a day old (its minimumReleaseAge), so wait that long before proposing one",
+			"matchPackageNames": ["*"],
+			"minimumReleaseAge": "1 day"
+		},
+		{
 			"description": "The engines field states the oldest supported Node, so never raise it automatically",
 			"matchDepTypes": ["engines"],
 			"enabled": false
