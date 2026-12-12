@@ -11,7 +11,7 @@ export const PROVIDER_ID = "readers";
 /** The plugin ID of the settings plugin (config installs). */
 export const PLUGIN_ID = "mm-readers";
 /** Kept in step with package.json by scripts/sync-versions.mjs at release (a test checks it). */
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 export const PACKAGE = "@matterandmotion/emdash-readers";
 
 /** EmDash role levels. Readers are Subscribers; anything from Contributor up is staff. */
