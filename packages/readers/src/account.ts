@@ -314,8 +314,7 @@ export async function handleExport(context: Context): Promise<Response> {
 // Deletion
 
 export type DeletionRequestResult =
-	| { ok: true; email: string }
-	| { ok: false; code: ErrorCode; retryAfter?: number };
+	{ ok: true; email: string } | { ok: false; code: ErrorCode; retryAfter?: number };
 
 /** Emails the reader a link that confirms deleting their account. */
 export async function requestDeletion(

@@ -21,8 +21,7 @@ export async function registryPluginId(publisherDid: string, slug: string): Prom
 
 /** How a plugin was installed on a site. Config installs keep their slug as the ID. */
 export type PluginInstall =
-	| { via: "config"; slug: string }
-	| { via: "registry"; publisherDid: string; slug: string };
+	{ via: "config"; slug: string } | { via: "registry"; publisherDid: string; slug: string };
 
 /** Resolves the plugin ID a site uses for a plugin, given how it was installed. */
 export async function resolvePluginId(install: PluginInstall): Promise<string> {

@@ -580,13 +580,7 @@ export function readInvoice(
 // API
 
 export type FormValue =
-	| string
-	| number
-	| boolean
-	| null
-	| undefined
-	| FormValue[]
-	| { [key: string]: FormValue };
+	string | number | boolean | null | undefined | FormValue[] | { [key: string]: FormValue };
 
 /** Stripe's form encoding: nested objects as `a[b]`, arrays as `a[0]`. */
 export function formEncode(params: Record<string, FormValue>): string {

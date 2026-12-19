@@ -79,8 +79,7 @@ export async function callPlugin<T>(
  *   request is refused; the next one may work.
  */
 export type SettingsResult =
-	| { ok: true; settings: ReaderSettings }
-	| { ok: false; reason: "off" | "unavailable" };
+	{ ok: true; settings: ReaderSettings } | { ok: false; reason: "off" | "unavailable" };
 
 let warnedOff = false;
 

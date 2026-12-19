@@ -35,8 +35,7 @@ export interface SubscriptionSummary {
 
 export type SubscribeResult = { ok: true } | { ok: false; error: NotifyError };
 export type ConfirmResult =
-	| { ok: true; scope: string; label: string; email: string }
-	| { ok: false; error: NotifyError };
+	{ ok: true; scope: string; label: string; email: string } | { ok: false; error: NotifyError };
 export type ManageResult =
 	| { ok: true; email: string; subscriptions: SubscriptionSummary[] }
 	| { ok: false; error: NotifyError };

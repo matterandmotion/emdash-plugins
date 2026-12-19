@@ -20,14 +20,11 @@ export const DISPLAY_NAME_MAX_LENGTH = 50;
 const RAW_LIMIT = 1000;
 
 export type DisplayNameError =
-	| "NAME_TOO_LONG"
-	| "NAME_INVALID_CHARACTERS"
-	| "NAME_LOOKS_LIKE_EMAIL";
+	"NAME_TOO_LONG" | "NAME_INVALID_CHARACTERS" | "NAME_LOOKS_LIKE_EMAIL";
 
 /** `name: null` means none was given (an empty or blank field). */
 export type DisplayNameResult =
-	| { ok: true; name: string | null }
-	| { ok: false; code: DisplayNameError };
+	{ ok: true; name: string | null } | { ok: false; code: DisplayNameError };
 
 /**
  * Characters a name can't contain: control characters (line breaks and tabs
