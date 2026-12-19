@@ -182,8 +182,7 @@ export async function deleteAccountTokens(
 }
 
 export type ConsumeResult =
-	| { ok: true; doc: TokenDoc }
-	| { ok: false; reason: "invalid" | "expired" };
+	{ ok: true; doc: TokenDoc } | { ok: false; reason: "invalid" | "expired" };
 
 /**
  * Uses a token up: it's deleted whether or not it has expired, and only one

@@ -84,8 +84,7 @@ export type EarlyEntryResult =
 
 /** One entry of `listEarlyAccess()`: with its title and slug only when `canRead` said yes. */
 export type EarlyAccessItem =
-	| ({ state: "open" } & GatedEntry)
-	| ({ state: "locked" } & GatedSummary);
+	({ state: "open" } & GatedEntry) | ({ state: "locked" } & GatedSummary);
 
 type RouteHandler = (
 	pluginId: string,

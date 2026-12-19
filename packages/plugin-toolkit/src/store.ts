@@ -11,12 +11,7 @@ type Range = {
 	lte?: number | string;
 };
 export type StoreWhereValue =
-	| string
-	| number
-	| boolean
-	| null
-	| Range
-	| { in: Array<string | number> };
+	string | number | boolean | null | Range | { in: Array<string | number> };
 
 export interface StoreQueryOptions {
 	where?: Record<string, StoreWhereValue>;
