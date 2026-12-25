@@ -578,6 +578,10 @@ describe("supporters", () => {
 		expect(rowsOf(detail, "supporters:grants-page")).toEqual([
 			expect.objectContaining({ key: "stripe:sub_R", gives: "Basic", state: "active" }),
 		]);
+		await grant("stripe:sub_R", "stripe:cus_R", { cancelAtPeriodEnd: true });
+		expect(
+			rowsOf(await act("/supporters", "supporters:open", open), "supporters:grants-page")[0],
+		).toMatchObject({ state: "active (won't renew)" });
 		expect(rowsOf(detail, "supporters:orders-page")).toEqual([
 			expect.objectContaining({ kind: "product", amount: "15.00 USD" }),
 		]);
@@ -893,6 +897,20 @@ describe("dashboard widget", () => {
 			description: "≈ 15.00 USD a month",
 		});
 	});
+
+	it("says there's no recurring revenue when nothing renews, and when it isn't known", async () => {
+		await saveTier(host, "basic", 1, ["stripe:price_basic"]);
+		await customer("stripe:cus_A", { email: "a@example.com" });
+		await grant("stripe:sub_1", "stripe:cus_A", { cancelAtPeriodEnd: true });
+		expect(textOf((await host.admin.loadWidget("supporters")) as Response)).toContain(
+			"Recurring revenue: none now (no membership renews)",
+		);
+		// This one renews, but its price's amount was never read.
+		await grant("stripe:sub_2", "stripe:cus_A");
+		expect(
+			textOf((await host.admin.act("widget:supporters", "widget:refresh")) as Response),
+		).toContain("Recurring revenue: not known yet");
+	});
 });
 
 /**
@@ -1017,6 +1035,29 @@ describe("manual grants", () => {
 				tier: "gold",
 			});
 			expect(asReader.status).toBe(403);
+		});
+
+		it("shows the reader when a revoked grant ended, not its original end", async () => {
+			await api.asAdmin("grants/manual", { userId: reader.id, tier: "gold", endsOn: day(30) });
+			const key = `manual:user-${reader.id}.tier-gold`;
+			const before = Date.now();
+			await api.asAdmin("grants/revoke", { grant: key });
+			const membership = async () => {
+				const me = await api.asUser(reader, "access/me");
+				return (me.body.memberships as Array<{ active: boolean; validUntil: string | null }>)[0];
+			};
+			const revoked = await membership();
+			expect(revoked?.active).toBe(false);
+			expect(Date.parse(revoked?.validUntil ?? "")).toBeGreaterThanOrEqual(before);
+			expect(Date.parse(revoked?.validUntil ?? "")).toBeLessThanOrEqual(Date.now());
+			// It had ended before it was revoked: that end stays.
+			const stored = await host.inspect.storage.get<Record<string, unknown>>("grants", key);
+			const ended = new Date(Date.now() - 2 * DAY).toISOString();
+			await host.fixtures.plugin.storage("grants", key, { ...stored, validUntil: ended });
+			expect((await membership())?.validUntil).toBe(ended);
+			// Revoked at an unknown time, with an end still to come: no date.
+			await host.fixtures.plugin.storage("grants", key, { ...stored, revokedAt: null });
+			expect(await membership()).toMatchObject({ active: false, validUntil: null });
 		});
 
 		it("replaces an earlier grant of the same thing, revocation included", async () => {

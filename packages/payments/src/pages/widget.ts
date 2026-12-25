@@ -26,12 +26,21 @@ import { PAGES, type PageEnv } from "./common.js";
 function figureBlocks(figures: StatsFigures, tiers: Tier[]): Block[] {
 	const total: Record<string, number> = {};
 	let unpriced = 0;
+	let renewing = 0;
 	for (const item of Object.values(figures.tiers)) {
 		for (const [currency, amount] of Object.entries(item.monthly)) {
 			total[currency] = (total[currency] ?? 0) + amount;
 		}
 		unpriced += item.unpriced;
+		renewing += item.renewing;
 	}
+	const monthlyTotal = moneyList(total);
+	const revenue =
+		monthlyTotal !== "—"
+			? `≈ ${monthlyTotal} a month`
+			: renewing === 0
+				? "none now (no membership renews)"
+				: "not known yet";
 	const items = tiers.map((tier) => {
 		const item = figures.tiers[tier.slug];
 		const monthly = item ? moneyList(item.monthly) : "—";
@@ -54,7 +63,7 @@ function figureBlocks(figures: StatsFigures, tiers: Tier[]): Block[] {
 					],
 		),
 		context(
-			`Recurring revenue: ${moneyList(total) === "—" ? "not known yet" : `≈ ${moneyList(total)} a month`}, from the list prices of renewing Stripe memberships (before discounts, taxes and fees).${unpriced > 0 ? ` ${plural(unpriced, "renewing membership", "renewing memberships")} without a known amount (Patreon, Ko-fi, or a price Stripe couldn't be read for) ${unpriced === 1 ? "isn't" : "aren't"} included.` : ""}`,
+			`Recurring revenue: ${revenue}, from the list prices of renewing Stripe memberships (before discounts, taxes and fees).${unpriced > 0 ? ` ${plural(unpriced, "renewing membership", "renewing memberships")} without a known amount (Patreon, Ko-fi, or a price Stripe couldn't be read for) ${unpriced === 1 ? "isn't" : "aren't"} included.` : ""}`,
 		),
 	];
 }

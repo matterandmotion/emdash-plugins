@@ -13,7 +13,14 @@
  * reads it itself.
  */
 import { getMyAccess, type MyAccess } from "../astro/index";
-import { formatDate, membershipState, routeBase, sitePath, signInUrl } from "../astro/ui";
+import {
+	formatDate,
+	formatLastDay,
+	membershipState,
+	routeBase,
+	sitePath,
+	signInUrl,
+} from "../astro/ui";
 import "./payments.css";
 
 interface Labels {
@@ -128,8 +135,9 @@ const where = (provider: string) =>
 				: labels.manual;
 const describe = (membership: MyAccess["memberships"][number]) => {
 	const state = membershipState(membership);
-	const date = formatDate(state.date, locale);
-	if (state.kind === "renews") return labels.renews.replace("{date}", date ?? "");
+	if (state.kind === "renews")
+		return labels.renews.replace("{date}", formatDate(state.date, locale) ?? "");
+	const date = formatLastDay(state.date, locale);
 	if (state.kind === "ends") return date ? labels.ends.replace("{date}", date) : labels.endsNever;
 	return date ? labels.ended.replace("{date}", date) : labels.endedUndated;
 };

@@ -267,7 +267,7 @@ const result = await getEarlyEntry(Astro, { collection: "chapters", slug: Astro.
 
 `getAccess` finds memberships by the reader's user ID, by their account email and by their confirmed linked emails. If your site's accounts don't prove their email addresses, pass `email: null`.
 
-**Support and account pages.** `getTiers(Astro)` lists the tiers, with their Stripe price IDs and `prices` (amount, currency and billing period, for a monthly or yearly choice) and Patreon tier IDs. For account pages, `getMyAccess(Astro)` returns the signed-in reader's `access/me` (tiers, products, memberships, `canManage`, `managedElsewhere`) and `getLinkedEmails(Astro)` their linked addresses and supporter-emails choice; both run the reader's own route in-process as the signed-in user, so use them only on pages you don't cache. The [components](#components) wrap all of this; to build your own, signed-in readers start a checkout or open the billing portal from the browser:
+**Support and account pages.** `getTiers(Astro)` lists the tiers, with their Stripe price IDs and `prices` (amount, currency and billing period, for the price, or a monthly or yearly choice) and Patreon tier IDs. For account pages, `getMyAccess(Astro)` returns the signed-in reader's `access/me` (tiers, products, memberships, `canManage`, `managedElsewhere`) and `getLinkedEmails(Astro)` their linked addresses and supporter-emails choice; both run the reader's own route in-process as the signed-in user, so use them only on pages you don't cache. The [components](#components) wrap all of this; to build your own, signed-in readers start a checkout or open the billing portal from the browser:
 
 ```js
 async function call(route, body = {}) {
@@ -287,7 +287,7 @@ const portal = await call("portal");
 if (portal.ok) location.href = portal.url;
 ```
 
-`access/me` returns the reader's tiers, products and memberships (provider, active, status, when access ends, whether it renews), for an account page. Patreon and Ko-fi memberships are managed there.
+`access/me` returns the reader's tiers, products and memberships (provider, active, status, when access ends or ended, whether it renews; one taken away by an admin, a refund or a dispute ended then), for an account page. Patreon and Ko-fi memberships are managed there.
 
 **Products, tips and the supporter wall.**
 
@@ -306,7 +306,7 @@ The wall's names and messages come from supporters: render them as text (Astro's
 
 `options.links` is `{ patreon, kofi }`: the addresses of your public Patreon and Ko-fi pages from the `patreonPageUrl` and `kofiPageUrl` settings (`https://` only; null when unset), for "Join on Patreon" links. `SupportLinks` renders them.
 
-**Building your own components.** `@matterandmotion/emdash-payments/astro/ui` is the logic the components use, with no DOM, for your own scripts and markup: `routeBase(pluginId)`, `signInUrl`, `callRoute` (a plugin route with the reader's session), `startCheckout` and `openPortal` (the components' checkout steps: the reader's route, then the portal, guest checkout or the sign-in page), `guestOffer` (whether guest checkout can work on this page), `errorText` and `CHECKOUT_ERRORS` (the components' default messages for the checkout error codes), `formatAmount`, `parseAmount`, `priceChoices`, `membershipState`, `formatDate`, `pageLinks` and `httpsUrl`. It's TypeScript source, like `/astro`, and safe in the browser.
+**Building your own components.** `@matterandmotion/emdash-payments/astro/ui` is the logic the components use, with no DOM, for your own scripts and markup: `routeBase(pluginId)`, `signInUrl`, `callRoute` (a plugin route with the reader's session), `startCheckout` and `openPortal` (the components' checkout steps: the reader's route, then the portal, guest checkout or the sign-in page), `guestOffer` (whether guest checkout can work on this page), `errorText` and `CHECKOUT_ERRORS` (the components' default messages for the checkout error codes), `formatAmount`, `parseAmount`, `priceChoices`, `singlePrice`, `membershipState`, `formatDate`, `formatLastDay` (the last day of access that ends at a given time), `pageLinks` and `httpsUrl`. It's TypeScript source, like `/astro`, and safe in the browser.
 
 ## Supporter-only comments
 
@@ -457,7 +457,7 @@ Every component also takes `pluginId` (`r_…` for registry installs; default `m
 **`SupportButton`**
 | Prop | Default | |
 |---|---|---|
-| `tier` | required | A tier from `getTiers(Astro)`: `{ slug, name, prices? }`. `prices` (`[{ id, amount, currency, interval, intervalCount }]`) gives the monthly/yearly choice when it has a monthly and a yearly price. |
+| `tier` | required | A tier from `getTiers(Astro)`: `{ slug, name, prices? }`. `prices` (`[{ id, amount, currency, interval, intervalCount }]`) gives the monthly/yearly choice when it has a monthly and a yearly price; otherwise the button shows the first price ("$3 a month"), the one checkout takes. |
 | `signedIn` | unknown | `access.signedIn`. Leave it out on cached pages. |
 | `manage` | `false` | The button opens the billing portal (the reader holds the tier through Stripe: `getMyAccess(Astro)`'s `canManage`). A reader who subscribes through Stripe lands in the portal anyway. |
 | `guest` | off | `getCheckoutOptions(Astro)?.guest` (`{ enabled, turnstile }`) or a boolean. |
@@ -465,7 +465,7 @@ Every component also takes `pluginId` (`r_…` for registry installs; default `m
 | `signInPath`, `returnPath` | `/sign-in`, this page | Signed-out visitors go to `<signInPath>?next=<returnPath>`. |
 | `locale` | the server's | For the prices. |
 
-Labels: `support` ("Support as <tier>"), `manage`, `billing`, `monthly`, `yearly`, `working`, `signIn`, `error`.
+Labels: `support` ("Support as <tier>"), `manage`, `billing`, `monthly`, `yearly`, `perDay`, `perWeek`, `perMonth` ("{amount} a month"), `perYear`, `everyDays`, `everyWeeks`, `everyMonths` ("{amount} every {count} months"), `everyYears`, `working`, `signIn`, `error`.
 
 **`BuyButton`**
 | Prop | Default | |
@@ -485,7 +485,7 @@ Labels: `buy` ("Buy <product>"), `owned`, `working`, `signIn`, `error`.
 | `signedIn`, `turnstileSiteKey`, `signInPath`, `returnPath`, `locale` | | As for `SupportButton`. |
 | `message` | `true` | Offer the message field (500 characters at most). |
 
-Labels: `amount`, `other`, `otherField` ("Amount in USD"), `message`, `messageHint`, `submit`, `working`, `signIn`, `unavailable`, `invalidAmount` (names the bounds), `error`. Amounts typed in the other field are in the currency's main unit (`7.50`); the tip jar converts them.
+Labels: `amount`, `other`, `otherField` ("Amount in USD"), `message`, `messageHint`, `submit`, `working`, `signIn`, `unavailable`, `invalidAmount` (names the bounds), `error`. With suggested amounts, the other field shows once "Another amount" is chosen. Amounts typed in it are in the currency's main unit (`7.50`); the tip jar converts them.
 
 **`SupportLinks`**: `links` (required: `getCheckoutOptions(Astro)?.links`, or your own `{ patreon, kofi }`; only `https://` addresses are linked; null or none set renders nothing). Labels: `patreon` ("Join on Patreon"), `kofi` ("Support on Ko-fi"). It takes `class`, but no `pluginId` or `errors`.
 

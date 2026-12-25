@@ -142,7 +142,8 @@ const signInHref = signInUrl(signInPath, returnPath);
 					</label>
 				)}
 			</fieldset>
-			<label class="mm-payments-field">
+			{/* With suggested amounts, the field shows once "Another amount" is chosen. */}
+			<label class="mm-payments-field" data-mm-payments-other-field hidden={presets.length > 0}>
 				<span>{labels.otherField}</span>
 				<input
 					type="text"
@@ -181,6 +182,7 @@ const signInHref = signInUrl(signInPath, returnPath);
 		const form = root as HTMLFormElement;
 		const button = form.querySelector<HTMLButtonElement>("[data-mm-payments-action]");
 		const other = form.querySelector<HTMLInputElement>("[data-mm-payments-other]");
+		const otherField = form.querySelector<HTMLElement>("[data-mm-payments-other-field]");
 		const otherChoice = form.querySelector<HTMLInputElement>("[data-mm-payments-other-choice]");
 		const labels = jsonData<Record<string, string>>(form, "labels");
 		const errors = jsonData<Record<string, string>>(form, "errors");
@@ -189,10 +191,13 @@ const signInHref = signInUrl(signInPath, returnPath);
 		const signedIn = form.dataset.signedIn === "" ? null : form.dataset.signedIn === "1";
 		const plan = { base: endpoint, signedIn, guest: form.dataset.guest === "1", signInHref: signIn };
 
-		// Typing another amount chooses it.
-		other?.addEventListener("input", () => {
-			if (otherChoice && other.value.trim() !== "") otherChoice.checked = true;
-		});
+		const showField = () => {
+			if (otherField && otherChoice) otherField.hidden = !otherChoice.checked;
+		};
+		form.addEventListener("change", showField);
+		// The browser may bring back an earlier choice, on a reload or with Back.
+		showField();
+		window.addEventListener("pageshow", showField);
 
 		form.addEventListener("submit", async (event) => {
 			event.preventDefault();

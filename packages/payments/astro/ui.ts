@@ -200,6 +200,32 @@ export function priceChoices(
 	}));
 }
 
+export interface SinglePrice {
+	/** `$5.00`. */
+	amount: string;
+	interval: "day" | "week" | "month" | "year";
+	intervalCount: number;
+}
+
+/**
+ * What a tier costs when the reader has no choice of price: its first price,
+ * the one checkout takes. Null when there's a choice (`priceChoices`), no
+ * price, or the amount isn't known.
+ */
+export function singlePrice(
+	prices: readonly PriceInfo[] | undefined,
+	locale?: string,
+): SinglePrice | null {
+	const price = prices?.[0];
+	if (!price || priceChoices(prices, locale).length > 0) return null;
+	if (price.amount === null || !price.currency || !price.interval) return null;
+	return {
+		amount: formatAmount(price.amount, price.currency, locale),
+		interval: price.interval,
+		intervalCount: price.intervalCount ?? 1,
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Memberships
 
@@ -241,6 +267,15 @@ export function formatDate(iso: string | null, locale?: string): string | null {
 	} catch {
 		return iso.slice(0, 10);
 	}
+}
+
+/**
+ * The last day something that ends at `iso` lasts, for people. Access given
+ * "through 25 December" ends at midnight, which is already the 26th.
+ */
+export function formatLastDay(iso: string | null, locale?: string): string | null {
+	const end = iso ? Date.parse(iso) : Number.NaN;
+	return Number.isNaN(end) ? null : formatDate(new Date(end - 1).toISOString(), locale);
 }
 
 // ---------------------------------------------------------------------------
