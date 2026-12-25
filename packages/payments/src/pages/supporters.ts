@@ -68,7 +68,7 @@ function filtersFrom(value: unknown): Filters {
 /** The grant's state as the admin sees it. */
 export function grantState(grant: Grant, now: Date): string {
 	if (grant.revokedReason) return `revoked (${grant.revokedReason})`;
-	if (isActive(grant, now)) return "active";
+	if (isActive(grant, now)) return grant.cancelAtPeriodEnd ? "active (won't renew)" : "active";
 	return "ended";
 }
 

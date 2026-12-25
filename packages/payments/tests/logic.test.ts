@@ -5,6 +5,7 @@ import {
 	errorText,
 	feedUrl,
 	formatAmount,
+	formatLastDay,
 	guestOffer,
 	httpsUrl,
 	membershipState,
@@ -14,6 +15,7 @@ import {
 	priceChoices,
 	routeBase,
 	signInUrl,
+	singlePrice,
 	sitePath,
 	startCheckout,
 	tipAllowed as tipAllowedHere,
@@ -470,6 +472,30 @@ describe("component logic (astro/ui.ts)", () => {
 		expect(priceChoices([{ ...month, intervalCount: 3 }, year])).toEqual([]);
 		expect(priceChoices(undefined)).toEqual([]);
 		expect(priceChoices([{ ...month, amount: null }, year], "en-US")[0]?.amount).toBeNull();
+
+		// Without a choice, the price checkout takes: the first.
+		expect(singlePrice([month], "en-US")).toEqual({
+			amount: "$5",
+			interval: "month",
+			intervalCount: 1,
+		});
+		expect(singlePrice([{ ...month, intervalCount: 3 }, year], "en-US")).toEqual({
+			amount: "$5",
+			interval: "month",
+			intervalCount: 3,
+		});
+		expect(singlePrice([month, year])).toBeNull();
+		expect(singlePrice([{ ...month, amount: null }])).toBeNull();
+		expect(singlePrice([])).toBeNull();
+		expect(singlePrice(undefined)).toBeNull();
+	});
+
+	it("names the last day access lasts", () => {
+		// "Through 25 December" is stored as the midnight after it.
+		expect(formatLastDay("2026-12-26T00:00:00.000Z", "en-US")).toBe("Dec 25, 2026");
+		expect(formatLastDay("2027-01-12T18:51:17.000Z", "en-US")).toBe("Jan 12, 2027");
+		expect(formatLastDay(null)).toBeNull();
+		expect(formatLastDay("soon")).toBeNull();
 	});
 
 	it("describes memberships", () => {

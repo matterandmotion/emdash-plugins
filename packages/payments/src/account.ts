@@ -63,6 +63,19 @@ function endOf(grant: Grant): string | null {
 	return grant.validUntil === NO_END ? null : grant.validUntil;
 }
 
+/**
+ * When a grant's access ends or ended, for the reader: a revoked one (by an
+ * admin, a refund or a dispute) ended then, not at the end it was given for.
+ */
+function shownEnd(grant: Grant, now: Date): string | null {
+	const end = endOf(grant);
+	if (!grant.revokedReason) return end;
+	const ends = [end, grant.revokedAt ?? null].filter(
+		(at): at is string => at !== null && Date.parse(at) <= now.getTime(),
+	);
+	return ends.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+}
+
 /** A grant as the reader sees it. */
 function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 	const active = isActive(grant, now);
@@ -71,8 +84,8 @@ function membershipView(grant: Grant, tiers: readonly Tier[], now: Date) {
 		tiers: tiersOf(grant, tiers).map((tier) => ({ slug: tier.slug, name: tier.name })),
 		active,
 		status: grant.providerStatus,
-		/** Access ends then (or is renewed before it); null never ends. */
-		validUntil: endOf(grant),
+		/** Access ends then (or is renewed before it), or ended; null never ends, or isn't known. */
+		validUntil: shownEnd(grant, now),
 		periodEnd: grant.periodEnd,
 		renews:
 			active &&
