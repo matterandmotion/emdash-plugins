@@ -43,6 +43,6 @@
 		"access": "public"
 	},
 	"devDependencies": {
-		"fast-xml-parser": "5.12.1"
+		"fast-xml-parser": "5.12.2"
 	}
 }
