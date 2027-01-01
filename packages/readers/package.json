@@ -72,7 +72,7 @@
 	},
 	"devDependencies": {
 		"@emdash-cms/auth": "1.7.0",
-		"astro": "7.5.2",
+		"astro": "7.5.8",
 		"emdash": "1.7.0",
 		"kysely": "0.29.10"
 	}
